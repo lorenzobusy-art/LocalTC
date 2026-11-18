@@ -1633,5 +1633,14 @@
 "VFR: only where you're going, if anywhere. Blank destination = a local flight, back here. Tell ATC the rest on the radio (the way out, flight following, the pattern).": "VFR: bara vart du ska, om någonstans. Tom destination = en lokal flygning, tillbaka hit. Resten säger du till ATC på radion (utflygningen, flight following, varvet).",
 "blank = a local flight": "tomt = en lokal flygning",
 "Caribbean": "Karibisk",
-"Thai": "Thailändsk"
+"Thai": "Thailändsk",
+"Another fix": "En annan punkt",
+"Direct {0}, {1}": "Direct {0}, {1}",
+"{0}request direct to {1}": "{0}request direct to {1}",
+"Fix": "Punkt",
+"Read back the direct": "Läs tillbaka direkt",
+"Request a direct to a fix": "Begär direkt till en punkt",
+"Request direct to": "Begär direkt till",
+"Request direct to the fix typed": "Begär direkt till den inskrivna punkten",
+"Show or hide the radio": "Visa eller dölj radion"
 }

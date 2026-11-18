@@ -123,6 +123,11 @@
         <div class="seg" id="tune-mode" role="group" aria-label="How the copilot sets it">
           <button class="btn small" data-mode="swap" aria-pressed="true" title="On COM1 active, the old one to standby">Active</button><button class="btn small" data-mode="standby" aria-pressed="false" title="In standby only: you flip it">Standby</button>
         </div>
+        <!-- Directs: a fix of the plan asks for it ("Request direct to SODVU"); cleared, its button reads it back -->
+        <span class="tb-sep" aria-hidden="true"></span>
+        <div class="directs" id="directs" role="group" aria-label="Request a direct to a fix"></div>
+        <input id="direct-fix" class="direct-fix" placeholder="Fix" aria-label="Another fix" autocomplete="off" spellcheck="false" maxlength="8">
+        <button class="btn small" id="btn-direct" title="Request direct to the fix typed">Direct</button>
       </div>
       <div class="devbar" id="devbar" hidden>
         <span class="devtag">DEV</span>
@@ -155,6 +160,11 @@
       <div class="maplegend" id="map-legend"></div>
       <!-- The flight's frequencies: each airspace, its frequency and who works it (LocalTC, or VATSIM / IVAO top-down) -->
       <div class="mapfreqs" id="map-freqs" hidden></div>
+      <!-- The ATC tab's radio log on the map too, so the map alone can stay open -->
+      <div class="maplog-box" id="map-log-box">
+        <button type="button" class="ml-fold" id="map-log-fold" aria-expanded="true" title="Show or hide the radio">Radio</button>
+        <div class="log maplog" id="map-log"></div>
+      </div>
       <!-- In the VATSIM / IVAO hybrid mode: the runway and taxiways the network's ground controller gave, drawn on the map -->
       <div class="maptaxi" id="map-taxi" hidden>
         <div class="mt-title">Taxi given by the online controller</div>

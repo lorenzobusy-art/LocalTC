@@ -1633,5 +1633,14 @@
 "VFR: only where you're going, if anywhere. Blank destination = a local flight, back here. Tell ATC the rest on the radio (the way out, flight following, the pattern).": "VFR: alleen waar u heen gaat, als u ergens heen gaat. Bestemming leeg = een lokale vlucht, terug hierheen. De rest zegt u ATC over de radio (de uitvliegroute, flight following, het circuit).",
 "blank = a local flight": "leeg = een lokale vlucht",
 "Caribbean": "Caribisch",
-"Thai": "Thais"
+"Thai": "Thais",
+"Another fix": "Een ander punt",
+"Direct {0}, {1}": "Direct {0}, {1}",
+"{0}request direct to {1}": "{0}request direct to {1}",
+"Fix": "Punt",
+"Read back the direct": "Direct terugmelden",
+"Request a direct to a fix": "Direct naar een punt vragen",
+"Request direct to": "Direct vragen naar",
+"Request direct to the fix typed": "Direct vragen naar het getypte punt",
+"Show or hide the radio": "Radio tonen of verbergen"
 }

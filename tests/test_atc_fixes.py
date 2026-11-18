@@ -504,3 +504,19 @@ def test_on_approach_we_are_high_asks_down_and_flight_levels_said_short_are_read
 def test_the_tops_of_descent_are_never_nearer_than_three_miles_a_thousand_and_the_slowing_down():
     engine, own = parked_engine(destination="KBFI")
     assert engine.route.descent_distance_nm(47.53, -122.30, 36000, 20) >= 36 * 3 + 10 - 1
+
+
+def test_the_direct_buttons_are_the_plans_fixes_ahead_and_the_one_to_read_back():
+    from types import SimpleNamespace as F
+
+    from localtc.atc_core.readback.interpreter import PendingReadback
+
+    engine, own = parked_engine(destination="KBFI")
+    behind = F(ident="AAAAA", lat=own.lat + 0.5, lon=own.lon)  # further from Boeing Field than the aircraft
+    ahead = F(ident="SODVU", lat=47.6, lon=-122.3)
+    engine.route.fixes = [behind, ahead, F(ident="TOD", lat=47.55, lon=-122.3)]
+    got = engine.direct_choices()
+    assert got["fixes"][:1] == ["SODVU"] and "AAAAA" not in got["fixes"] and "TOD" not in got["fixes"]
+    assert got["pending"] is None
+    engine.state.pending = PendingReadback("common.direct", "center", {"fix": "SODVU"}, ("fix",))
+    assert engine.direct_choices()["pending"] == "SODVU"

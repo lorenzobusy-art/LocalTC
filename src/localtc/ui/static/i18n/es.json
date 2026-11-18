@@ -1633,5 +1633,14 @@
 "VFR: only where you're going, if anywhere. Blank destination = a local flight, back here. Tell ATC the rest on the radio (the way out, flight following, the pattern).": "VFR: solo adónde va, si va a alguna parte. Destino en blanco = un vuelo local, de vuelta aquí. Lo demás dígaselo a ATC por radio (la salida, el seguimiento de vuelo, el circuito).",
 "blank = a local flight": "en blanco = un vuelo local",
 "Caribbean": "Caribeño",
-"Thai": "Tailandés"
+"Thai": "Tailandés",
+"Another fix": "Otro fijo",
+"Direct {0}, {1}": "Direct {0}, {1}",
+"{0}request direct to {1}": "{0}request direct to {1}",
+"Fix": "Fijo",
+"Read back the direct": "Colacionar el directo",
+"Request a direct to a fix": "Pedir directo a un fijo",
+"Request direct to": "Pedir directo a",
+"Request direct to the fix typed": "Pedir directo al fijo escrito",
+"Show or hide the radio": "Mostrar u ocultar la radio"
 }

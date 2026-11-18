@@ -80,7 +80,7 @@ from localtc.atc_core.readback.intents import start_only, tail_side
 from localtc.atc_core.readback.intents import match_intents
 from localtc.atc_core.readback.normalize import normalize
 from localtc.atc_core.readback.questions import asks
-from localtc.atc_core.route import Route, RouteFix
+from localtc.atc_core.route import Route, RouteFix, _marker
 from localtc.atc_core.session import (
     Clearance,
     Exchange,
@@ -820,6 +820,30 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         self.cfg.spoken_callsigns = dict(spoken)
         if self.state.flight.callsign is not None:
             self.state.flight.callsign = self._own(getattr(self, "_own_given", None) or self.state.flight.callsign)
+
+    def direct_choices(self, limit: int = 40) -> dict[str, Any]:
+        """The ATC tab's direct buttons: the flight plan's fixes still ahead (nearer the destination than the aircraft
+        is, in the plan's order), then the arrival's and the approach's; and ``pending``, the fix of a "cleared direct"
+        still to be read back (its button then reads it back)."""
+        st, own = self.state, self.state.aircraft
+        dest = self.geometry(st.flight.destination)
+        here = dest.distance_nm(own.lat, own.lon) if dest is not None and own is not None else None
+        out: list[str] = []
+        for fix in self.route.fixes:
+            ident = fix.ident.upper()
+            if _marker(fix) or not ident or ident in out:
+                continue
+            if here is not None and dest is not None and dest.distance_nm(fix.lat, fix.lon) >= here:
+                continue  # behind the aircraft
+            out.append(ident)
+        for ident in sorted(self._arrival_fixes()):
+            if ident not in out and not ident.startswith(("RW", "FF", "CF", "FA")):
+                out.append(ident)
+        pending = None
+        if st.pending is not None and st.pending.instruction_id in ("common.direct", "common.negative") \
+                and st.pending.expected.get("fix"):
+            pending = str(st.pending.expected["fix"]).upper()
+        return {"fixes": out[:limit], "pending": pending}
 
     def next_frequency(self) -> tuple[float, str] | None:
         """The frequency the flight should go to next, and whose: the controller it was handed to (LocalTC's, or the

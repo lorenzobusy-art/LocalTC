@@ -627,7 +627,8 @@ class AppController:
         from localtc.atc_core.phraseology import speech
 
         return {"callsign_ident": own.ident, "callsign_said": speech.callsign(own),
-                "callsign_words": self.cfg.atc.spoken_callsigns.get(own.ident, "")}
+                "callsign_words": self.cfg.atc.spoken_callsigns.get(own.ident, ""),
+                "callsign_radio": speech.callsign_display(own)}  # as typed on the radio: "Itarrow 1128"
 
     def flight_view(self) -> dict:
         """What the ATC tab shows above the radio log."""
@@ -667,6 +668,7 @@ class AppController:
             "ete": ete, "rules": getattr(engine.state.flight, "rules", "IFR"),
             "final": None if departing else self._final(dest_geo, a.get("arrival_runway")),
             "taxi": f"{taxi['to']} via {' '.join(taxi['taxiways'])}" if (taxi := engine.taxi_path()) else None,
+            "directs": engine.direct_choices(),  # the ATC tab's direct buttons: the fixes ahead, the one to read back
             "status": self._en_route(engine, snap),
         }
 

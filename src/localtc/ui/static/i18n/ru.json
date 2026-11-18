@@ -1633,5 +1633,14 @@
 "VFR: only where you're going, if anywhere. Blank destination = a local flight, back here. Tell ATC the rest on the radio (the way out, flight following, the pattern).": "ПВП: только куда летите, если куда-то. Пустой пункт назначения = местный полёт, обратно сюда. Остальное сообщите диспетчеру по радио (направление выхода, сопровождение, круг).",
 "blank = a local flight": "пусто = местный полёт",
 "Caribbean": "Карибский",
-"Thai": "Тайский"
+"Thai": "Тайский",
+"Another fix": "Другая точка",
+"Direct {0}, {1}": "Direct {0}, {1}",
+"{0}request direct to {1}": "{0}request direct to {1}",
+"Fix": "Точка",
+"Read back the direct": "Повторить прямой",
+"Request a direct to a fix": "Запросить прямой на точку",
+"Request direct to": "Запросить прямой на",
+"Request direct to the fix typed": "Запросить прямой на введённую точку",
+"Show or hide the radio": "Показать или скрыть радио"
 }

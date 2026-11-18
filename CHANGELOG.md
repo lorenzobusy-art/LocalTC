@@ -7,6 +7,12 @@ a new minor version adds features, a patch fixes them.
 ## [0.5.9] - Upcoming
 
 ### Added
+- **Direct buttons on the ATC tab:** beside "Copilot: next frequency", after a divider, a button for each fix of the
+  flight plan still ahead (then the arrival's and the approach's) asks for it on COM1 ("Itarrow 1128, request direct to
+  SODVU"), as if typed; once ATC has cleared the direct, that button is lit and reads it back ("Direct SODVU, Itarrow
+  1128"). A field takes any other fix. Fix names said aloud were the calls most often misheard.
+- **The radio on the Live Map:** the ATC tab's radio log, at the bottom of the map (foldable), so the map alone can stay
+  open; the bar to type and talk is there too.
 - **"Copilot: next frequency" on the ATC tab:** a button at the bottom left has the copilot put the frequency the flight
   was sent to (by LocalTC's controller, the online network's, or LocalTC's after the network let it go) on COM1:
   **Active** (the old one goes to standby) or **Standby** only, for the pilot to flip. The choice is remembered.

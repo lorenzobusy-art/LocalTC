@@ -1633,5 +1633,14 @@
 "VFR: only where you're going, if anywhere. Blank destination = a local flight, back here. Tell ATC the rest on the radio (the way out, flight following, the pattern).": "VFR：只填目的地（如果有）。目的地留空 = 本场飞行，返回此处。其余的通过无线电告诉管制（离场方向、飞行跟踪、起落航线）。",
 "blank = a local flight": "留空 = 本场飞行",
 "Caribbean": "加勒比口音",
-"Thai": "泰国口音"
+"Thai": "泰国口音",
+"Another fix": "其他航路点",
+"Direct {0}, {1}": "Direct {0}, {1}",
+"{0}request direct to {1}": "{0}request direct to {1}",
+"Fix": "航路点",
+"Read back the direct": "复诵直飞",
+"Request a direct to a fix": "请求直飞某航路点",
+"Request direct to": "请求直飞",
+"Request direct to the fix typed": "请求直飞所输入的航路点",
+"Show or hide the radio": "显示或隐藏无线电"
 }

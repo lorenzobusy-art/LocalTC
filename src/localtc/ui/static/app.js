@@ -47,7 +47,7 @@ function connect() {
   on("own", setOwn);
   on("traffic", (t) => { S.traffic = t; MapView.traffic(t); });
   on("network_traffic", (t) => { S.networkTraffic = t; MapView.network(t); });
-  on("flight", (f) => { setFlight(f); MapView.flightChanged(f); });
+  on("flight", (f) => { setFlight(f); MapView.flightChanged(f); Directs.render(f); });
   on("cleared", clearFlight);
   on("ptt", (p) => $(p.cabin ? "#btn-cab" : p.intercom ? "#btn-ic" : "#btn-ptt").classList.toggle("down", p.down));
   on("thinking", thinking);
@@ -162,6 +162,25 @@ function thinking(t) {
   if (stick) log.scrollTop = log.scrollHeight;
 }
 
+// The radio log on the Live Map: the ATC tab's lines, the last 120, foldable (remembered).
+const MapLog = {
+  add(row) {
+    const box = $("#map-log");
+    if (!box) return;
+    const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    box.appendChild(row.cloneNode(true));
+    while (box.childElementCount > 120) box.firstElementChild.remove();
+    if (stick) box.scrollTop = box.scrollHeight;
+  },
+};
+$("#map-log-fold").onclick = () => {
+  const box = $("#map-log-box"), now = !box.classList.contains("folded");
+  box.classList.toggle("folded", now);
+  $("#map-log-fold").setAttribute("aria-expanded", String(!now));
+  try { localStorage.setItem("map-log", now ? "folded" : "open"); } catch { /* this window only */ }
+};
+try { if (localStorage.getItem("map-log") === "folded") $("#map-log-box").classList.add("folded"); } catch { /* open */ }
+
 function addLine(l) {
   const log = $("#log");
   if (l.kind === "atc") $("#log .line.thinking")?.remove();
@@ -208,6 +227,7 @@ function addLine(l) {
   const play = l.audio ? `<button class="play" data-audio="${esc(l.audio)}" title="Play it again" aria-label="Play">&#9654;</button>` : "";
   row.innerHTML = `<span class="t">${clock(l.t)}</span><div>${play}${body}</div>`;
   log.appendChild(row);
+  MapLog.add(row);
   $("#log-empty").hidden = true;
   if (++S.radioLines > 500) log.querySelector(".line")?.remove();
   if (stick) log.scrollTop = log.scrollHeight;
@@ -662,6 +682,41 @@ const Tune = {
   },
 };
 $("#btn-copilot-tune").onclick = () => Tune.go();
+
+// The ATC tab's direct buttons: each fix of the plan ahead (and the arrival's) asks for a direct on COM1 ("Request
+// direct to SODVU"), as if typed; once ATC has cleared the flight direct to it and waits for the readback, the same
+// button is lit and reads it back ("Direct SODVU, Itarrow 1128").
+const Directs = {
+  key: "",
+  render(f) {
+    const box = $("#directs"), d = f?.directs || {};
+    if (!box) return;
+    const fixes = d.fixes || [], pending = d.pending || "";
+    const all = pending && !fixes.includes(pending) ? [pending, ...fixes] : fixes;
+    const key = `${all.join(",")}|${pending}`;
+    if (key === this.key) return;
+    this.key = key;
+    box.innerHTML = all.map((fix) => {
+      const back = fix === pending;
+      return `<button class="btn small${back ? " readback" : ""}" data-fix="${esc(fix)}" translate="no" title="${
+        back ? "Read back the direct" : "Request direct to " + esc(fix)}">${esc(fix)}${back ? " &#10003;" : ""}</button>`;
+    }).join("");
+  },
+  async send(fix) {
+    fix = String(fix || "").trim().toUpperCase();
+    if (!fix) return;
+    const pending = S.flight?.directs?.pending || "";
+    const callsign = S.flight?.callsign_radio || S.flight?.callsign || "";
+    const text = fix === pending ? `Direct ${fix}, ${callsign}`.replace(/, $/, "") : `${callsign ? callsign + ", " : ""}request direct to ${fix}`;
+    try { await api("radio/say", { text }); } catch (e) { fail(e); }
+  },
+};
+$("#directs").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-fix]");
+  if (b) Directs.send(b.dataset.fix);
+});
+$("#btn-direct").onclick = () => { Directs.send($("#direct-fix").value); $("#direct-fix").value = ""; };
+$("#direct-fix").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#btn-direct").click(); });
 $$("#tune-mode [data-mode]").forEach((b) => (b.onclick = () => {
   try { localStorage.setItem("tune-mode", b.dataset.mode); } catch { /* this window only */ }
   Tune.show();

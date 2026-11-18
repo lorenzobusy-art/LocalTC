@@ -1633,5 +1633,14 @@
 "VFR: only where you're going, if anywhere. Blank destination = a local flight, back here. Tell ATC the rest on the radio (the way out, flight following, the pattern).": "VFR: tylko dokąd, jeśli dokądś. Puste lotnisko docelowe = lot lokalny, z powrotem tutaj. Resztę proszę powiedzieć ATC przez radio (kierunek wylotu, flight following, krąg).",
 "blank = a local flight": "puste = lot lokalny",
 "Caribbean": "Karaibski",
-"Thai": "Tajski"
+"Thai": "Tajski",
+"Another fix": "Inny punkt",
+"Direct {0}, {1}": "Direct {0}, {1}",
+"{0}request direct to {1}": "{0}request direct to {1}",
+"Fix": "Punkt",
+"Read back the direct": "Potwierdź bezpośredni",
+"Request a direct to a fix": "Poproś o bezpośredni do punktu",
+"Request direct to": "Poproś o bezpośredni do",
+"Request direct to the fix typed": "Poproś o bezpośredni do wpisanego punktu",
+"Show or hide the radio": "Pokaż lub ukryj radio"
 }
