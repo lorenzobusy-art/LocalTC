@@ -39,6 +39,24 @@ a new minor version adds features, a patch fixes them.
   (nor fails to start on its settings). Settings → Updates says so; to go back to the official LocalTC, reinstall it.
 
 ### Fixed
+- **One rule for every arrival on a procedure onto the final** (a STAR that joins it, or a direct to a fix of the
+  approach's own path, such as an ILS transition's): no headings over it ("fly present heading", "heading 312" said four
+  times to a flight on its FMS); one descent to the altitude the final is joined at once within 45 nm along it (the FMS
+  keeps the procedure's own constraints), the speeds by the miles left along it, and the approach clearance on the
+  way. A direct onto the approach used to put the flight on vectors, stepped down a thousand feet at a time and high.
+- **"We are high" on approach** asks for the descent: down to where the final is joined, in one clearance.
+- **ATC and the copilot share one top of descent** (the plan's, never nearer than 3 nm a thousand feet and 10 nm to
+  slow down): no "about ten minutes" and a minute later "20 minutes".
+- **No copilot nag on a STAR descent at pilot's discretion** ("when ready descend FL100, cleared SOVA1C arrival").
+- **A fix misheard as two alike** ("Rabasa": ROBAS and RAVSA) is always the one on the way in, and a fix said as it
+  sounds ("Rabvesa", B and V alike) is found.
+- **Flight levels said short are read back:** "continue 100" for FL100, "descend 60" for FL060 (only above 18,000 ft
+  did a bare level count), and "continue 100" needs no answer.
+- **A call to a radar controller that isn't a check-in** ("London Control, with you, request direct SODVU") makes the
+  flight theirs: the centre gives the next climb before the level is reached, without "request higher".
+- **The flight stops once the batteries are off and the checklist being read is done** (two minutes at most): BAT 1
+  and 2 halfway down the securing checklist cut it off.
+- **The Fenix's parking checklist reads the exterior lights** from its switches ("Exterior lights, strobe.").
 - **The descent comes before the FMS's top of descent:** never later than 3 nm a thousand feet plus 10 nm to slow down
   (the plan's top of descent, measured from the field, came after the Fenix's). "Ready for descent" asks for it; it got
   "maintain FL360".

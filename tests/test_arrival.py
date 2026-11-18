@@ -107,3 +107,25 @@ def test_the_session_stops_at_the_gate_once_the_batteries_are_off():
 @pytest.mark.parametrize(("setting", "default"), [("auto_stop_at_gate", True), ("auto_stop_in_replay", False)])
 def test_on_by_default_but_not_for_replays(setting, default):
     assert getattr(Config().session, setting) is default
+
+
+def test_the_batteries_off_in_the_middle_of_the_securing_checklist_wait_for_its_end():
+    from localtc.app import _stop_at_gate
+    from localtc.sim_api import AircraftVars, ChecklistState
+
+    async def run() -> tuple[bool, bool]:
+        bus = EventBus()
+        arrived = asyncio.Event()
+        task = asyncio.create_task(_stop_at_gate(bus.subscribe(FlightArrived, AircraftVars, ChecklistState), arrived, 0.0))
+        await asyncio.sleep(0)
+        bus.publish(FlightArrived(t=1.0, airport="LIMJ", gate="Gate 5"))
+        bus.publish(ChecklistState(t=2.0, checklist="securing", name="Securing the aircraft", status="waiting"))
+        bus.publish(AircraftVars(t=3.0, values={"L:S_OH_ELEC_BAT1": 0.0, "L:S_OH_ELEC_BAT2": 0.0}))
+        await asyncio.sleep(0.01)
+        during = arrived.is_set()
+        bus.publish(ChecklistState(t=9.0, checklist="securing", name="Securing the aircraft", status="completed"))
+        await asyncio.wait_for(task, 1.0)
+        bus.close()
+        return during, arrived.is_set()
+
+    assert asyncio.run(run()) == (False, True)

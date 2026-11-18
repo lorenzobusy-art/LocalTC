@@ -222,6 +222,7 @@ VECTOR_GAP_S = 45.0  # quiet between one vector or speed instruction and the nex
 DESCEND_GAP_S = 120.0
 INTERCEPT_GAP_S = 15.0  # the intercept waits no longer than this after the last instruction
 STAR_CLEAR_NM = 25.0  # on a STAR that runs onto the final: cleared for the approach this far (along it) from the join
+PROCEDURE_DESCENT_NM = 45.0  # direct to the approach's own path: down to its altitude this far (along it) from the runway
 STAR_END_NM = 1.0  # on a STAR that ends off the final: vectors start this close to its last fix
 TOWER_AT_NM = 6.0  # cleared on the intercept, the arrival goes to tower about this far out (plus a margin)  # an altitude step on its own no more often than this
 CROSSING_CLEARANCE_M = 90.0  # how close to a hold-short point the clearance to cross comes (200 m came while still
@@ -3984,6 +3985,12 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             # flight as with it, and nobody handed it on: it flew to Germany on Budapest's frequencies.
             interp = replace(interp, intent="checkin", values={}, needs_fallback=False)
         st.exchanges.append(Exchange(t, "pilot", facility.controller, ev.text, interp))
+        if interp.kind == "request" and interp.intent not in ("checkin", "acknowledge", "pleasantry", None) \
+                and own is not None and not own.on_ground \
+                and facility.controller in ("departure", "center", "approach") and facility.station not in self._checked_in:
+            # Any call to a radar controller in the air makes the flight theirs ("London Control, with you, request
+            # direct SODVU"): counted only as a check-in, the centre never gave the next climb and the pilot had to ask.
+            self._checked_in.add(facility.station)
         self._interp = interp
         out: list[BusEvent] = list(interp.exchanges)
         if not self._patient and self._model_needs_time(interp, pending):
@@ -4723,7 +4730,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if dest and (words & {"airport", "field", "destination"} or str(fix).upper() == dest
                      or words & {w.lower() for w in name.split() if len(w) > 3}):
             fix = name  # "direct to the airport", "direct KBFI", "direct Boeing": the destination
-        elif (known := self._known_fixes()) and (found := _known_fix(str(fix), known)) is None:
+        elif (known := self._known_fixes()) and (found := _known_fix(str(fix), known, self._arrival_fixes())) is None:
             # Not a fix of this flight (its route, procedures, approaches): a word misheard ("direct NOBKE" heard as
             # "direct knob", cleared to a "Knob Itarrow" that doesn't exist). The fix said again, never invented.
             self._schedule(t, "common.say_again", {}, facility)
@@ -4840,7 +4847,11 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         plan = self._arrival_plan(own)
         runway = plan["final"] if plan else st.assignments.arrival_runway
         self._visual_vectors = plan is not None and plan["approach"].kind == "VISUAL"
-        if runway is not None and plan is not None and (on_star := self._on_star(own, runway)) is not None:
+        direct_left = self._direct_on_approach(own, runway) if runway is not None and plan is not None else None
+        # Direct to a fix of the approach ("direct RAVSA", asked for): flown as a STAR that runs onto the final, by the
+        # FMS. No "fly present heading" and "heading 312" over it: down with the miles left, then cleared on it.
+        if runway is not None and plan is not None and (
+                on_star := (True, direct_left) if direct_left is not None else self._on_star(own, runway)) is not None:
             # Flying the filed arrival: no headings. Where it runs down the final, the approach clearance comes
             # on the way; where it ends off to one side, the vectors start at its end.
             joins, left_nm = on_star
@@ -4865,7 +4876,12 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                                                               arrival_runway=plan["approach"].landing_runway),
                                                  setattr(self, "_going_around", False)))
                 return True
-            if joins or left_nm > STAR_END_NM:
+            if direct_left is not None or joins:
+                # The one rule for every arrival on a procedure onto the final (a STAR that joins it, or a direct to a
+                # fix of the approach): no headings; the speeds and one descent to the final's join altitude go by the
+                # miles left along it, the FMS flying the procedure's own constraints on the way down.
+                return self._down_on_procedure(own, t, tuned, plan, left_nm)
+            if left_nm > STAR_END_NM:
                 return False  # flying the STAR: its own published speeds, not ATC's (they're for vectors)
         # All the way in: the downwind, base and intercept happen inside 20 miles. The intercept heading carries
         # the approach clearance; until then there is always a heading being flown.
@@ -5023,6 +5039,61 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         named = before.ident.upper() == star or (len(star) == 4 and len(before.ident) == 5 and before.ident.upper().startswith(star))
         return before if star and named else None
 
+    def _down_on_procedure(self, own: OwnshipState, t: float, tuned: Facility, plan: dict[str, Any],
+                           left_nm: float) -> bool:
+        """On a direct to the approach's path, short of where it's cleared for the approach: slowed down, and taken
+        down in one clearance to the altitude it joins the final at (the FMS flies the procedure's own constraints on
+        the way; stepped down a thousand feet at a time, the flight was left high at London City), within
+        ``PROCEDURE_DESCENT_NM`` of the runway along it. Never below the terrain ahead."""
+        st = self.state
+        if self._speed_control(own, t, tuned):
+            return True
+        geo = self.geometry(st.flight.destination)
+        if geo is None or left_nm > PROCEDURE_DESCENT_NM or t - self._descend_t < DESCEND_GAP_S:
+            return False
+        level = st.assignments.altitude_ft or int(round(own.alt_indicated_ft, -2))
+        # Where its final is joined (about 3,000 ft above the field; the FMS keeps the procedure's own constraints
+        # above it), not the vectors' intercept worked out from a straight-in 40 miles long (FL080).
+        step = max(int(math.ceil((geo.airport.elev_ft + STAR_INTERCEPT_AGL_FT) / 1000.0) * 1000), int(plan["approach_alt"]))
+        if (floor := self._terrain_floor(own, own.hdg_true)) is not None:
+            step = max(step, floor)  # never below the minimum vectoring altitude ahead (as on vectors)
+        if step > level - 1000 or own.alt_indicated_ft <= step + 300:
+            return False
+        self._descend_t = t
+        self._schedule(t, "common.descend", {"altitude": step}, tuned, delay=False,
+                       on_issue=lambda: self._assign(altitude_ft=step))
+        return True
+
+    def _arrival_fixes(self) -> set[str]:
+        """The fixes on the way in: the filed STAR's and every approach transition's of the destination."""
+        fixes = {f.ident.upper() for f in self.route.procedure(self.cfg.star, "DSC")} if self.cfg.star else set()
+        for route in self._approach_routes.get((self.state.flight.destination or "").upper(), ()):
+            for leg in (*route.transitions, route.final or ()):
+                fixes |= {f.ident.upper() for f in leg if f.ident}
+        return fixes
+
+    def _direct_on_approach(self, own: OwnshipState, runway: str) -> float | None:
+        """Cleared direct to a fix on the planned approach's own path (a transition of it onto ``runway``'s final:
+        London City's RAVSA, on the ILS 27 from GODLU): the miles left from here, to the fix and along the transition to
+        its end on the final. The flight flies the procedure by its own navigation. None: no such direct."""
+        fix = (self._direct_fix or "").upper()
+        if not fix or self._going_around or self._vector_leg is not None:
+            return None
+        routes = self._approach_routes.get((self.state.flight.destination or "").upper(), ())
+        for route in routes:
+            if route.runway.upper() != runway.upper():
+                continue
+            for transition in route.transitions:
+                idents = [f.ident.upper() for f in transition]
+                if fix in idents:
+                    # The fix and the rest of the transition, then the final to the runway: from the next of them
+                    # still ahead (the nearest way in: past RAVSA, from GAPGI, not back to RAVSA).
+                    rest = [f for f in (*transition[idents.index(fix):], *(route.final or ())) if f.ident]
+                    return min(haversine_nm(own.lat, own.lon, f.lat, f.lon)
+                               + sum(haversine_nm(a.lat, a.lon, b.lat, b.lon) for a, b in zip(rest[k:], rest[k + 1:]))
+                               for k, f in enumerate(rest))
+        return None
+
     def _transition_from(self, fix: str, runway: str) -> tuple | None:
         """The planned approach's transition (its fixes, from the sim's navdata) that starts at ``fix``, or None."""
         plan = self._arrival_plan(self.state.aircraft) if self.state.aircraft is not None else None
@@ -5050,9 +5121,14 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         assigned = self.state.assignments.speed_kt
         to_go = ctx.destination_distance_nm
         runway = self.state.assignments.arrival_runway
-        if self._vector_leg in ("join", "downwind") and runway and (leg := self._vector(own, runway)) is not None                 and leg.track_nm > FAR_ROUND_NM:
-            to_go = max(to_go, leg.track_nm)  # vectored: the miles round the pattern, not abeam the field ("maintain
-            # 180 until five mile final" on a downwind 30 miles from landing)
+        # The miles still to fly, whatever the way in: along the approach from a direct to one of its fixes, round the
+        # pattern on vectors ("maintain 180 until five mile final" on a downwind 30 miles from landing), else as the
+        # crow flies. One rule for every arrival, not the field's distance alone.
+        if runway and (left := self._direct_on_approach(own, runway)) is not None:
+            to_go = max(to_go, left)
+        elif self._vector_leg is not None and runway and (leg := self._vector(own, runway)) is not None \
+                and leg.track_nm > FAR_ROUND_NM:
+            to_go = max(to_go, leg.track_nm)
         # The STAR's published speed only while flying it: vectored off it, approach slows the flight down itself (off
         # Genoa's IDON1J, at 200 kt, the 250 and the 210 were never given, and the flight came in at 280 kt).
         star_kt = self._star_speed() if self._vector_leg is None else 0
@@ -5771,7 +5847,15 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if facility.controller not in ("departure", "center", "approach") or own is None or own.on_ground:
             self._schedule(t, "common.unable", {}, facility)
             return
-        if not isinstance(wanted, int) and (direction := interp.values.get("direction")) is not None:
+        direction = interp.values.get("direction")
+        if not isinstance(wanted, int) and direction == "down" and facility.controller == "approach" \
+                and st.phase in (P.ARRIVAL, P.APPROACH) and (plan := self._arrival_plan(own)) is not None:
+            # "We are high", "request lower" from approach: down to where the final is joined (never below the
+            # terrain ahead), not a thousand feet at a time (London City: FL100, then FL080, then 5,000, then 3,000).
+            wanted = max(int(self._star_intercept_altitude(own, plan) or plan["approach_alt"]), int(plan["approach_alt"]))
+            if (floor := self._terrain_floor(own, own.hdg_true)) is not None:
+                wanted = max(wanted, floor)
+        if not isinstance(wanted, int) and direction is not None:
             wanted = self._next_level(direction, own)  # "request climb": the controller picks the altitude
         if not isinstance(wanted, int):
             self._schedule(t, "common.say_altitude", {}, facility)
@@ -6557,7 +6641,9 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                 self._schedule(t, "center.descend_star" if descending else "center.descend_star_pd",
                                {"procedure": self.cfg.star, "approach": approach,
                                                           "altitude": floor}, facility, delay=False,
-                               on_issue=assigned(floor, False), note=self._altimeter_note(st.flight.destination))
+                               # ("When ready": the copilot's "still level at FL360" was no forgotten level.)
+                               on_issue=assigned(floor, False, discretion=not descending),
+                               note=self._altimeter_note(st.flight.destination))
                 return
             self._schedule(t, "center.descend_via", {"procedure": self.cfg.star, "approach": approach}, facility,
                            delay=False, on_issue=assigned(floor, True), note=self._altimeter_note(st.flight.destination))
@@ -7746,24 +7832,32 @@ def _said_again(elements, instruction_id: str) -> list[str]:
     return elements
 
 
-def _known_fix(said: str, known: set[str]) -> str | None:
+SOUND_KEY = str.maketrans({**dict.fromkeys("AEIOUY", "*"), **dict.fromkeys("BPFV", "B"), "T": "D",
+                            **dict.fromkeys("CKQG", "K"), "Z": "S", "N": "M"})
+
+
+def _known_fix(said: str, known: set[str], ahead: set[str] | frozenset[str] = frozenset()) -> str | None:
     """The known fix ``said`` names: itself, one of its words ("NOBKE Itarrow 1128"), or the one a misheard word
-    sounds closest to ("knob" for NOBKE), else None."""
+    sounds closest to ("knob" for NOBKE), else None. Two as close ("Rabasa": ROBAS and RAVSA alike): the one on the
+    way ahead (``ahead``: the arrival's and the approach's fixes), and always the same one."""
     import difflib
 
     words = [w for w in re.split(r"[^A-Z0-9]+", said.upper()) if w]
     for candidate in ("".join(words), *words):
         if candidate in known:
             return candidate
-    best, score = None, 0.0
+    best, score = None, (0.0, False)
     for word in words:
         if len(word) < 3:
             continue
-        for fix in known:
+        for fix in sorted(known):
             ratio = difflib.SequenceMatcher(None, word, fix).ratio()
-            if ratio > score:
-                best, score = fix, ratio
-    return best if score >= KNOWN_FIX_RATIO else None
+            # As it sounds too ("Rabvesa" for RAVSA: B and V alike), a little below a spelling's likeness.
+            sounds = 0.95 * difflib.SequenceMatcher(None, word.translate(SOUND_KEY), fix.translate(SOUND_KEY)).ratio()
+            key = (round(max(ratio, sounds), 2), fix in ahead)
+            if key > score:
+                best, score = fix, key
+    return best if score[0] >= KNOWN_FIX_RATIO else None
 
 
 def round_altitude(feet: float) -> int:

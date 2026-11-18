@@ -456,3 +456,51 @@ def test_a_network_controller_logging_on_while_on_the_ground_is_the_copilots_to_
                            range_nm=10.0, name="")
     assert engine._online_handoff(own, gnd, "DEL") is False  # LocalTC's clearance says nothing
     assert not [s for s in engine._scheduled if s.instruction_id == "common.contact"]
+
+
+def test_a_direct_to_a_fix_of_the_approach_is_flown_as_the_procedure_with_its_miles_left():
+    """Direct RAVSA, a fix of the ILS 27's transition at London City: flown by the FMS. The miles left are to the fix
+    and along the rest of it and the final, from the next of them ahead once it's passed."""
+    from types import SimpleNamespace as F
+
+    engine, own = parked_engine(destination="KPAE")
+    fixes = [F(ident=n, lat=47.90 + 0.1 * k, lon=-122.28) for k, n in enumerate(("GODLU", "RAVSA", "GAPGI", "LAVNO"))]
+    final = (F(ident="LAVNO", lat=48.20, lon=-122.28), F(ident="RW16R", lat=48.30, lon=-122.28))
+    engine._approach_routes["KPAE"] = (F(kind="ils", runway="16R", suffix="", transitions=(tuple(fixes),),
+                                         final=final),)
+    assert engine._direct_on_approach(own, "16R") is None  # no direct given
+    engine._direct_fix = "RAVSA"
+    at = msgspec.structs.replace(own, lat=47.70, on_ground=False)
+    before = engine._direct_on_approach(at, "16R")
+    assert before is not None and 35 < before < 37  # 18 nm to RAVSA, then 18 along it and the final to the runway
+    past = msgspec.structs.replace(at, lat=48.05)  # between RAVSA and GAPGI
+    assert engine._direct_on_approach(past, "16R") < 16
+    assert engine._direct_on_approach(own, "34L") is None
+    assert "RAVSA" in engine._arrival_fixes() and "RW16R" in engine._arrival_fixes()
+
+
+def test_a_fix_said_as_two_alike_is_always_the_one_on_the_way_in():
+    from localtc.atc_core.engine import _known_fix
+
+    known = {"ROBAS", "RAVSA", "NOBKE"}
+    assert _known_fix("Rabasa", known, {"RAVSA"}) == "RAVSA"
+    assert _known_fix("Rabvesa", known) == "RAVSA"  # as it sounds: B and V alike
+    assert _known_fix("Kilimanjaro", known) is None
+
+
+def test_on_approach_we_are_high_asks_down_and_flight_levels_said_short_are_read_back():
+    from localtc.atc_core.readback.interpreter import GrammarInterpreter, InterpretContext
+    from localtc.atc_core.session import Callsign
+
+    ctx = InterpretContext(callsign=Callsign.named("ITY1228"))
+    high = GrammarInterpreter().interpret("Approach Itarrow 1228 at flight level 100. We are high.", None, ctx)
+    assert high.intent == "request_altitude" and high.values == {"direction": "down"}
+    assert GrammarInterpreter().interpret("Continue 100 Itarrow 1228.", None, ctx).intent == "acknowledge"
+    assert _read("Continue 100 Itarrow 1128.", "common.descend", {"altitude": 10000}).status == "correct"
+    assert _read("Descend 60, Itarrow 1128.", "common.descend", {"altitude": 6000}).status == "correct"
+    assert _read("descend 3000 feet", "common.descend", {"altitude": 3000}).status == "correct"
+
+
+def test_the_tops_of_descent_are_never_nearer_than_three_miles_a_thousand_and_the_slowing_down():
+    engine, own = parked_engine(destination="KBFI")
+    assert engine.route.descent_distance_nm(47.53, -122.30, 36000, 20) >= 36 * 3 + 10 - 1

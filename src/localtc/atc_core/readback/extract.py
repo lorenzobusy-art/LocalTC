@@ -193,7 +193,9 @@ def _bare_flight_level(value: int, expected: Any) -> int:
         wanted = int(expected)
     except (TypeError, ValueError):
         return value
-    return wanted if 100 <= value <= 600 and wanted >= TRANSITION_FT and value * 100 == wanted else value
+    # Europe's flight levels start far below the FAA's 18,000 ("continue 100" for FL100, "descend 70" for FL070): any
+    # value that's ATC's level in hundreds, three digits said, is it. (500 ft for a helicopter: 5, never 500 * 100.)
+    return wanted if 50 <= value <= 600 and wanted >= 5000 and value * 100 == wanted else value
 
 
 def altitudes(tokens: list[Token], expected: Any = None) -> list[int]:
@@ -239,8 +241,12 @@ def altitudes(tokens: list[Token], expected: Any = None) -> list[int]:
         # "Six thousand five hundred, Air Canada 779": the altitude alone, as pilots read one back. Taken only when
         # it's the altitude ATC gave, and not a report of where the aircraft is ("out of 4,000", "climbing 6,500").
         # ("Continue 340" for FL340: the level without "flight level".)
-        if any(t.kind == "number" and (value := _altitude_value(tokens, i)) is not None
-               and _bare_flight_level(value, expected) == int(expected) for i, t in enumerate(tokens)):
+        # ... and "descend 60" for FL060: two digits, the level in hundreds.
+        if any(t.kind == "number" and (((value := _altitude_value(tokens, i)) is not None
+                                        and _bare_flight_level(value, expected) == int(expected))
+                                       or (t.text.isdigit() and len(t.text) == 2 and int(expected) >= 5000
+                                           and int(t.text) * 100 == int(expected)))
+               for i, t in enumerate(tokens)):
             found.append(int(expected))
     return found
 

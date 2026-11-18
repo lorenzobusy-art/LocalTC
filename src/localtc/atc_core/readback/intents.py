@@ -400,7 +400,9 @@ def match_intents(tokens: list[Token]) -> list[IntentMatch]:
             direction := _direction(tokens)) is not None:
         add("request_altitude", direction=direction)  # "request climb": ATC picks the altitude
     elif _has_any(tokens, ("ready", "for", "descent"), ("ready", "to", "descend"), ("ready", "for", "the", "descent"),
-                  ("ready", "for", "lower"), ("top", "of", "descent")):
+                  ("ready", "for", "lower"), ("top", "of", "descent"), ("we", "are", "high"), ("we're", "high"),
+                  ("we", "are", "too", "high"), ("we're", "too", "high"), ("we", "are", "a", "bit", "high"),
+                  ("bit", "high")):
         add("request_altitude", direction="down")  # "ready for descent": asking for it (was "maintain FL360")
     asking = _has_any(tokens, ("request",), ("requesting",), ("like",), ("can", "we"), ("could", "we"), ("able", "to"),
                       ("want",), ("need",))
@@ -487,6 +489,9 @@ def match_intents(tokens: list[Token]) -> list[IntentMatch]:
     if not matches and _has_any(tokens, ("information",), ("qnh",), ("altimeter",), ("cunich",)) \
             and any(t.kind == "number" for t in tokens) and not _has_any(tokens, *REQUEST_WORDS):
         add("acknowledge")  # "information Bravo, QNH 1009": the ATIS and the QNH ATC gave, said back; nothing to answer
+    if not matches and tokens and tokens[0].text in ("continue", "continuing") and any(t.kind == "number" for t in tokens) \
+            and not _has_any(tokens, *REQUEST_WORDS):
+        add("acknowledge")  # "Continue 100": "continue descent to FL100" said back, nothing to answer (was "say again")
     if not matches and _has_any(tokens, ("expect", "runway"), ("expecting", "runway"), ("expect", "a", "runway")) \
             and runways(tokens) and not _has_any(tokens, *REQUEST_WORDS) and not _has_any(tokens, ("can", "we"), ("could", "we")):
         add("acknowledge")  # "expect runway 35L, Itarrow 1128": ATC's "expect runway 35L" said back, nothing to answer

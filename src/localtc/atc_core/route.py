@@ -26,6 +26,7 @@ class RouteFix:
 # Without a plan: average climb rates by where the cruise is (jets up high, turboprops and pistons lower).
 CLIMB_FPM = ((24000, 1800.0), (12000, 1000.0), (0, 600.0))
 TOD_NM_PER_1000FT = 3.0  # the descent rule of thumb
+TOD_DECELERATION_NM = 10.0  # and the miles an airliner takes to slow down on the way
 MINUTES_RANGE = (5, 30)  # what an "expect ... minutes after departure" can sensibly say
 
 
@@ -88,10 +89,14 @@ class Route:
 
     def descent_distance_nm(self, dest_lat: float, dest_lon: float, cruise_ft: int, elev_ft: float) -> float:
         """How far from the destination the descent starts: the plan's top of descent, else 3 nm a thousand."""
+        # Never nearer than 3 nm a thousand feet and the miles to slow down: the plan's top of descent, as the crow
+        # flies from the field, comes after an FMS's own (ATC cleared late, the copilot said "about ten minutes" while
+        # the Fenix was a minute from it). ATC and the copilot both go by this one.
+        rule = max(30.0, (cruise_ft - elev_ft) / 1000 * TOD_NM_PER_1000FT + TOD_DECELERATION_NM)
         tod = self.top_of_descent
         if tod is not None:
-            return haversine_nm(tod.lat, tod.lon, dest_lat, dest_lon)
-        return max(30.0, (cruise_ft - elev_ft) / 1000 * TOD_NM_PER_1000FT)
+            return max(haversine_nm(tod.lat, tod.lon, dest_lat, dest_lon), rule)
+        return rule
 
     def _along(self, first: int, last: int) -> float:
         return sum(haversine_nm(a.lat, a.lon, b.lat, b.lon) for a, b in zip(self.fixes[first:last], self.fixes[first + 1:last + 1]))

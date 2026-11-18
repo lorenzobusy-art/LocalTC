@@ -127,7 +127,8 @@ items = [
   { item = "APU BLEED", result = "ON", when = "L:S_OH_PNEUMATIC_APU_BLEED == 1" },
   { item = "ENGINES", result = "OFF", when = "L:S_ENG_MASTER_1 == 0 & L:S_ENG_MASTER_2 == 0", wrong = "a master still on" },
   { item = "SEAT BELTS", result = "OFF", when = "L:S_OH_SIGNS == 0" },
-  ["EXT LT", "___"],
+  # As required: read from the switches, the ones still on said ("Ext lt, beacon nav."), not asked.
+  { item = "EXT LT", result = "___", shows = ["L:S_OH_EXT_LT_BEACON", "L:S_OH_EXT_LT_NAV_LOGO", "L:S_OH_EXT_LT_STROBE", "L:S_OH_EXT_LT_NOSE"], labels = ["beacon", "nav", "strobe", "taxi"], states = ["all off"] },
   { item = "FUEL PUMPS", result = "OFF", wrong = "some still on", when = "L:S_OH_FUEL_LEFT_1 == 0 & L:S_OH_FUEL_LEFT_2 == 0 & L:S_OH_FUEL_CENTER_1 == 0 & L:S_OH_FUEL_CENTER_2 == 0 & L:S_OH_FUEL_RIGHT_1 == 0 & L:S_OH_FUEL_RIGHT_2 == 0" },
   { item = "PARK BRK & CHOCKS", result = "___", shows = "L:S_MIP_PARKING_BRAKE", states = ["brake released", "brake set"] },
 ]

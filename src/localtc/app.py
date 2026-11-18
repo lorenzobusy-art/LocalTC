@@ -34,6 +34,7 @@ from localtc.sim_api import (
     ATC_EVENT_TYPES,
     AircraftSystems,
     AircraftVars,
+    ChecklistState,
     Airport,
     AirportData,
     AtcTransmission,
@@ -760,7 +761,7 @@ async def run_session(
         arrived: asyncio.Event | None = None
         if cfg.atc.enabled and cfg.session.auto_stop_at_gate and (session.source_kind == "live" or cfg.session.auto_stop_in_replay):
             arrived = asyncio.Event()
-            consumers.append(asyncio.create_task(_stop_at_gate(bus.subscribe(FlightArrived, AircraftSystems, AircraftVars), arrived, cfg.session.auto_stop_delay_s)))
+            consumers.append(asyncio.create_task(_stop_at_gate(bus.subscribe(FlightArrived, AircraftSystems, AircraftVars, ChecklistState), arrived, cfg.session.auto_stop_delay_s)))
         pump_task = asyncio.create_task(pump(source, bus))
         if on_ready is not None:
             on_ready(LiveSession(cfg=cfg, bus=bus, source=source, session=session, engine=engine, atc=atc_service,
@@ -828,6 +829,7 @@ async def _keep_saving(bus: EventBus, save: Callable[[], None]) -> None:
             save()
 
 
+STOP_AFTER_BATTERIES_S = 120.0  # the batteries off with a checklist still being read: this long for it to end
 BATTERIES = ("L:S_OH_ELEC_BAT1", "L:S_OH_ELEC_BAT2")  # an add-on's own battery switches (the Fenix's), when it has them
 
 
@@ -847,16 +849,27 @@ async def _stop_at_gate(events: Subscription, arrived: asyncio.Event, delay_s: f
     parked = None
     systems: AircraftSystems | None = None
     switches: dict[str, float] = {}
+    reading = False  # a checklist being read (the securing one has the batteries in it, before its end)
+    off_t: float | None = None
     async for event in events:
         if isinstance(event, AircraftSystems):
             systems = event
         elif isinstance(event, AircraftVars):
             switches.update({k: v for k, v in event.values.items() if k in BATTERIES})
+        elif isinstance(event, ChecklistState):
+            reading = event.status not in ("completed", "abandoned", "stopped", "")
         elif isinstance(event, FlightArrived) and parked is None:
             parked = event
             log.info("Arrived: %s at %s. The flight stops once the batteries are off (Quick Settings → ATC → Stop the "
                      "flight at the gate).", event.gate, event.airport, extra=CONSOLE)
-        if parked is not None and batteries_off(systems, switches):
+        t = getattr(event, "t", 0.0)
+        if parked is None or not batteries_off(systems, switches):
+            off_t = None
+            continue
+        off_t = t if off_t is None else off_t
+        # Off with a checklist still being read (BAT 1 and 2 halfway down the securing checklist): its end first, or
+        # STOP_AFTER_BATTERIES_S at most, so the session isn't cut in the middle of it.
+        if not reading or t - off_t >= STOP_AFTER_BATTERIES_S:
             await asyncio.sleep(delay_s)
             arrived.set()
             return
