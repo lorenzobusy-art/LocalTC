@@ -44,6 +44,10 @@ a new minor version adds features, a patch fixes them.
   times to a flight on its FMS); one descent to the altitude the final is joined at once within 45 nm along it (the FMS
   keeps the procedure's own constraints), the speeds by the miles left along it, and the approach clearance on the
   way. A direct onto the approach used to put the flight on vectors, stepped down a thousand feet at a time and high.
+- **On vectors, every arrival is kept on the profile:** above the glide path for the miles it has left, it's stepped
+  down a thousand feet at a time (two thousand otherwise), a minute apart (two minutes left airliners on the ILS at
+  4,500 ft and 230 kt); below 10,000 ft faster than 250 kt it gets "reduce speed to 250" wherever it is, and the 250
+  comes from 40 nm out (was 30).
 - **"We are high" on approach** asks for the descent: down to where the final is joined, in one clearance.
 - **ATC and the copilot share one top of descent** (the plan's, never nearer than 3 nm a thousand feet and 10 nm to
   slow down): no "about ten minutes" and a minute later "20 minutes".

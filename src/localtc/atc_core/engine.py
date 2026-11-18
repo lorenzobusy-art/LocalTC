@@ -219,7 +219,7 @@ FAR_ROUND_NM = 25.0  # vectored this far round still to fly: the speeds go by th
 TOO_HIGH_ON_BASE_FT = 2000.0  # on base: back out to a downwind only this much more than too high
 TOO_HIGH_TURN_IN_FT = 800.0  # out on the downwind: turned in once this far under too high
 VECTOR_GAP_S = 45.0  # quiet between one vector or speed instruction and the next
-DESCEND_GAP_S = 120.0
+DESCEND_GAP_S = 60.0  # between two step-downs on vectors (two minutes, and the flight fell behind the profile)
 INTERCEPT_GAP_S = 15.0  # the intercept waits no longer than this after the last instruction
 STAR_CLEAR_NM = 25.0  # on a STAR that runs onto the final: cleared for the approach this far (along it) from the join
 PROCEDURE_DESCENT_NM = 45.0  # direct to the approach's own path: down to its altitude this far (along it) from the runway
@@ -397,7 +397,7 @@ INCIDENTS = {"medical": ("a medical emergency on board", "paramedics"), "unruly"
 MIN_TURN_DEG = 12.0  # a smaller correction isn't worth a transmission
 REVECTOR_DEG = 20.0  # a new vector has to differ from the one already given by at least this much
 SPEED_CONTROL_MIN_KT = 175.0  # slower than this and there is nothing to manage
-SPEED_GATES = ((30.0, 250, "speed250"), (25.0, 210, "speed210"), (12.0, 180, "speed180"), (8.0, 160, "speed160"))
+SPEED_GATES = ((40.0, 250, "speed250"), (25.0, 210, "speed210"), (12.0, 180, "speed180"), (8.0, 160, "speed160"))
 # Speeds are the pilot's own unless there's a reason: 250 knots below 10,000 feet (the rule) and the slower ones for
 # traffic landing ahead (another aircraft this close to the airport, nearer it and lower). Slowing every arrival to
 # 210 and 180 with nobody around was "unrealistic".
@@ -4931,7 +4931,11 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                 self._via_floor = None
                 via_ended = True
         step = self._step_altitude(own, plan) if plan else None
-        gap = 1000 if new_heading else 2000
+        # A thousand feet a step when the flight is above the glide path for the miles it has left (2,000 a step left
+        # airliners high on the ILS), else with a heading; otherwise the bigger steps.
+        geo_dest = self.geometry(self.state.flight.destination)
+        above_path = geo_dest is not None and own.alt_indicated_ft - geo_dest.airport.elev_ft > leg.track_nm * vectors.GLIDESLOPE_FT_PER_NM + 1000
+        gap = 1000 if new_heading or above_path else 2000
         floor = self._terrain_floor(own, leg.heading_true)
         if new_heading and floor is not None and level < floor:
             # The turn asked for goes into rising ground at this altitude: the nearest heading that doesn't, or none at all.
@@ -5139,7 +5143,9 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                 continue  # off the STAR at its published 210: never faster than it (its speed, or slower)
             if speed == 250 and own.alt_indicated_ft >= SPEED_LIMIT_BELOW_FT:
                 continue
-            if to_go <= distance and own.ias_kt > speed + 20 and flag not in self.state.flags:
+            # Below 10,000 ft faster than 250 kt (322 kt through FL100 into Genoa): the 250, wherever it is.
+            under_limit = speed == 250 and own.alt_indicated_ft < SPEED_LIMIT_BELOW_FT - 500
+            if (to_go <= distance or under_limit) and own.ias_kt > speed + 20 and flag not in self.state.flags:
                 self.state.flags.add(flag)
                 self._vector_t = t
                 if speed < 200:
