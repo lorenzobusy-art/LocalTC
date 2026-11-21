@@ -86,7 +86,6 @@ function setState(st) {
   $("#sw-atc").classList.toggle("on", !st.muted);
   $("#devbar").hidden = !st.dev_mode;
   Online.render();
-  $("#btn-coffee").hidden = !!st.coffee_clicked;
   if (st.language && st.language !== I18n.lang) I18n.set(st.language);
   Flight.label();
   // The popups that open by themselves, each once a session (saved as seen when it's closed), one at a time and never
@@ -804,13 +803,6 @@ $("#dlg-account").addEventListener("close", () => {
     else if (tries) setTimeout(() => find(tries - 1), 150);
   };
   find();
-});
-
-// Buy me a coffee: shown until it's been clicked once, then never again.
-$("#btn-coffee").addEventListener("click", () => {
-  $("#btn-coffee").hidden = true;
-  S.state.coffee_clicked = true;
-  api("settings", { settings: { ui: { coffee_clicked: true } } }).catch(() => {});
 });
 
 // Links open in the real browser, not inside the app window.
@@ -2335,6 +2327,7 @@ const Settings = {
             report, so ATC never gives you conditions you aren't flying in; the ATIS says when the two differ. Each ATIS shows
             where it's from and how old it is. Takes effect on the next flight.</span></label></div>
         <label class="check-row"><input type="checkbox" id="s-online" ${st.atc.online_integration ? "checked" : ""}> VATSIM/IVAO controller integration: on the ATC tab you choose Only LocalTC, VATSIM hybrid or IVAO hybrid for each flight. With a network, its controllers on your route are looked up each minute, the copilot tells you when one covers your airspace and the frequency to set on COM1, and LocalTC's ATC stays quiet while you're on theirs. Where nobody covers you, LocalTC's ATC takes over again. The choice can be changed in flight too, and applies at once</label>
+        <div class="hint small muted">On VATSIM, who works which sector comes from the VATGlasses data project (<a href="https://github.com/vatglasses-project/vatglasses-data" target="_blank" rel="noopener">github.com/vatglasses-project/vatglasses-data</a>, CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.</div>
         <label class="check-row"><input type="checkbox" id="s-range" ${st.atc.radio_range ? "checked" : ""}> Radio range: an airport's frequencies work only near it (tower 20-60 nm, ground a few miles)</label>
         <label class="check-row"><input type="checkbox" id="s-personalities" ${st.atc.personalities !== false ? "checked" : ""}> Controllers with personalities: each station has its own controller (calm, formal, friendly, strict, hurried, dry or conversational), the same through a flight (a new shift after a break of 5 hours or more), in their greetings, acknowledgements, corrections, pace, and the language model's wording. Never in the instructions themselves</label>
         <label class="check-row"><input type="checkbox" id="s-humanize" ${st.atc.humanize !== false ? "checked" : ""}> Natural speech: controllers and the other pilots now and then say "uh" as people do (more from a conversational controller, hardly any from a strict one or on a busy frequency). Only in what's said, never inside a number or in anything urgent</label>

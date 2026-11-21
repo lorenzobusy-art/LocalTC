@@ -664,6 +664,9 @@ async def run_session(
 
                 # The online network's controllers ([atc] online_network), looked up each minute.
                 online_store = OnlineStore(engine.cfg.online_network)
+                from localtc.online import start_sectors
+
+                start_sectors(engine.cfg.online_network)  # VATSIM's sectors (VATGlasses), downloaded, never bundled
                 atc_service.online_source = online_store.get
                 log.info("Online ATC: %s, LocalTC's ATC quiet on its controllers' frequencies",
                          engine.cfg.online_network.upper(), extra=CONSOLE)
@@ -940,6 +943,9 @@ class LiveSession:
             from localtc.online import OnlineStore
 
             self.online_store = OnlineStore(network)
+            from localtc.online import start_sectors
+
+            start_sectors(network)
             source = self.online_store.get
         self.atc.set_online(network, source, self.now())
         log.info("Online ATC: %s from now", network.upper() if network else "LocalTC only")

@@ -7,6 +7,12 @@ a new minor version adds features, a patch fixes them.
 ## [0.5.9] - Upcoming
 
 ### Added
+- **VATSIM's real sectors:** on VATSIM, who works which piece of airspace comes from the VATGlasses data project (its
+  sectors, their levels, and who takes each over when its owner is offline: the first of its owners online). Rome's
+  TS1, online alone, was taken to work the whole Rome FIR and the flight was sent to it over Elba, a sector it never
+  works. The data is downloaded to this PC once a week from github.com/vatglasses-project/vatglasses-data (CC BY-NC-SA
+  4.0, credited in Quick Settings), used as it is and never bundled; where it has no sectors, and on IVAO, the FIR and
+  approach outlines decide as before.
 - **Direct buttons on the ATC tab:** beside "Copilot: next frequency", after a divider, a button for each fix of the
   flight plan still ahead (then the arrival's and the approach's) asks for it on COM1 ("Itarrow 1128, request direct to
   SODVU"), as if typed; once ATC has cleared the direct, that button is lit and reads it back ("Direct SODVU, Itarrow

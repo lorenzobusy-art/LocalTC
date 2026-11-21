@@ -207,3 +207,88 @@ class OnlineStore:
             if pilots is not None:
                 self.pilots = pilots
         log.info("%s: %d controllers online", self.network, len(found))
+
+
+# --- VATSIM's sectors (the VATGlasses data project) ---------------------------------------------------------------------
+
+SECTORS_URL = "https://codeload.github.com/vatglasses-project/vatglasses-data/zip/refs/heads/main"
+SECTORS_CREDIT = "Sectors: VATGlasses data project (github.com/vatglasses-project/vatglasses-data), CC BY-NC-SA 4.0"
+SECTORS_MAX_AGE_S = 7 * 24 * 3600.0  # fetched again once a week
+_sectors_loading = threading.Lock()
+_sectors_started = False
+
+
+def _sectors_path():
+    from localtc.config import data_dir
+
+    return data_dir() / "online" / "vatglasses-data.zip"
+
+
+def read_sectors(path) -> "Any":
+    """The data project's zip as a sector map (``atc_core.online_sectors``): its data/*.json, as they are."""
+    import io
+    import json
+    import zipfile
+
+    from localtc.atc_core.online_sectors import parse
+
+    files = {}
+    with zipfile.ZipFile(io.BytesIO(path.read_bytes()) if hasattr(path, "read_bytes") else path) as z:
+        for name in z.namelist():
+            if "/data/" in name and name.endswith(".json"):
+                try:
+                    files[name.split("/data/", 1)[1]] = json.loads(z.read(name))
+                except ValueError:
+                    continue
+    return parse(files)
+
+
+def load_sectors(*, downloader: Callable[[str], bytes] | None = None, now: Callable[[], float] = time.time) -> bool:
+    """VATSIM's sectors for the ATC: the cached zip, downloaded again when it's a week old (or missing); a failed
+    download keeps the old one. Never bundled with LocalTC: fetched from the project on this PC. True when loaded."""
+    from localtc.atc_core import online as online_atc
+
+    path = _sectors_path()
+    fresh = path.exists() and now() - path.stat().st_mtime < SECTORS_MAX_AGE_S
+    if not fresh:
+        try:
+            body = (downloader or _download)(SECTORS_URL)
+            if body[:2] == b"PK":  # a zip
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(".part")
+                tmp.write_bytes(body)
+                tmp.replace(path)
+        except Exception as exc:  # noqa: BLE001 - offline, GitHub down: the old copy, or the FIR outlines
+            log.info("VATSIM sectors: couldn't download them (%s)%s", exc, "; using the copy from before" if path.exists() else "")
+    if not path.exists():
+        return False
+    try:
+        sectors = read_sectors(path)
+    except Exception as exc:  # noqa: BLE001 - a broken file: the FIR outlines as before
+        log.warning("VATSIM sectors unreadable (%s): the FIR outlines are used", exc)
+        return False
+    online_atc.set_sectors(sectors)
+    log.info("VATSIM sectors: %d airspaces loaded. %s", len(sectors), SECTORS_CREDIT)
+    return True
+
+
+def _download(url: str) -> bytes:
+    import urllib.request
+
+    from localtc.ops.fetch import USER_AGENT
+
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return response.read()
+
+
+def start_sectors(network: str) -> None:
+    """For VATSIM only: the sectors loaded in the background, once a session."""
+    global _sectors_started
+    if network != "vatsim":
+        return
+    with _sectors_loading:
+        if _sectors_started:
+            return
+        _sectors_started = True
+    threading.Thread(target=load_sectors, name="vatsim-sectors", daemon=True).start()

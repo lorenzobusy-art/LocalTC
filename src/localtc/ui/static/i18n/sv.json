@@ -505,7 +505,6 @@
 "Loading the flight ...": "Laddar flygningen ...",
 "LocalTC": "LocalTC",
 "LocalTC clears you as filed: put in your SimBrief username and": "LocalTC klarerar dig enligt inlämnad plan: skriv in ditt SimBrief-användarnamn så",
-"LocalTC is free. If it made a flight better, a coffee keeps it going. (Click once and this goes away.)": "LocalTC är gratis. Om det gjorde en flygning bättre håller en kaffe det igång. (Klicka en gång så försvinner det här.)",
 "LocalTC isn't answering": "LocalTC svarar inte",
 "LocalTC keeps working exactly as it does without one. A free account adds:": "LocalTC fortsätter fungera precis likadant utan ett. Ett gratis konto ger dessutom:",
 "LocalTC manages the real aircraft itself: how many by the sim's frame rate, and which by where you are, with arrivals, departures and the gates all kept in. Static aircraft cost frames too: fewer if it suffers. From the next flight.": "LocalTC sköter de riktiga flygplanen själv: hur många efter simulatorns bildfrekvens och vilka efter var du är, alltid med ankomster, avgångar och gater. Statiska flygplan kostar också bilder: färre om den lider. Från nästa flygning.",
@@ -1342,7 +1341,6 @@
 "▶ Replay": "▶ Spela upp",
 "◀ next": "◀ nästa",
 "◀ tuned": "◀ inställd",
-"☕ Buy me a coffee": "☕ Bjud mig på en kaffe",
 "✓ Downloaded": "✓ Nedladdad",
 "✓ Everything for this profile is downloaded.": "✓ Allt för den här profilen är nedladdat.",
 "✓ Saved. The cloud model is on from the next flight.": "✓ Sparat. Molnmodellen är på från nästa flygning.",
@@ -1641,5 +1639,8 @@
 "Read back the direct": "Läs tillbaka direkt",
 "Request a direct to a fix": "Begär direkt till en punkt",
 "Request direct to": "Begär direkt till",
-"Request direct to the fix typed": "Begär direkt till den inskrivna punkten"
+"Request direct to the fix typed": "Begär direkt till den inskrivna punkten",
+", CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.": ", CC BY-NC-SA 4.0), hämtas till den här datorn en gång i veckan och används som de är; där sektorer saknas, varje FIR:s gräns.",
+"On VATSIM, who works which sector comes from the VATGlasses data project (": "På VATSIM kommer vem som har vilken sektor från dataprojektet VATGlasses (",
+"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data"
 }

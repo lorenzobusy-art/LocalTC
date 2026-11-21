@@ -505,7 +505,6 @@
 "Loading the flight ...": "Загрузка полёта ...",
 "LocalTC": "LocalTC",
 "LocalTC clears you as filed: put in your SimBrief username and": "LocalTC выдаёт разрешение по поданному плану: укажите имя пользователя SimBrief, и",
-"LocalTC is free. If it made a flight better, a coffee keeps it going. (Click once and this goes away.)": "LocalTC бесплатен. Если он сделал полёт лучше, чашка кофе поможет ему развиваться. (Один щелчок — и это исчезнет.)",
 "LocalTC isn't answering": "LocalTC не отвечает",
 "LocalTC keeps working exactly as it does without one. A free account adds:": "LocalTC и без неё работает точно так же. Бесплатная учётная запись добавляет:",
 "LocalTC manages the real aircraft itself: how many by the sim's frame rate, and which by where you are, with arrivals, departures and the gates all kept in. Static aircraft cost frames too: fewer if it suffers. From the next flight.": "LocalTC сам управляет реальными самолётами: сколько — по частоте кадров симулятора, какие — по тому, где вы находитесь, всегда с прилётами, вылетами и гейтами. Статичные самолёты тоже стоят кадров: меньше, если она падает. Со следующего полёта.",
@@ -1342,7 +1341,6 @@
 "▶ Replay": "▶ Запись",
 "◀ next": "◀ следующий",
 "◀ tuned": "◀ настроено",
-"☕ Buy me a coffee": "☕ Угостите меня кофе",
 "✓ Downloaded": "✓ Загружено",
 "✓ Everything for this profile is downloaded.": "✓ Всё для этого профиля загружено.",
 "✓ Saved. The cloud model is on from the next flight.": "✓ Сохранено. Облачная модель включится со следующего полёта.",
@@ -1641,5 +1639,8 @@
 "Read back the direct": "Повторить прямой",
 "Request a direct to a fix": "Запросить прямой на точку",
 "Request direct to": "Запросить прямой на",
-"Request direct to the fix typed": "Запросить прямой на введённую точку"
+"Request direct to the fix typed": "Запросить прямой на введённую точку",
+", CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.": ", CC BY-NC-SA 4.0), загружаются на этот ПК раз в неделю и используются как есть; где секторов нет, граница каждого РПИ.",
+"On VATSIM, who works which sector comes from the VATGlasses data project (": "На VATSIM кто ведёт какой сектор берётся из проекта данных VATGlasses (",
+"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data"
 }

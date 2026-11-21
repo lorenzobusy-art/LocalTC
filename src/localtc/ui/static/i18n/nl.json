@@ -505,7 +505,6 @@
 "Loading the flight ...": "De vlucht laden ...",
 "LocalTC": "LocalTC",
 "LocalTC clears you as filed: put in your SimBrief username and": "LocalTC klaart je zoals ingediend: vul je SimBrief-gebruikersnaam in en",
-"LocalTC is free. If it made a flight better, a coffee keeps it going. (Click once and this goes away.)": "LocalTC is gratis. Als het een vlucht beter maakte, houdt een kop koffie het draaiende. (Eén keer klikken en dit verdwijnt.)",
 "LocalTC isn't answering": "LocalTC antwoordt niet",
 "LocalTC keeps working exactly as it does without one. A free account adds:": "LocalTC blijft zonder account precies zo werken. Een gratis account voegt toe:",
 "LocalTC manages the real aircraft itself: how many by the sim's frame rate, and which by where you are, with arrivals, departures and the gates all kept in. Static aircraft cost frames too: fewer if it suffers. From the next flight.": "LocalTC beheert de echte vliegtuigen zelf: hoeveel op basis van de framerate van de sim en welke op basis van waar je bent, met aankomsten, vertrekken en gates erbij. Ook statische vliegtuigen kosten frames: minder als die eronder lijdt. Vanaf de volgende vlucht.",
@@ -1342,7 +1341,6 @@
 "▶ Replay": "▶ Herhaling",
 "◀ next": "◀ volgende",
 "◀ tuned": "◀ afgestemd",
-"☕ Buy me a coffee": "☕ Trakteer me op koffie",
 "✓ Downloaded": "✓ Gedownload",
 "✓ Everything for this profile is downloaded.": "✓ Alles voor dit profiel is gedownload.",
 "✓ Saved. The cloud model is on from the next flight.": "✓ Opgeslagen. Het cloud-model staat aan vanaf de volgende vlucht.",
@@ -1641,5 +1639,8 @@
 "Read back the direct": "Direct terugmelden",
 "Request a direct to a fix": "Direct naar een punt vragen",
 "Request direct to": "Direct vragen naar",
-"Request direct to the fix typed": "Direct vragen naar het getypte punt"
+"Request direct to the fix typed": "Direct vragen naar het getypte punt",
+", CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.": ", CC BY-NC-SA 4.0), eens per week naar deze pc gedownload en ongewijzigd gebruikt; waar geen sectoren zijn, de omtrek van elke FIR.",
+"On VATSIM, who works which sector comes from the VATGlasses data project (": "Op VATSIM komt wie welke sector werkt uit het dataproject VATGlasses (",
+"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data"
 }

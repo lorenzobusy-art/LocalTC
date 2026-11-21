@@ -505,7 +505,6 @@
 "Loading the flight ...": "正在加载航班 ...",
 "LocalTC": "LocalTC",
 "LocalTC clears you as filed: put in your SimBrief username and": "LocalTC 按申报内容给你放行：填入你的 SimBrief 用户名，然后",
-"LocalTC is free. If it made a flight better, a coffee keeps it going. (Click once and this goes away.)": "LocalTC 是免费的。如果它让某次飞行更好了，一杯咖啡能让它继续下去。（点击一次，这个就会消失。）",
 "LocalTC isn't answering": "LocalTC 没有响应",
 "LocalTC keeps working exactly as it does without one. A free account adds:": "没有账户，LocalTC 依旧完全照常工作。免费账户额外提供：",
 "LocalTC manages the real aircraft itself: how many by the sim's frame rate, and which by where you are, with arrivals, departures and the gates all kept in. Static aircraft cost frames too: fewer if it suffers. From the next flight.": "LocalTC 自动管理真实飞机：数量取决于模拟器的帧率，具体哪些取决于你的位置，并始终包含到达、出发和登机口的飞机。静态飞机同样消耗帧率：帧率不足时请减少。从下一次飞行起生效。",
@@ -1342,7 +1341,6 @@
 "▶ Replay": "▶ 回放",
 "◀ next": "◀ 下一个",
 "◀ tuned": "◀ 已调谐",
-"☕ Buy me a coffee": "☕ 请我喝杯咖啡",
 "✓ Downloaded": "✓ 已下载",
 "✓ Everything for this profile is downloaded.": "✓ 此配置的所有内容都已下载。",
 "✓ Saved. The cloud model is on from the next flight.": "✓ 已保存。云端模型从下一次飞行开始启用。",
@@ -1641,5 +1639,8 @@
 "Read back the direct": "复诵直飞",
 "Request a direct to a fix": "请求直飞某航路点",
 "Request direct to": "请求直飞",
-"Request direct to the fix typed": "请求直飞所输入的航路点"
+"Request direct to the fix typed": "请求直飞所输入的航路点",
+", CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.": "，CC BY-NC-SA 4.0），每周下载到本机一次并原样使用；没有扇区的地方使用各飞行情报区的边界。",
+"On VATSIM, who works which sector comes from the VATGlasses data project (": "在 VATSIM 上，哪个扇区由谁管制来自 VATGlasses 数据项目（",
+"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data"
 }

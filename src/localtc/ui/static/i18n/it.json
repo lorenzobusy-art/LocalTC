@@ -505,7 +505,6 @@
 "Loading the flight ...": "Caricamento del volo ...",
 "LocalTC": "LocalTC",
 "LocalTC clears you as filed: put in your SimBrief username and": "LocalTC ti autorizza come presentato: inserisci il tuo nome utente SimBrief e",
-"LocalTC is free. If it made a flight better, a coffee keeps it going. (Click once and this goes away.)": "LocalTC è gratuito. Se ha migliorato un volo, un caffè lo aiuta ad andare avanti. (Un clic e questo sparisce.)",
 "LocalTC isn't answering": "LocalTC non risponde",
 "LocalTC keeps working exactly as it does without one. A free account adds:": "LocalTC continua a funzionare esattamente come senza. Un account gratuito aggiunge:",
 "LocalTC manages the real aircraft itself: how many by the sim's frame rate, and which by where you are, with arrivals, departures and the gates all kept in. Static aircraft cost frames too: fewer if it suffers. From the next flight.": "LocalTC gestisce da solo gli aerei reali: quanti in base al frame rate del simulatore e quali in base a dove sei, con arrivi, partenze e gate sempre presenti. Anche gli aerei statici costano frame: meno se ne risente. Dal prossimo volo.",
@@ -1342,7 +1341,6 @@
 "▶ Replay": "▶ Replay",
 "◀ next": "◀ successiva",
 "◀ tuned": "◀ sintonizzata",
-"☕ Buy me a coffee": "☕ Offrimi un caffè",
 "✓ Downloaded": "✓ Scaricato",
 "✓ Everything for this profile is downloaded.": "✓ Tutto per questo profilo è scaricato.",
 "✓ Saved. The cloud model is on from the next flight.": "✓ Salvato. Il modello cloud è attivo dal prossimo volo.",
@@ -1641,5 +1639,8 @@
 "Read back the direct": "Ricollaziona il diretto",
 "Request a direct to a fix": "Richiedi un diretto a un fix",
 "Request direct to": "Richiedi diretto a",
-"Request direct to the fix typed": "Richiedi il diretto al fix scritto"
+"Request direct to the fix typed": "Richiedi il diretto al fix scritto",
+", CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.": ", CC BY-NC-SA 4.0), scaricati su questo PC una volta a settimana e usati così come sono; dove non ci sono settori, il contorno di ogni FIR.",
+"On VATSIM, who works which sector comes from the VATGlasses data project (": "Su VATSIM, chi lavora quale settore viene dal progetto di dati VATGlasses (",
+"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data"
 }

@@ -505,7 +505,6 @@
 "Loading the flight ...": "Wczytywanie lotu ...",
 "LocalTC": "LocalTC",
 "LocalTC clears you as filed: put in your SimBrief username and": "LocalTC daje ci zgodę zgodnie ze złożonym planem: wpisz swoją nazwę użytkownika SimBrief, a",
-"LocalTC is free. If it made a flight better, a coffee keeps it going. (Click once and this goes away.)": "LocalTC jest darmowy. Jeśli poprawił jakiś lot, kawa pomaga mu działać dalej. (Jedno kliknięcie i to znika.)",
 "LocalTC isn't answering": "LocalTC nie odpowiada",
 "LocalTC keeps working exactly as it does without one. A free account adds:": "LocalTC działa bez konta dokładnie tak samo. Darmowe konto dodaje:",
 "LocalTC manages the real aircraft itself: how many by the sim's frame rate, and which by where you are, with arrivals, departures and the gates all kept in. Static aircraft cost frames too: fewer if it suffers. From the next flight.": "LocalTC sam zarządza prawdziwymi samolotami: ile według liczby klatek symulatora, a które według tego, gdzie jesteś, zawsze z przylotami, odlotami i bramkami. Statyczne samoloty też kosztują klatki: mniej, gdy spada ich liczba. Od następnego lotu.",
@@ -1342,7 +1341,6 @@
 "▶ Replay": "▶ Powtórka",
 "◀ next": "◀ następne",
 "◀ tuned": "◀ nastrojone",
-"☕ Buy me a coffee": "☕ Postaw mi kawę",
 "✓ Downloaded": "✓ Pobrano",
 "✓ Everything for this profile is downloaded.": "✓ Wszystko dla tego profilu jest pobrane.",
 "✓ Saved. The cloud model is on from the next flight.": "✓ Zapisano. Model chmurowy działa od następnego lotu.",
@@ -1641,5 +1639,8 @@
 "Read back the direct": "Potwierdź bezpośredni",
 "Request a direct to a fix": "Poproś o bezpośredni do punktu",
 "Request direct to": "Poproś o bezpośredni do",
-"Request direct to the fix typed": "Poproś o bezpośredni do wpisanego punktu"
+"Request direct to the fix typed": "Poproś o bezpośredni do wpisanego punktu",
+", CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.": ", CC BY-NC-SA 4.0), pobierane na ten komputer raz w tygodniu i używane bez zmian; gdzie nie ma sektorów, granica każdego FIR.",
+"On VATSIM, who works which sector comes from the VATGlasses data project (": "Na VATSIM to, kto obsługuje który sektor, pochodzi z projektu danych VATGlasses (",
+"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data"
 }

@@ -1074,6 +1074,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             if (event.network or "") != self.cfg.online_network:
                 out += self._online_switch(event.network)  # the pilot changed it in flight: from now on
             self.online = event.controllers if self.cfg.online_network else ()
+            online_atc.set_online(self.cfg.online_network, self.online)  # (VATSIM's sector owners: who's on now)
         elif isinstance(event, OwnshipState):
             out += self._on_ownship(event)
         elif isinstance(event, PttPressed):

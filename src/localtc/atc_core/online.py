@@ -16,6 +16,10 @@ ones LocalTC hands flights between and the Live Map draws), so the networks' sec
 
 Where there's no outline for a centre or approach, a circle (the network's range) is used for them.
 
+On VATSIM, where the VATGlasses sector data has the airspace (``atc_core.online_sectors``, downloaded by the app), a
+centre or approach works the sectors it's the first online owner of, at their levels, and nothing else: a FIR's one
+sector controller online doesn't work the FIR's other sectors their data gives to others (Rome's TS1 never had Elba).
+
 The networks' rule is top-down: a controller works the positions below theirs that nobody is on, inside their own
 airspace, never one above. An approach with no tower or ground does all three at its airports; a tower with no ground
 does ground too; a centre with nobody below does everything in its FIR; a tower never works an approach. So each phase
@@ -27,6 +31,7 @@ from functools import lru_cache
 
 from localtc.airports.world import world
 from localtc.atc_core.airspace import Airspace, Area
+from localtc.atc_core.online_sectors import SectorMap
 from localtc.sim_api import OnlineController, OwnshipState
 from localtc.sim_api.geo import haversine_nm as distance_nm
 
@@ -143,8 +148,53 @@ def need(phase: str, own: OwnshipState) -> str:
     return wanted
 
 
+# VATSIM's sectors (``online_sectors``): set by the app once downloaded; the network's controllers now, set by the
+# ATC each time the list comes. Only for VATSIM: the data is its vACCs'.
+_sectors: SectorMap | None = None
+_online_keys: frozenset[str] = frozenset()
+_on_vatsim = False
+
+
+def set_sectors(sectors: SectorMap | None) -> None:
+    global _sectors
+    _sectors = sectors
+
+
+def set_online(network: str, controllers: Iterable[OnlineController]) -> None:
+    """The network and its controllers online now, for the sector data's owners."""
+    global _online_keys, _on_vatsim
+    _on_vatsim = network == "vatsim"
+    if _sectors is None or not _on_vatsim:
+        _online_keys = frozenset()
+        return
+    keys = set()
+    for c in controllers:
+        if c.kind in SECTOR_KINDS and (p := _sectors.position_of(c.callsign, c.frequency_mhz)) is not None:
+            keys.add(p.key)
+    _online_keys = frozenset(keys)
+
+
+SECTOR_KINDS = ("APP", "DEP", "CTR", "FSS")
+
+
+def sector_covers(c: OnlineController, own: OwnshipState) -> bool | None:
+    """From VATSIM's sector data: whether ``c`` works where the aircraft is, at its level (True / False), or None
+    when the data doesn't know (no data here, or not a position of it): the outlines decide then."""
+    if _sectors is None or not _on_vatsim or c.kind not in SECTOR_KINDS:
+        return None
+    position = _sectors.position_of(c.callsign, c.frequency_mhz)
+    if position is None:
+        return None
+    known, owner = _sectors.owner_at(own.lat, own.lon, own.alt_indicated_ft, _online_keys | {position.key})
+    if not known:
+        return None
+    return owner == position.key
+
+
 def covers(c: OnlineController, own: OwnshipState) -> bool:
     """``c``'s own airspace has the aircraft in it: their FIR, approach area, or airport and its zone."""
+    if (sector := sector_covers(c, own)) is not None:
+        return sector
     if c.kind == "ATIS":
         return distance_nm(own.lat, own.lon, c.lat, c.lon) <= c.range_nm
     if c.kind in ("DEL", "GND", "TWR"):
