@@ -162,24 +162,16 @@ function thinking(t) {
   if (stick) log.scrollTop = log.scrollHeight;
 }
 
-// The radio log on the Live Map: the ATC tab's lines, the last 120, foldable (remembered).
+// The radio on the Live Map: the ATC tab's last two lines, always, one line each, small and out of the way of the
+// taxiways (the whole log over the airport hid them).
 const MapLog = {
   add(row) {
     const box = $("#map-log");
-    if (!box) return;
-    const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    if (!box || row.classList.contains("tuned") || row.classList.contains("phase")) return;
     box.appendChild(row.cloneNode(true));
-    while (box.childElementCount > 120) box.firstElementChild.remove();
-    if (stick) box.scrollTop = box.scrollHeight;
+    while (box.childElementCount > 2) box.firstElementChild.remove();
   },
 };
-$("#map-log-fold").onclick = () => {
-  const box = $("#map-log-box"), now = !box.classList.contains("folded");
-  box.classList.toggle("folded", now);
-  $("#map-log-fold").setAttribute("aria-expanded", String(!now));
-  try { localStorage.setItem("map-log", now ? "folded" : "open"); } catch { /* this window only */ }
-};
-try { if (localStorage.getItem("map-log") === "folded") $("#map-log-box").classList.add("folded"); } catch { /* open */ }
 
 function addLine(l) {
   const log = $("#log");

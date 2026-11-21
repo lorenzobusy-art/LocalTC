@@ -1147,6 +1147,11 @@ class PilotMonitoring:
         if isinstance(p, str):
             return [self._say(t, p, "refused"), CrewAction(t=t, action=cmd.action, value=cmd.value, outcome="refused", detail=p)]
         shown = p.check(self.cockpit)
+        if shown and p.action == "gear" and p.value == "up" and self.cockpit.believes(p.reads):
+            # "Gear up" with the lever already up (the captain's hand was quicker): nothing now; "Gear up and locked."
+            # once it's all the way up, as a PM calls it (it was "Gear's already up." while it was still retracting).
+            self.monitor.gear_up_watch = t
+            return [CrewAction(t=t, action=p.action, value=p.value, outcome="done", detail="already")]
         if shown and p.already and self.cockpit.believes(p.reads):
             return [self._say(t, p.already), CrewAction(t=t, action=p.action, value=p.value, outcome="done", detail="already")]
         if not p.writes:  # nothing to send (a toggle already as asked)

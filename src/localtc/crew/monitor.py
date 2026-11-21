@@ -70,6 +70,8 @@ ONLINE_ALERT = re.compile(r"^(\S+) connection for this airspace: (\S+), set ([\d
 VERBOSITY = {"quiet": SAFETY, "standard": ROUTINE, "chatty": CHATTER}
 JOINED_PHASES = ("DEPARTURE", "CRUISE", "ARRIVAL", "APPROACH", "LANDING", "TAXI_IN")  # LocalTC started in these: joined in flight
 BEACON_STEADY_S = 10.0  # the beacon on this long: on (not the sim's every-light-on first reading as a flight loads)
+ENGINES_STEADY_S = 40.0  # no engine started for this long after the last one: all running, the after start checklist offered
+OFF_BLOCKS_WAIT_S = 30.0  # the push started this long ago: "off blocks, 5 minutes late" said then
 GAP_S = 8.0  # between two of the copilot's own routine calls: a person, not a feed
 ROLLING_S = 3.0  # moving for this long: moving
 QUIET_AFTER_RADIO_S = 6.0  # routine calls wait this long after anything said on the radio
@@ -224,6 +226,7 @@ class Monitor(WatchMixin):
         self.f = _Flight()
         self.queue: list[Call] = []
         self.offer: Offer | None = None
+        self.gear_up_watch: float | None = None  # "gear up" asked with the lever up: "up and locked" once it's all up
         self.run: _Run | None = None
         self.phase: str | None = None
         self.prev: OwnshipState | None = None
@@ -662,6 +665,11 @@ class Monitor(WatchMixin):
             v1 = self.perf.v1
             below = v1 and own.ias_kt < v1
             self._call("engine_failure_roll", SAFETY, t, "Engine failure! Below V1." if below else "Engine failure!")
+        if self.gear_up_watch is not None and s.gear_pct <= 0.01:
+            self.gear_up_watch = None
+            self._call("gear_locked", ROUTINE, t, "Gear up and locked.", moment=True)
+        elif self.gear_up_watch is not None and t - self.gear_up_watch > 60:
+            self.gear_up_watch = None  # never came up: nothing to report as locked
         if s.light_beacon and not was.light_beacon:
             self.f.said["beacon_on"] = t
         elif not s.light_beacon:
@@ -674,8 +682,15 @@ class Monitor(WatchMixin):
             self.f.said.pop("beacon_on", None)
             self._prompt_checklist("before_start", t=t + 2)
         if s.engines_running > was.engines_running and own.on_ground and self.phase in (None, "PARKED", "PUSHBACK"):
-            self._prompt_checklist("after_start", t=t + 20.0)
+            # Not at the first engine: once the last one has started and run steady a while (the second engine still
+            # spooling up when "after start checklist?" came). Offered from the engines' steady state below.
+            self._engines_started_t = t
             self.fuel_check_from = t  # checked once the fuel stops going up (a refuel still running isn't "under")
+        started = getattr(self, "_engines_started_t", None)
+        if started is not None and s.engines_running > 0 and own.on_ground and t - started >= ENGINES_STEADY_S:
+            self._engines_started_t = None
+            if self.phase in (None, "PARKED", "PUSHBACK", "TAXI_OUT"):
+                self._prompt_checklist("after_start", t=t)
         if was.ap_master and not s.ap_master and not own.on_ground and t - self.commanded.get("autopilot", -1e9) > 10 \
                 and self.c.autopilot_known:
             self._call("ap_off", ROUTINE, t, ["Autopilot's off.", "Autopilot disconnected."], again_s=30)
@@ -762,7 +777,13 @@ class Monitor(WatchMixin):
                 self._call("schedule_far", ROUTINE, t, f"The plan has us off block at {when} Zulu. That's "
                            f"{_hm(abs(away) / 60)} {'from now' if away > 0 else 'ago'} on the sim's clock, so I won't hold us to it.")
             return
+        if not off:
+            self._off_since = None  # (a moment's creep at the gate, GSX's jetway: no push started)
         if off:
+            # Said half a minute into the push, not the moment the tug moves (the pilot still busy with it).
+            self._off_since = getattr(self, "_off_since", None) or t
+            if t - self._off_since < OFF_BLOCKS_WAIT_S:
+                return
             late = round(-to_go / 60)
             if late >= 3:
                 self._call("off_blocks", ROUTINE, t, f"Off blocks, {late} minutes late.")
@@ -950,9 +971,11 @@ class Monitor(WatchMixin):
             # V1 and rotate, from the plan's speeds (the pilots asked for them; "one hundred knots" alone sounded as if
             # nobody was watching the speed). When they're the same, "Rotate." alone: "V1, rotate" ran the two together.
             v1, vr = self.perf.v1, self.perf.vr
+            # V1 always called (only "Rotate." with them 2 kt apart, and the pilots missed the V1): "V1, rotate." when
+            # they're the same speed, else each at its own.
             if v1 and vr and prev.ias_kt < min(v1, vr) <= own.ias_kt:
-                self._call("v1", ROUTINE, t, "Rotate." if abs(v1 - vr) <= 2 else "V1.", moment=True)
-            elif vr and abs(v1 - vr) > 2 and prev.ias_kt < vr <= own.ias_kt:
+                self._call("v1", ROUTINE, t, "V1, rotate." if v1 == vr else "V1.", moment=True)
+            if vr and v1 != vr and prev.ias_kt < vr <= own.ias_kt:  # (both passed in one reading: V1, then rotate)
                 self._call("rotate", ROUTINE, t, "Rotate.", moment=True)
         # Parked at the destination.
         if self.f.landing_t is not None and own.gs_kt < 0.5 and own.parking_brake and self.phase == "TAXI_IN":

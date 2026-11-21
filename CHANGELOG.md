@@ -11,7 +11,7 @@ a new minor version adds features, a patch fixes them.
   flight plan still ahead (then the arrival's and the approach's) asks for it on COM1 ("Itarrow 1128, request direct to
   SODVU"), as if typed; once ATC has cleared the direct, that button is lit and reads it back ("Direct SODVU, Itarrow
   1128"). A field takes any other fix. Fix names said aloud were the calls most often misheard.
-- **The radio on the Live Map:** the ATC tab's radio log, at the bottom of the map (foldable), so the map alone can stay
+- **The radio on the Live Map:** the ATC tab's last two radio lines, at the bottom of the map, so the map alone can stay
   open; the bar to type and talk is there too.
 - **"Copilot: next frequency" on the ATC tab:** a button at the bottom left has the copilot put the frequency the flight
   was sent to (by LocalTC's controller, the online network's, or LocalTC's after the network let it go) on COM1:
@@ -45,6 +45,14 @@ a new minor version adds features, a patch fixes them.
   (nor fails to start on its settings). Settings → Updates says so; to go back to the official LocalTC, reinstall it.
 
 ### Fixed
+- **The copilot's calls on the ground and on the way up:**
+  - the after start checklist is offered once the engines have all started and run steady for 40 seconds, not at
+    the first one (the second was still spooling up);
+  - "off blocks, 5 minutes late" comes half a minute into the push, not as the tug moves;
+  - V1 is always called: "V1." and then "Rotate.", or "V1, rotate." when they're the same (with them two knots
+    apart only "Rotate." was said);
+  - "gear up" with the lever already up gets "Gear up and locked." once the gear is all the way up, not "Gear's
+    already up." while it's still retracting.
 - **An IFR clearance (or push and start) asked of a tower is the tower's to give** at a field with no delivery or
   ground (Genoa), or to pass on where there is one. Taken as said to the wrong controller, the call went to the
   language model, which answered "unable, IFR clearance already issued" with none issued.

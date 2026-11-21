@@ -80,10 +80,13 @@ def test_how_the_push_went():
     m = _monitor()
     m.phase = "PUSHBACK"
     m._schedule(_own(1.0, 720.0, gs=3.0), 1.0)
+    assert _words(m) == []  # said half a minute into the push, not as the tug moves
+    m._schedule(_own(32.0, 720.0, gs=3.0), 32.0)
     assert _words(m) == ["Off blocks, 12 minutes late."]
     m = _monitor()
     m.phase = "PUSHBACK"
     m._schedule(_own(1.0, 30.0, gs=3.0), 1.0)
+    m._schedule(_own(32.0, 30.0, gs=3.0), 32.0)
     assert _words(m) == ["Off blocks, right on time."]
 
 
@@ -95,6 +98,7 @@ def test_one_reading_of_a_few_knots_at_the_gate_isnt_off_blocks():
     assert "Off blocks" not in " ".join(_words(m))
     m._schedule(_own(10.0, 30.0, gs=3.0), 10.0)
     m._schedule(_own(14.0, 30.0, gs=3.0), 14.0)
+    m._schedule(_own(45.0, 30.0, gs=3.0), 45.0)
     assert "Off blocks, right on time." in _words(m)
 
 

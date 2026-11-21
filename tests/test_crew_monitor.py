@@ -95,13 +95,14 @@ def test_the_takeoff_speed_calls_v1_and_rotate():
     assert any(w.startswith(ways_of("V1.")) for w in words) and any(w.startswith(ways_of("Rotate.")) for w in words)
 
 
-def test_v1_and_rotate_the_same_is_called_rotate_alone():
+def test_v1_is_always_called_then_rotate():
+    """V1 a knot below VR: "V1." and then "Rotate." (only "Rotate." was said, and the V1 call was missed)."""
     pm = crew(perf=PlanPerf(v1=140, vr=141, v2=150), plan_source="simbrief")
     pm.observe(PhaseChanged(t=0.5, previous="RUNWAY_HOLD", phase="TAKEOFF"))
     pm.observe(systems(0.6))
     words = said(fly(pm, [own(1 + i, on_runway=True, ias_kt=ias, gs_kt=ias) for i, ias in enumerate(range(20, 160, 10))]))
     assert any(w.startswith(ways_of("Rotate.")) for w in words)
-    assert not any("V1" in w for w in words)
+    assert any(w.startswith("V1") for w in words)
 
 
 def test_positive_rate_then_the_copilot_raises_the_gear_itself():
@@ -574,3 +575,33 @@ def test_an_apu_reading_stuck_at_full_all_through_the_cruise_isnt_taken_for_a_ru
     out = fly(pm, [own(2100 + i * 10, on_ground=True, gs_kt=10.0, alt_agl_ft=0.0) for i in range(30)])
     assert "APU's running. APU bleed on." not in said(out)
     assert any("can't read it" in w for w in said(out)), said(out)
+
+
+def test_after_start_is_offered_once_the_engines_run_steady_not_at_the_first_one():
+    pm = crew()
+    pm.observe(PhaseChanged(t=0.5, previous="PARKED", phase="PARKED"))
+    pm.observe(systems(0.6, engines_running=0))
+    pm.observe(own(1))
+    out = pm.observe(systems(2, engines_running=1))
+    out += fly(pm, [own(3 + i) for i in range(20)])
+    out += pm.observe(systems(25, engines_running=2))  # the second one, 23 s later
+    out += fly(pm, [own(26 + i) for i in range(30)]) + pm.observe(systems(56, engines_running=2))
+    assert not any("After start" in w for w in said(out))  # 31 s after the second: not yet
+    out = fly(pm, [own(57 + i) for i in range(15)]) + pm.observe(systems(72, engines_running=2))
+    out += fly(pm, [own(73 + i) for i in range(5)])
+    assert any("after start" in w.lower() for w in said(out))
+
+
+def test_gear_up_asked_with_the_lever_up_is_called_up_and_locked_once_retracted():
+    from localtc.crew.monitor import Monitor  # noqa: F401  (the watch lives on the monitor)
+
+    pm = crew()
+    pm.observe(PhaseChanged(t=0.5, previous="TAKEOFF", phase="DEPARTURE"))
+    pm.observe(systems(0.6, gear_pct=1.0))
+    pm.observe(own(1, on_ground=False, alt_agl_ft=200, alt_indicated_ft=600, vs_fpm=1500, ias_kt=150, gear_down=False))
+    out = pm.observe(IntercomHeard(t=2, text="gear up"))
+    assert not any("already" in w for w in said(out))
+    out = pm.observe(systems(5, gear_pct=0.4)) + pm.observe(systems(9, gear_pct=0.0))
+    out += fly(pm, [own(10 + i, on_ground=False, alt_agl_ft=800 + 50 * i, alt_indicated_ft=1200 + 50 * i, vs_fpm=1500,
+                        ias_kt=160, gear_down=False) for i in range(3)])
+    assert "Gear up and locked." in said(out)
