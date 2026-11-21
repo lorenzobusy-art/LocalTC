@@ -45,6 +45,9 @@ a new minor version adds features, a patch fixes them.
   (nor fails to start on its settings). Settings → Updates says so; to go back to the official LocalTC, reinstall it.
 
 ### Fixed
+- **An IFR clearance (or push and start) asked of a tower is the tower's to give** at a field with no delivery or
+  ground (Genoa), or to pass on where there is one. Taken as said to the wrong controller, the call went to the
+  language model, which answered "unable, IFR clearance already issued" with none issued.
 - **One rule for every arrival on a procedure onto the final** (a STAR that joins it, or a direct to a fix of the
   approach's own path, such as an ILS transition's): no headings over it ("fly present heading", "heading 312" said four
   times to a flight on its FMS); one descent to the altitude the final is joined at once within 45 nm along it (the FMS

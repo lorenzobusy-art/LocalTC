@@ -21,8 +21,10 @@ ALWAYS: Final = ("acknowledge", "say_again", "question", "emergency", "radio_che
 
 # intent -> (roles it's said to, phases it's said in)
 EXPECTED: Final[dict[str, tuple[frozenset[str], frozenset[str]]]] = {
-    "request_ifr_clearance": (frozenset({"clearance", "ground"}), frozenset({"PARKED", "PUSHBACK", "TAXI_OUT"})),
-    "request_pushback": (frozenset({"ground", "clearance"}), frozenset({"PARKED", "PUSHBACK"})),
+    # (The tower too: at a field with no delivery or ground (Genoa) it gives them; where there is one, the engine sends
+    # the pilot on. Taken as out of place, the model answered "unable, IFR clearance already issued".)
+    "request_ifr_clearance": (frozenset({"clearance", "ground", "tower"}), frozenset({"PARKED", "PUSHBACK", "TAXI_OUT"})),
+    "request_pushback": (frozenset({"ground", "clearance", "tower"}), frozenset({"PARKED", "PUSHBACK"})),
     "ready_to_taxi": (frozenset({"ground", "clearance", "tower"}), frozenset({"PARKED", "PUSHBACK", "TAXI_OUT"})),
     "request_crossing": (frozenset({"ground", "tower"}), frozenset({"TAXI_OUT", "RUNWAY_HOLD", "TAXI_IN", "LANDING"})),
     "ready_for_departure": (frozenset({"tower", "ground"}), GROUND_PHASES),

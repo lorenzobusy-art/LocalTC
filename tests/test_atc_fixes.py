@@ -520,3 +520,17 @@ def test_the_direct_buttons_are_the_plans_fixes_ahead_and_the_one_to_read_back()
     assert got["pending"] is None
     engine.state.pending = PendingReadback("common.direct", "center", {"fix": "SODVU"}, ("fix",))
     assert engine.direct_choices()["pending"] == "SODVU"
+
+
+def test_an_ifr_clearance_asked_of_a_tower_is_its_to_give_or_pass_on_never_a_model_made_up_refusal():
+    from localtc.atc_core.readback.expected import is_expected
+    from test_engine import say, transmissions
+
+    assert is_expected("request_ifr_clearance", "tower", "PARKED") and is_expected("request_pushback", "tower", "PARKED")
+    engine, own = parked_engine(destination="KBFI", cruise_ft=12000)
+    engine.facilities = [f for f in engine.facilities if f.controller not in ("clearance", "ground")]  # tower only
+    tower = next(f for f in engine.facilities if f.controller == "tower")
+    own = msgspec.structs.replace(own, com1_mhz=tower.mhz)
+    engine.handle(own)
+    (reply,) = transmissions(say(engine, own, 5, "Paine Tower, 172LT, request IFR as filed"))
+    assert reply.instruction_id.startswith("clearance.ifr"), reply.text
