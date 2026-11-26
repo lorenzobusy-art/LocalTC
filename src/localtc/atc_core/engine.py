@@ -821,6 +821,45 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if self.state.flight.callsign is not None:
             self.state.flight.callsign = self._own(getattr(self, "_own_given", None) or self.state.flight.callsign)
 
+    def taxi_given(self) -> dict[str, dict[str, str]]:
+        """The runway, holding point and taxiways LocalTC's ground (or tower) gave, the way out and the way in: for the
+        Live Map's taxi box, filled in as the network's controller's would be. {} for a leg nothing was given for."""
+        def text(value: Any) -> str:
+            if isinstance(value, (list, tuple)):
+                return " ".join(str(v) for v in value)
+            return str(value or "")
+
+        out: dict[str, dict[str, str]] = {}
+        legs = (("departure", ("ground.taxi_out",), self.state.assignments.departure_runway),
+                ("arrival", TAXI_IN_IDS + ("ground.taxi_in_hold_short", "ground.taxi_in_ramp"),
+                 self.state.assignments.arrival_runway))
+        for leg, prefixes, runway in legs:
+            given = [i for iid, i in self.state.issued.items() if iid.startswith(prefixes)]
+            if not given:
+                continue
+            last = max(given, key=lambda i: i.t)
+            slots = last.slots
+            out[leg] = {"runway": str(slots.get("runway") or runway or ""),
+                        "hold": text(slots.get("hold_point") or slots.get("hold_short")),
+                        "taxiways": text(slots.get("taxi_route"))}
+        return out
+
+    def readback_text(self) -> str:
+        """The readback owed now, in the pilot's words as the copilot says it ("Climb flight level 240, Itarrow 1128"):
+        for the silent readback button (typed, never spoken). "" when nothing waits for one."""
+        st = self.state
+        pending = st.pending
+        issued = st.issued.get(pending.instruction_id) if pending is not None else None
+        if issued is None:
+            return ""
+        try:
+            template = self.library.get(pending.instruction_id)
+        except KeyError:
+            return ""
+        if not template.pilot_readback:
+            return ""
+        return self.library.pilot_readback(pending.instruction_id, issued.slots)
+
     def direct_choices(self, limit: int = 40) -> dict[str, Any]:
         """The ATC tab's direct buttons: the flight plan's fixes still ahead (nearer the destination than the aircraft
         is, in the plan's order), then the arrival's and the approach's; and ``pending``, the fix of a "cleared direct"
@@ -2312,7 +2351,8 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                 self._clear_approach(t, own, st.comms.tuned, delay=False)
         elif phase in (P.ARRIVAL, P.APPROACH, P.LANDING) and tuned == "tower" and "landing" not in st.clearances \
                 and not self._going_around:
-            on_final = phase is P.LANDING or (ctx.final is not None and ctx.final.distance_nm <= LANDING_CLEARANCE_NM)
+            on_final = phase is P.LANDING or (ctx.final is not None and ctx.final.distance_nm <= LANDING_CLEARANCE_NM) \
+                or "emergency" in st.flags  # (a Mayday on tower's frequency: cleared at once; it was at 186 ft)
             runway = self._landing_runway(own)
             # Cleared once the runway is empty and nobody's still ahead on the same final: the one in front is
             # cleared first. Cleared behind an A321 on a two mile final, then told "number two", sounded backwards.
@@ -2343,9 +2383,13 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             # with the exits behind)
             self._vacate(t, own)
         elif phase is P.TAXI_IN and tuned == "tower" and once("exit_contact_ground"):
-            if self.facility("ground") is None and st.pending is None:
+            ground = self.facility("ground")
+            # Ground on the tower's own frequency (Venice's 118.255): one controller, no "contact Venice Ground 118.255"
+            # to the frequency the flight is already on. Tower gives the way in, as where there's no ground.
+            shared = ground is not None and st.comms.tuned is not None and st.comms.tuned.matches(ground.mhz)
+            if (ground is None or shared) and st.pending is None:
                 self._taxi_in(t, st.comms.tuned, own)  # no ground controller here: tower gives the way in
-            elif self.facility("ground") is not None:
+            elif ground is not None and not shared:
                 self._vacate(t, own)
         elif self.cfg.unscripted and not self._vfr and phase is P.CRUISE and tuned == "center" \
                 and self._shortcut(own, st.comms.tuned):
@@ -5147,6 +5191,8 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         ctx = self.tracker.context
         if own.ias_kt < SPEED_CONTROL_MIN_KT or ctx.destination_distance_nm is None:
             return False
+        if "emergency" in self.state.flags:
+            return False  # an engine on fire flies the speed it needs: no "reduce speed to 180", then 160, twice each
         assigned = self.state.assignments.speed_kt
         to_go = ctx.destination_distance_nm
         runway = self.state.assignments.arrival_runway

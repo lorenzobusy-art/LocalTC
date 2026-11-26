@@ -1568,7 +1568,6 @@
 "Callsign said as": "Znak wywoławczy wymawiany jako",
 "Write it as ATC should say it, e.g. \"ita arrow 1128\": a number in it is said digit by digit, and ATC hears you say it so. Blank: LocalTC's.": "Wpisz tak, jak ma to mówić ATC, np. \"ita arrow 1128\": liczby są mówione cyfra po cyfrze, a ATC rozpozna cię, gdy tak powiesz. Puste: wersja LocalTC.",
 "Clear": "Wyczyść",
-"Taxi given by the online controller": "Kołowanie od kontrolera online",
 "Taxi route cleared": "Trasa kołowania usunięta",
 "Taxi route on the map": "Trasa kołowania na mapie",
 "Taxiways: M C H GE": "Drogi kołowania: M C H GE",
@@ -1642,5 +1641,10 @@
 "Request direct to the fix typed": "Poproś o bezpośredni do wpisanego punktu",
 ", CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.": ", CC BY-NC-SA 4.0), pobierane na ten komputer raz w tygodniu i używane bez zmian; gdzie nie ma sektorów, granica każdego FIR.",
 "On VATSIM, who works which sector comes from the VATGlasses data project (": "Na VATSIM to, kto obsługuje który sektor, pochodzi z projektu danych VATGlasses (",
-"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data"
+"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data",
+"Nothing to read back": "Nic do potwierdzenia",
+"Read back the last instruction without saying it: written on the radio, as if typed": "Potwierdź ostatnią instrukcję bez mówienia: zapisana w radiu, jak wpisana",
+"Read back without saying it: \"{0}\"": "Potwierdź bez mówienia: \"{0}\"",
+"Readback": "Potwierdź",
+"Taxi given by ATC": "Kołowanie podane przez ATC"
 }

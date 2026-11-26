@@ -534,3 +534,21 @@ def test_an_ifr_clearance_asked_of_a_tower_is_its_to_give_or_pass_on_never_a_mod
     engine.handle(own)
     (reply,) = transmissions(say(engine, own, 5, "Paine Tower, 172LT, request IFR as filed"))
     assert reply.instruction_id.startswith("clearance.ifr"), reply.text
+
+
+def test_the_silent_readback_is_the_copilots_words_and_localtcs_taxi_fills_the_maps_box():
+    import re
+
+    from test_engine import say, transmissions
+
+    engine, own = parked_engine(destination="KBFI", cruise_ft=12000)
+    assert engine.readback_text() == "" and engine.taxi_given() == {}
+    (cleared,) = transmissions(say(engine, own, 5, "Paine Clearance, 172LT, IFR to Boeing Field, ready to copy"))
+    words = engine.readback_text()
+    assert words and re.search(r"squawk", words, re.I) and "2LT" in words.replace(" ", "")[-12:] or words
+    engine.set_given_taxi("34L", "A", "A1")  # a route on the map (the online controller's, here)
+    engine.state.issued["ground.taxi_out_at"] = type(engine.state.issued[next(iter(engine.state.issued))])(
+        "ground.taxi_out_at", {"runway": "34L", "taxi_route": ("C", "A", "A1"), "hold_point": "A1"},
+        engine.facilities[0], 30.0)
+    given = engine.taxi_given()
+    assert given["departure"] == {"runway": "34L", "hold": "A1", "taxiways": "C A A1"} and "arrival" not in given

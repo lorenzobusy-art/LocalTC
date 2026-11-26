@@ -97,8 +97,18 @@ Ok "Using $Python"
 
 # --- 2. LocalTC and Whisper ------------------------------------------------------------------------------
 Step "LocalTC with Whisper speech-to-text and Piper ATC voices"
-if (-not (Test-Path $VenvPython)) {
-    Invoke-Checked $Python @("-m", "venv", $Venv) "Creating the Python environment"
+$VenvWorks = $false
+if (Test-Path $VenvPython) {
+    # The environment's Python is only a launcher for the one it was made with: that one uninstalled (3.13 gone, 3.14
+    # in its place), it no longer starts, and every step after this failed. Made again then, with the Python found.
+    $ErrorActionPreference = "Continue"
+    & $VenvPython -c "import sys" 2>$null
+    $VenvWorks = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = "Stop"
+}
+if (-not $VenvWorks) {
+    if (Test-Path $Venv) { Note "The Python environment's own Python is gone: making it again" }
+    Invoke-Checked $Python @("-m", "venv", "--clear", $Venv) "Creating the Python environment"
 }
 Invoke-Checked $VenvPython @("-m", "pip", "install", "--upgrade", "--quiet", "pip") "Updating pip"
 Invoke-Checked $VenvPython @("-m", "pip", "install", "--quiet", "-e", $Root) "Installing LocalTC"

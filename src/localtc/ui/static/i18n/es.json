@@ -1568,7 +1568,6 @@
 "Callsign said as": "Indicativo dicho como",
 "Write it as ATC should say it, e.g. \"ita arrow 1128\": a number in it is said digit by digit, and ATC hears you say it so. Blank: LocalTC's.": "Escríbelo como debe decirlo el ATC, p. ej. \"ita arrow 1128\": los números se dicen cifra a cifra, y el ATC te entiende cuando lo dices así. Vacío: el de LocalTC.",
 "Clear": "Borrar",
-"Taxi given by the online controller": "Rodaje dado por el controlador en línea",
 "Taxi route cleared": "Ruta de rodaje borrada",
 "Taxi route on the map": "Ruta de rodaje en el mapa",
 "Taxiways: M C H GE": "Calles de rodaje: M C H GE",
@@ -1642,5 +1641,10 @@
 "Request direct to the fix typed": "Pedir directo al fijo escrito",
 ", CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.": ", CC BY-NC-SA 4.0), descargados en este PC una vez por semana y usados tal cual; donde no hay sectores, el contorno de cada FIR.",
 "On VATSIM, who works which sector comes from the VATGlasses data project (": "En VATSIM, quién trabaja cada sector viene del proyecto de datos VATGlasses (",
-"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data"
+"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data",
+"Nothing to read back": "Nada que colacionar",
+"Read back the last instruction without saying it: written on the radio, as if typed": "Colacionar la última instrucción sin decirla: escrita en la radio, como si se tecleara",
+"Read back without saying it: \"{0}\"": "Colacionar sin decirlo: \"{0}\"",
+"Readback": "Colacionar",
+"Taxi given by ATC": "Rodaje dado por ATC"
 }

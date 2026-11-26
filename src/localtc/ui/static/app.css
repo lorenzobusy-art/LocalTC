@@ -553,16 +553,14 @@ table.lb td { white-space: nowrap; }
 /* --- Live Map: the minimum altitude --- */
 .mapmva { bottom: 44px; color: #4fd1c5; }
 .maplog-box { position: absolute; left: 50%; transform: translateX(-50%); bottom: 10px; z-index: 500;
-  width: min(520px, calc(100% - 470px)); min-width: 280px; background: rgba(20, 23, 27, .88);
-  border: 1px solid rgba(255, 255, 255, .12); border-radius: 3px; }
-.maplog-box .ml-fold { display: none; }
-.maplog-box .maplog { max-height: none; min-height: 0; overflow: hidden; font-size: 12px; padding: 3px 8px; }
-.maplog-box .maplog .line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; padding: 1px 0; }
-.maplog-box .maplog .line > div { overflow: hidden; text-overflow: ellipsis; }
-.maplog-box .maplog .line .body { display: inline; }
-.maplog-box:has(.maplog:empty) { display: none; }
-.maplog-box .maplog .st { margin-right: 6px; }
+  width: min(560px, calc(100% - 470px)); min-width: 300px; display: flex; align-items: flex-end; gap: 6px;
+  background: rgba(20, 23, 27, .9); border: 1px solid rgba(255, 255, 255, .12); border-radius: 3px; padding: 3px 6px; }
+.maplog-box .maplog { flex: 1 1 auto; max-height: none; min-height: 0; overflow: visible; font-size: 12px; padding: 0; }
+.maplog-box .maplog .line { margin: 0; padding: 1px 0; white-space: normal; }
+.maplog-box .maplog .line .st { margin-right: 6px; }
 .maplog-box .maplog .line .body, .maplog-box .maplog .line > div > div { display: inline; }
+.maplog-box .rb-silent { flex: 0 0 auto; }
+.maplog-box:has(.maplog:empty) .maplog { display: none; }
 .tunebar { display: flex; gap: 6px; align-items: center; justify-content: flex-start; padding: 4px 0; min-width: 0; }
 .tunebar .tb-sep { width: 1px; align-self: stretch; margin: 0 6px; background: var(--line); }
 .tunebar .directs { display: flex; gap: 4px; overflow-x: auto; flex: 1 1 auto; min-width: 0; scrollbar-width: thin; }

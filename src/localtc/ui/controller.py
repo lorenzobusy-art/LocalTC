@@ -187,6 +187,7 @@ class AppController:
             (post, "radio/tune"): self.api_tune,
             (post, "radio/select"): self.api_select_radio,
             (post, "given_taxi"): self.api_given_taxi,
+            (post, "radio/silent_readback"): self.api_silent_readback,  # the readback written, not spoken
             (post, "radio/copilot_tune"): self.api_copilot_tune,  # the ATC tab: the copilot sets the next frequency  # the Live Map: the taxi the online controller gave
             (post, "radio/copilot"): self.api_copilot,
             (post, "radio/mute"): self.api_mute,
@@ -492,6 +493,10 @@ class AppController:
         self.flight, self.own, self.traffic = {}, None, []
         self.radio.clear()
         self.publish("radio_history", [])
+        # The page too: the last flight's aircraft, path and traffic off the map (started again within the ten minutes
+        # before they go by themselves, the map stayed on the last flight's gate).
+        self.companion.trail = []
+        self.publish("cleared", {})
         self._set_status("starting", "Loading the models ...")
         if cfg.source.kind == "replay":
             self.system(f"Developer mode: replaying the recording {cfg.replay.path}, not the sim "
@@ -669,6 +674,8 @@ class AppController:
             "final": None if departing else self._final(dest_geo, a.get("arrival_runway")),
             "taxi": f"{taxi['to']} via {' '.join(taxi['taxiways'])}" if (taxi := engine.taxi_path()) else None,
             "directs": engine.direct_choices(),  # the ATC tab's direct buttons: the fixes ahead, the one to read back
+            "readback": engine.readback_text(),  # the silent readback button's words ("" with nothing to read back)
+            "taxi_given": engine.taxi_given(),  # LocalTC's runway, holding point and taxiways, out and in (the map's box)
             "status": self._en_route(engine, snap),
         }
 
@@ -1101,6 +1108,15 @@ class AppController:
         ``done``: what was set ("" when there's nothing to change to)."""
         mode = "standby" if args.get("mode") == "standby" else "swap"
         return {"done": await self._need_live().copilot_tune(mode)}
+
+    async def api_silent_readback(self, args: dict) -> dict:
+        """The readback owed, written on the radio as if typed: said by nobody (the copilot's words, the pilot's
+        transmission). ``text``: what went out, "" with nothing to read back."""
+        live = self._need_live()
+        text = live.engine.readback_text() if live.engine is not None else ""
+        if text:
+            live.say(text, radio=1)
+        return {"text": text}
 
     async def api_given_taxi(self, args: dict) -> dict:
         """The Live Map's taxi from the online controller: {runway, taxiways}; both empty takes it off. ``note``: what

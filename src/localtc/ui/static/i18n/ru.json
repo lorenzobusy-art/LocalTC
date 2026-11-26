@@ -1568,7 +1568,6 @@
 "Callsign said as": "Позывной произносится как",
 "Write it as ATC should say it, e.g. \"ita arrow 1128\": a number in it is said digit by digit, and ATC hears you say it so. Blank: LocalTC's.": "Напишите так, как его должен говорить ATC, напр. «ita arrow 1128»: числа произносятся по цифрам, и ATC узнает вас, когда вы скажете так. Пусто: как в LocalTC.",
 "Clear": "Очистить",
-"Taxi given by the online controller": "Руление от онлайн-диспетчера",
 "Taxi route cleared": "Маршрут руления удалён",
 "Taxi route on the map": "Маршрут руления на карте",
 "Taxiways: M C H GE": "Рулёжки: M C H GE",
@@ -1642,5 +1641,10 @@
 "Request direct to the fix typed": "Запросить прямой на введённую точку",
 ", CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.": ", CC BY-NC-SA 4.0), загружаются на этот ПК раз в неделю и используются как есть; где секторов нет, граница каждого РПИ.",
 "On VATSIM, who works which sector comes from the VATGlasses data project (": "На VATSIM кто ведёт какой сектор берётся из проекта данных VATGlasses (",
-"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data"
+"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data",
+"Nothing to read back": "Нечего повторять",
+"Read back the last instruction without saying it: written on the radio, as if typed": "Повторить последнее указание, не произнося: написано в эфире, как набранное",
+"Read back without saying it: \"{0}\"": "Повторить, не произнося: «{0}»",
+"Readback": "Повтор",
+"Taxi given by ATC": "Руление от диспетчера"
 }

@@ -47,7 +47,7 @@ function connect() {
   on("own", setOwn);
   on("traffic", (t) => { S.traffic = t; MapView.traffic(t); });
   on("network_traffic", (t) => { S.networkTraffic = t; MapView.network(t); });
-  on("flight", (f) => { setFlight(f); MapView.flightChanged(f); Directs.render(f); });
+  on("flight", (f) => { setFlight(f); MapView.flightChanged(f); Directs.render(f); SilentReadback.render(f); TaxiBox.fill(f); });
   on("cleared", clearFlight);
   on("ptt", (p) => $(p.cabin ? "#btn-cab" : p.intercom ? "#btn-ic" : "#btn-ptt").classList.toggle("down", p.down));
   on("thinking", thinking);
@@ -161,16 +161,35 @@ function thinking(t) {
   if (stick) log.scrollTop = log.scrollHeight;
 }
 
-// The radio on the Live Map: the ATC tab's last two lines, always, one line each, small and out of the way of the
-// taxiways (the whole log over the airport hid them).
+// The radio on the Live Map: the last two of the flight's own exchanges (ATC to it, the pilot's and the copilot's
+// answers; not the other traffic, the intercom or the tuning), whole, small, at the bottom out of the taxiways' way.
 const MapLog = {
   add(row) {
-    const box = $("#map-log");
-    if (!box || row.classList.contains("tuned") || row.classList.contains("phase")) return;
+    const box = $("#map-log"), c = row.classList;
+    if (!box || !(c.contains("atc") || c.contains("pilot") || c.contains("copilot")) || c.contains("chatter")
+        || c.contains("thinking")) return;
     box.appendChild(row.cloneNode(true));
     while (box.childElementCount > 2) box.firstElementChild.remove();
   },
 };
+
+// The silent readback (the map and the ATC tab): the readback owed, written on the radio as if typed, said by nobody.
+const SilentReadback = {
+  render(f) {
+    const text = f?.readback || "";
+    $$("[data-silent-readback]").forEach((b) => {
+      b.disabled = !text;
+      b.title = text ? `Read back without saying it: "${text}"` : "Nothing to read back";
+    });
+  },
+  async go() {
+    try {
+      const r = await api("radio/silent_readback", {});
+      if (!r.text) toast("Nothing to read back");
+    } catch (e) { fail(e); }
+  },
+};
+$$("[data-silent-readback]").forEach((b) => (b.onclick = () => SilentReadback.go()));
 
 function addLine(l) {
   const log = $("#log");
@@ -649,7 +668,25 @@ const TaxiBox = {
   render() {
     const box = $("#map-taxi");
     const o = S.state?.online;
-    if (box) box.hidden = !(o && o.integration && (o.network === "vatsim" || o.network === "ivao"));
+    const online = o && o.integration && (o.network === "vatsim" || o.network === "ivao");
+    if (box) box.hidden = !online && !Object.keys(S.flight?.taxi_given || {}).length;
+  },
+  // LocalTC's own runway, holding point and taxiways, out and in, written in the boxes as they're given (never over
+  // what the pilot typed there).
+  fill(f) {
+    const given = f?.taxi_given || {};
+    for (const [leg, v] of Object.entries(given)) {
+      const row = $(`#map-taxi .mt-row[data-leg="${leg}"]`);
+      if (!row) continue;
+      for (const [sel, value] of [[".mt-rwy", v.runway], [".mt-hold", v.hold], [".mt-via", v.taxiways]]) {
+        const input = $(sel, row);
+        if (input && (input.value === "" || input.dataset.auto === "1") && document.activeElement !== input) {
+          input.value = value || "";
+          input.dataset.auto = "1";
+        }
+      }
+    }
+    this.render();
   },
   async send(row) {
     const note = $("#mt-note"), val = (c) => $(c, row).value.trim();
@@ -716,7 +753,10 @@ Tune.show();
 $$("#map-taxi .mt-row").forEach((row) => {
   $(".mt-show", row).onclick = () => TaxiBox.send(row);
   $(".mt-clear", row).onclick = () => { $$("input", row).forEach((i) => (i.value = "")); TaxiBox.send(row); };
-  $$("input", row).forEach((i) => i.addEventListener("keydown", (e) => { if (e.key === "Enter") TaxiBox.send(row); }));
+  $$("input", row).forEach((i) => {
+    i.addEventListener("keydown", (e) => { if (e.key === "Enter") TaxiBox.send(row); });
+    i.addEventListener("input", () => { delete i.dataset.auto; });  // typed by the pilot: theirs from now on
+  });
 });
 
 /* ---------- tabs and dialogs ---------- */

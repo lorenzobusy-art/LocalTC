@@ -122,6 +122,7 @@
           <button class="btn small" data-mode="swap" aria-pressed="true" title="On COM1 active, the old one to standby">Active</button><button class="btn small" data-mode="standby" aria-pressed="false" title="In standby only: you flip it">Standby</button>
         </div>
         <!-- Directs: a fix of the plan asks for it ("Request direct to SODVU"); cleared, its button reads it back -->
+        <button class="btn small rb-silent" data-silent-readback title="Read back the last instruction without saying it: written on the radio, as if typed" disabled>Readback</button>
         <span class="tb-sep" aria-hidden="true"></span>
         <div class="directs" id="directs" role="group" aria-label="Request a direct to a fix"></div>
         <input id="direct-fix" class="direct-fix" placeholder="Fix" aria-label="Another fix" autocomplete="off" spellcheck="false" maxlength="8">
@@ -161,10 +162,11 @@
       <!-- The ATC tab's radio log on the map too, so the map alone can stay open -->
       <div class="maplog-box" id="map-log-box">
         <div class="log maplog" id="map-log"></div>
+        <button class="btn small rb-silent" data-silent-readback title="Read back the last instruction without saying it: written on the radio, as if typed" disabled>Readback</button>
       </div>
       <!-- In the VATSIM / IVAO hybrid mode: the runway and taxiways the network's ground controller gave, drawn on the map -->
       <div class="maptaxi" id="map-taxi" hidden>
-        <div class="mt-title">Taxi given by the online controller</div>
+        <div class="mt-title">Taxi given by ATC</div>
         <div class="mt-row" data-leg="departure">
           <span class="mt-leg">Departure</span>
           <input class="mt-rwy" placeholder="Runway" aria-label="Departure runway" autocomplete="off" spellcheck="false">

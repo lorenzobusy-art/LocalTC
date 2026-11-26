@@ -1568,7 +1568,6 @@
 "Callsign said as": "Roepnaam uitgesproken als",
 "Write it as ATC should say it, e.g. \"ita arrow 1128\": a number in it is said digit by digit, and ATC hears you say it so. Blank: LocalTC's.": "Schrijf het zoals ATC het moet zeggen, bijv. \"ita arrow 1128\": getallen worden cijfer voor cijfer gezegd, en ATC verstaat je als je het zo zegt. Leeg: die van LocalTC.",
 "Clear": "Wissen",
-"Taxi given by the online controller": "Taxi van de online verkeersleider",
 "Taxi route cleared": "Taxiroute gewist",
 "Taxi route on the map": "Taxiroute op de kaart",
 "Taxiways: M C H GE": "Taxibanen: M C H GE",
@@ -1642,5 +1641,10 @@
 "Request direct to the fix typed": "Direct vragen naar het getypte punt",
 ", CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.": ", CC BY-NC-SA 4.0), eens per week naar deze pc gedownload en ongewijzigd gebruikt; waar geen sectoren zijn, de omtrek van elke FIR.",
 "On VATSIM, who works which sector comes from the VATGlasses data project (": "Op VATSIM komt wie welke sector werkt uit het dataproject VATGlasses (",
-"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data"
+"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data",
+"Nothing to read back": "Niets om terug te lezen",
+"Read back the last instruction without saying it: written on the radio, as if typed": "De laatste instructie terugmelden zonder te spreken: op de radio geschreven, alsof getypt",
+"Read back without saying it: \"{0}\"": "Terugmelden zonder te spreken: \"{0}\"",
+"Readback": "Terugmelden",
+"Taxi given by ATC": "Taxi gegeven door ATC"
 }

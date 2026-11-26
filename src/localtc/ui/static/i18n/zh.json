@@ -1568,7 +1568,6 @@
 "Callsign said as": "呼号读作",
 "Write it as ATC should say it, e.g. \"ita arrow 1128\": a number in it is said digit by digit, and ATC hears you say it so. Blank: LocalTC's.": "按 ATC 应读的方式填写，例如“ita arrow 1128”：数字逐位读出，你这样说时 ATC 也能听懂。留空：使用 LocalTC 的读法。",
 "Clear": "清除",
-"Taxi given by the online controller": "在线管制员给出的滑行路线",
 "Taxi route cleared": "滑行路线已清除",
 "Taxi route on the map": "滑行路线已显示在地图上",
 "Taxiways: M C H GE": "滑行道：M C H GE",
@@ -1642,5 +1641,10 @@
 "Request direct to the fix typed": "请求直飞所输入的航路点",
 ", CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.": "，CC BY-NC-SA 4.0），每周下载到本机一次并原样使用；没有扇区的地方使用各飞行情报区的边界。",
 "On VATSIM, who works which sector comes from the VATGlasses data project (": "在 VATSIM 上，哪个扇区由谁管制来自 VATGlasses 数据项目（",
-"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data"
+"github.com/vatglasses-project/vatglasses-data": "github.com/vatglasses-project/vatglasses-data",
+"Nothing to read back": "没有需要复诵的内容",
+"Read back the last instruction without saying it: written on the radio, as if typed": "不出声复诵最后一条指令：像打字一样写在无线电上",
+"Read back without saying it: \"{0}\"": "不出声复诵：“{0}”",
+"Readback": "复诵",
+"Taxi given by ATC": "管制给出的滑行"
 }

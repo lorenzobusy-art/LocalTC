@@ -7,6 +7,10 @@ a new minor version adds features, a patch fixes them.
 ## [0.5.9] - Upcoming
 
 ### Added
+- **A silent readback**, beside the radio on the Live Map and on the ATC tab: the readback owed (the copilot's words)
+  written on the radio as if typed, said by nobody, for when talking isn't working.
+- **LocalTC's own taxi in the Live Map's taxi box:** the runway, holding point and taxiways its ground or tower gives,
+  out and in, are written in the box (never over what the pilot typed there), shown with or without a network.
 - **VATSIM's real sectors:** on VATSIM, who works which piece of airspace comes from the VATGlasses data project (its
   sectors, their levels, and who takes each over when its owner is offline: the first of its owners online). Rome's
   TS1, online alone, was taken to work the whole Rome FIR and the flight was sent to it over Elba, a sector it never
@@ -51,6 +55,16 @@ a new minor version adds features, a patch fixes them.
   (nor fails to start on its settings). Settings → Updates says so; to go back to the official LocalTC, reinstall it.
 
 ### Fixed
+- **A new flight started without closing LocalTC starts with a clean map:** the last flight's aircraft, path and
+  traffic stayed on it for ten minutes, the aircraft seemingly still at the last gate.
+- **The radio on the Live Map is the flight's own exchanges:** ATC's calls to it and the answers, whole (they were cut),
+  not the other traffic or the intercom.
+- **In an emergency ATC leaves the speed to the crew** (no "reduce speed to 180", then 160, to an engine on fire), and
+  the tower clears it to land at the first call (it came at 186 ft).
+- **Ground on the tower's own frequency** (Venice's 118.255): the tower gives the taxi in, no "contact Venice Ground
+  118.255" to the frequency the flight is on.
+- **`Install LocalTC.cmd` makes the Python environment again when its Python is gone** (3.13 uninstalled, 3.14 in its
+  place): the environment's launcher was still there, so it was kept, and nothing after it worked.
 - **The copilot's calls on the ground and on the way up:**
   - the after start checklist is offered once the engines have all started and run steady for 40 seconds, not at
     the first one (the second was still spooling up);
