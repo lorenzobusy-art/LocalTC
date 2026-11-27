@@ -65,6 +65,7 @@ def engine_config(flight: FlightConfig, atc: AtcConfig):
     return EngineConfig(
         origin=flight.origin or None,
         destination=flight.destination or None,
+        alternate=flight.alternate or None,
         cruise_ft=flight.cruise_ft or None,
         callsign=flight.callsign or None,
         spoken_callsigns=dict(atc.spoken_callsigns),

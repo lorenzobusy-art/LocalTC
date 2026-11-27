@@ -1,6 +1,12 @@
 """The engine's side of holds (``atc_core.holds`` has the hold itself): when a controller holds the flight, the hold
 given and watched as it's flown, the sequence and EFC said again when they change, and the way out of it when its
 turn comes or the reason is gone. A hold asked for is given "as requested" and kept until the pilot asks to go on.
+
+A hold for the weather says the weather (the destination's visibility and ceiling), and the flight's alternate is
+fetched so a diversion to it can be cleared. Asked about while it's flown ("confirm hold", "how long", "request holding
+exit" heard as a request to hold), the hold is said as it stands: the reason, the EFC, the minutes left. Asked to leave
+a hold whose weather is still below the minimums, the controller gives the weather and asks for intentions; asked
+again, the flight is let out: it's the crew's call.
 """
 
 from typing import TYPE_CHECKING, Any
@@ -20,6 +26,7 @@ from localtc.atc_core.holds import (
     leg_minutes,
     nm,
 )
+from localtc.atc_core.atis.broadcast import _icao_visibility, _sm
 from localtc.atc_core.phase import FlightPhase as P
 from localtc.atc_core.phraseology import speech
 from localtc.atc_core.values import Phrase
@@ -41,6 +48,7 @@ CAT3_VIS_SM, NON_PRECISION_VIS_SM, NON_PRECISION_CEILING_FT = 0.1, 1.0, 400
 MAX_HOLDS = 2  # a flight is held no more than this many times
 HOLD_FT_PER_NM = 500.0  # a hold further below than this per mile to its fix can't be got down to
 HOLD_AGAIN_S = 900.0  # out of a hold, not held again for this long (held, let out and held again inside a minute)
+ASKED_OUT_S = 600.0  # asked again within this to leave a hold the weather's still below the minimums for: let out
 
 
 class HoldsMixin:
@@ -124,15 +132,53 @@ class HoldsMixin:
         hold.history.append((t, "cleared"))
         return hold
 
-    @staticmethod
-    def _hold_message(hold: Hold) -> Phrase:
+    def _hold_message(self, hold: Hold) -> Phrase:
         reason = {"arrival traffic": "due to arrival traffic", "weather": "due to weather below minimums",
                   "runway closed": "the runway is closed", "requested": "as requested"}.get(hold.reason, hold.reason)
         if hold.reason == "arrival traffic":
             return Phrase(f"number {hold.position}, delay {hold.delay_min} minutes {reason}",
                           f"number {speech.number_words(hold.position)}, delay {speech.number_words(hold.delay_min)} "
                           f"minutes {reason}")
+        if hold.reason == "weather" and (weather := self._hold_weather()) is not None:
+            return Phrase(f"{reason}, {weather.display}", f"{reason}, {weather.spoken}")
         return Phrase(reason, reason)
+
+    def _hold_weather(self) -> Phrase | None:
+        """The destination's weather a hold for it is about: "Salcea visibility 100 metres, ceiling 100 feet"."""
+        dest = self.state.flight.destination
+        info = self.current_atis(dest) if dest else None
+        if info is None:
+            return None
+        w = info.weather
+        name = self._airport_name(dest)
+        shown, said = [name], [name]
+        if w.visibility_sm is not None:
+            if info.icao_style:
+                text, spoken = _icao_visibility(w.visibility_sm)
+                shown.append(text[0].lower() + text[1:])
+                said.append(spoken)
+            else:
+                text, spoken = _sm(w.visibility_sm)
+                unit = "mile" if text in ("1", "1/4", "1/8", "1/2", "3/4") else "miles"
+                shown.append(f"visibility {text} {unit}")
+                said.append(f"visibility {spoken} {unit}")
+        if w.ceiling_ft is not None:
+            shown.append(f"ceiling {w.ceiling_ft:,} feet")
+            said.append(f"ceiling {speech.feet(w.ceiling_ft)} feet")
+        if len(shown) == 1:
+            return None
+        return Phrase(" ".join(shown[:2]) + "".join(f", {x}" for x in shown[2:]),
+                      " ".join(said[:2]) + "".join(f", {x}" for x in said[2:]))
+
+    def _hold_status(self, hold: Hold, t: float) -> Phrase:
+        """The hold as it stands: why, and when to expect to leave it, on the clock and in minutes."""
+        minutes = max(1, int(round((hold.efc_t - t) / 60.0)))
+        parts: list[tuple[str, dict[str, Any]]] = [("holding at {fix}", {"fix": hold.fix})]
+        if hold.efc_clock:
+            parts.append(("expect further clearance {efc}, in {minutes} minutes", {"efc": hold.efc_clock, "minutes": minutes}))
+        else:
+            parts.append(("expect further clearance in {minutes} minutes", {"minutes": minutes}))
+        return self._phrases(parts) + self._hold_message(hold)
 
     def _give_hold(self, own: OwnshipState, facility: "Facility", reason: str, position: int, t: float, *,
                    fix: tuple[str, float, float] | None = None, answering: bool = False) -> bool:
@@ -141,6 +187,11 @@ class HoldsMixin:
             return False
         hold = self._build_hold(own, fix, reason, position, t)
         self.hold = hold
+        alternate = (getattr(self.cfg, "alternate", "") or "").upper()
+        if reason in ("weather", "runway closed") and alternate and self.geometry(alternate) is None \
+                and alternate not in self._requested:
+            self._requested.add(alternate)  # the way out if it doesn't improve: known, so a diversion there can be cleared
+            self.airport_requests.append(alternate)
         self._holds_given += 1
         self._ops_changed = True
         slots: dict[str, Any] = {"fix": hold.fix, "heading": hold.inbound_mag, "turn": hold.turn,
@@ -281,6 +332,7 @@ class HoldsMixin:
         if own is None or own.on_ground or facility.controller not in ("center", "approach", "departure"):
             self._schedule(t, "common.unable", {}, facility)
             return
+        active = self.hold is not None and self.hold.state not in ("done", "cancelled", "leaving")
         if interp.values.get("leave"):
             pending = self.state.pending
             if pending is not None and pending.instruction_id == "common.leave_hold":
@@ -288,10 +340,25 @@ class HoldsMixin:
                 # the clearance came again a minute later).
                 self.state.pending = None
                 return
-            if self.hold is not None and self.hold.state not in ("done", "cancelled", "leaving"):
+            if active and self.hold.reason in ("weather", "runway closed") \
+                    and t - getattr(self, "_hold_asked_out_t", -1e9) > ASKED_OUT_S \
+                    and (why := self._hold_reason(own)) is not None and why[0] == self.hold.reason:
+                # Still below the minimums: the weather and the EFC, and what the crew wants to do (asked again, let out).
+                self._hold_asked_out_t = t
+                self._schedule(t, "common.hold_intentions", {"message": self._hold_status(self.hold, t)}, facility,
+                               delay=True, expects_readback=False)
+                return
+            if active:
                 self._leave_hold(own, facility, answering=True)
             else:
                 self._schedule(t, "common.roger", {}, facility, expects_readback=False)
+            return
+        if active and self.hold.reason != "requested":
+            # Held already, by the controller: a request to hold ("request holding exit" was heard as one) isn't a new
+            # hold given "as requested", one that waits on the pilot (it replaced the weather's, and the flight was
+            # left in it with nothing more said). The hold as it stands.
+            self._schedule(t, "common.hold_status", {"message": self._hold_status(self.hold, t)}, facility,
+                           delay=True, expects_readback=False)
             return
         named = str(interp.values.get("fix") or "").upper()
         fix = None

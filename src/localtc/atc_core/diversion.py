@@ -225,6 +225,9 @@ class DiversionMixin:
             self._schedule(t, "common.unable", {}, facility)
             return
         wanted = interp.values.get("fix")
+        alternate = (getattr(self.cfg, "alternate", "") or "").upper()
+        if alternate and (not wanted or "alternate" in str(wanted).lower()) and "alternate" in (interp.text or "").lower():
+            wanted = alternate  # "request diversion to our alternate": the plan's
         options = self._diversion_options(own)
         if wanted:
             target = self._named_diversion(str(wanted), own)

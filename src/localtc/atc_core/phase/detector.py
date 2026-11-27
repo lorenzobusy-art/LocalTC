@@ -85,6 +85,10 @@ class PhaseThresholds(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     go_around_slow_s: float = 10.0  # ... or climbing at all this long: a balloon on short final (700 fpm for 6 s,
     # low and slow, thrust up, then down again and landed) isn't a go-around
     go_around_min_agl_ft: float = 300.0
+    # A slow climb (under ``go_around_firm_fpm``) is a go-around once the aircraft cleans up (a flap step, the gear) or
+    # has climbed this far above the lowest it got: low over rising ground, a pull back up to the path with the gear
+    # and flaps out (160 ft to 420 ft at 900 fpm, then landed) got the tower's "climb to 3,500 feet".
+    go_around_slow_gain_ft: float = 500.0
     rollout_kt: float = 30.0
     rollout_s: float = 3.0
     unexpected_touchdown_s: float = 3.0
@@ -109,6 +113,7 @@ class PhaseDetector:
         self._last: OwnshipState | None = None
         self._turn_dps = 0.0  # how fast the heading is changing (degrees a second)
         self._min_agl_in_phase = float("inf")
+        self._flaps_in_phase = 0  # the most flap seen in the phase: one step less on the way up is a go-around's
         self._track_from: tuple[float, float] | None = None
         self._track_deg: float | None = None
         self._arrived = False  # landed and not yet pushed back again: moving off a stop is still the taxi in
@@ -150,6 +155,7 @@ class PhaseDetector:
             return self._set(own, self._classify(own, ctx), "initial state")
 
         self._min_agl_in_phase = min(self._min_agl_in_phase, own.alt_agl_ft)
+        self._flaps_in_phase = max(self._flaps_in_phase, own.flaps_index or 0)
         self._engine_seen = self._engine_seen or own.engine_running
         self._update_track(own)
         result = self._transition(own, ctx)
@@ -176,6 +182,7 @@ class PhaseDetector:
             self._arrived = False
         self._timers.clear()
         self._min_agl_in_phase = own.alt_agl_ft
+        self._flaps_in_phase = own.flaps_index or 0
         if previous == phase:
             return None
         return PhaseChanged(t=own.t, previous=previous.value if previous else None, phase=phase.value, reason=reason)
@@ -388,8 +395,11 @@ class PhaseDetector:
             # out): climbing well above the lowest it got. Either way it isn't landing any more.
             gone_around = self._min_agl_in_phase < th.go_around_min_agl_ft or \
                 own.alt_agl_ft > self._min_agl_in_phase + th.go_around_min_agl_ft
+            cleaned_up = (own.flaps_index or 0) < self._flaps_in_phase or (own.gear_down is False)
+            well_up = own.alt_agl_ft > self._min_agl_in_phase + th.go_around_slow_gain_ft
             if gone_around and (self._held("go_around", firm, t, th.go_around_s)
-                                | self._held("go_around_slow", climbing, t, th.go_around_slow_s)):
+                                | (self._held("go_around_slow", climbing, t, th.go_around_slow_s)
+                                   and (cleaned_up or well_up))):
                 return FlightPhase.DEPARTURE, "go-around"
             slow = own.on_ground and own.gs_kt < th.rollout_kt
             if self._held("rollout", slow, t, th.rollout_s):

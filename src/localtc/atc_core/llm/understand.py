@@ -409,6 +409,20 @@ def _said_words(value: str, tokens: list[Token]) -> bool:
         if len(run) > 2:
             words.add(run)
         run = ""
+    # A fix of letters and digits, "D237J", heard as "d", "237", "j": run together too (the model read it right, and
+    # was turned away for saying what the pilot "did not say").
+    mixed: list[str] = []
+    runs: set[str] = set()
+    for t in [*tokens, None]:
+        if t is not None and ((t.kind in ("letter", "word") and t.text.isalpha() and len(t.text) <= 2)
+                              or (t.kind == "number" and t.text.isdigit())):
+            mixed.append(t.text)
+            continue
+        runs |= {"".join(mixed[i:j]) for i in range(len(mixed)) for j in range(i + 2, len(mixed) + 1)}
+        mixed = []
+    compact = re.sub(r"[^a-z0-9]", "", value.lower())
+    if any(c.isdigit() for c in compact) and any(c.isalpha() for c in compact) and compact in runs:
+        return True
     wanted = [w for w in re.findall(r"[a-z]+", value.lower()) if len(w) > 2]
     return bool(wanted) and any(w in words for w in wanted)
 

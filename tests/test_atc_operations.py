@@ -432,3 +432,91 @@ def test_a_star_that_doesnt_go_to_the_runway_in_use_is_swapped_for_one_that_does
         engine._star_for_runway("30L")
         assert engine.cfg.star == star
         assert [f.ident for f in engine.route.fixes] == fixes
+
+
+def _weather_hold(engine: AtcEngine, *, visibility_sm: float = 0.06, ceiling_ft: int | None = 100):
+    """A flight held for the weather at KBFI: below the minimums, on its way to BLAKO."""
+    from types import SimpleNamespace
+
+    from localtc.atc_core.route import RouteFix
+
+    engine.state.flight.destination = "KBFI"
+    engine.route = type(engine.route)((RouteFix("BLAKO", 47.80, -122.31), RouteFix("SEA", 47.43, -122.31)))
+    weather = SimpleNamespace(visibility_sm=visibility_sm, ceiling_ft=ceiling_ft)
+    engine.current_atis = lambda icao: SimpleNamespace(weather=weather, icao_style=True, closed=lambda runway: False)
+    own = _own(engine, 100.0, lat=47.9, lon=-122.31, hdg_true=180.0, on_ground=False, alt=12000.0, zulu_s=11 * 3600.0)
+    engine.state.aircraft = own
+    assert engine._hold_reason(own) == ("weather", 1)
+    assert engine._give_hold(own, CENTER, "weather", 1, 100.0, fix=("BLAKO", 47.80, -122.31))
+    return own, weather
+
+
+def test_a_weather_hold_says_the_weather_and_fetches_the_alternate():
+    engine = engine_at_kbfi("icao")
+    engine.cfg.alternate = "KSEA"
+    _weather_hold(engine)
+    item = engine._scheduled[-1]
+    assert item.instruction_id == "common.hold"
+    said = item.slots["message"].display
+    assert "below minimums" in said and "visibility 100 metres" in said and "ceiling 100 feet" in said, said
+    assert "KSEA" in engine.airport_requests
+
+
+def test_asked_about_a_hold_the_controller_says_it_as_it_stands():
+    """ "Request holding exit" was heard as a request to hold: a new hold "as requested" replaced the weather's, and
+    the flight was left in it with nothing more said."""
+    from localtc.atc_core.readback import Interpretation
+
+    engine = engine_at_kbfi("icao")
+    own, _ = _weather_hold(engine)
+    engine._scheduled.clear()
+    engine._hold_request(Interpretation(kind="request", intent="request_hold", values={}, text="request holding"),
+                         CENTER, 400.0, own)
+    item = engine._scheduled[-1]
+    assert item.instruction_id == "common.hold_status" and engine.hold.reason == "weather"
+    said = item.slots["message"].display
+    assert "expect further clearance" in said and "minutes" in said and "visibility" in said, said
+
+
+def test_leaving_a_hold_still_below_minimums_asks_intentions_then_lets_the_flight_go():
+    from localtc.atc_core.readback import Interpretation
+
+    engine = engine_at_kbfi("icao")
+    own, _ = _weather_hold(engine)
+    leave = Interpretation(kind="request", intent="request_hold", values={"leave": True}, text="request holding exit")
+    engine._scheduled.clear()
+    engine._hold_request(leave, CENTER, 400.0, own)
+    assert engine._scheduled[-1].instruction_id == "common.hold_intentions"
+    engine._hold_request(leave, CENTER, 460.0, own)
+    assert engine._scheduled[-1].instruction_id == "common.leave_hold"
+
+
+def test_a_question_about_the_hold_is_answered_with_it():
+    from localtc.atc_core.readback import Interpretation
+
+    engine = engine_at_kbfi("icao")
+    engine.phraser = None
+    _weather_hold(engine)
+    engine._scheduled.clear()
+    engine._answer(Interpretation(kind="request", intent="question", values={"topic": "other"},
+                                  text="confirm hold at BLAKO, how long?"), CENTER, 400.0)
+    assert engine._scheduled[-1].instruction_id == "common.hold_status"
+
+
+def test_request_lower_without_a_level_gets_the_lowest_the_terrain_allows():
+    """FL120 in a hold over a 5,700 ft minimum: "request lower" got "unable, terrain, minimum altitude 5,700 feet"."""
+    from localtc.atc_core.readback import Interpretation
+
+    engine = engine_at_kbfi()
+    own = _own(engine, 100.0, on_ground=False, alt=12000.0)
+    engine.state.aircraft = own
+    engine.state.phase = "CRUISE"
+    engine._minimum_here = lambda o: 5700
+    engine._next_level = lambda direction, o: 3000
+    engine._altitude_request(Interpretation(kind="request", intent="request_altitude", values={"direction": "down"},
+                                            text="request lower"), CENTER, 100.0, own)
+    item = engine._scheduled[-1]
+    assert item.instruction_id == "common.descend" and item.slots["altitude"] == 5700
+    engine._altitude_request(Interpretation(kind="request", intent="request_altitude", values={"altitude": 4000},
+                                            text="request 4000"), CENTER, 200.0, own)
+    assert engine._scheduled[-1].instruction_id == "common.unable_terrain"  # a level asked for below it: still unable

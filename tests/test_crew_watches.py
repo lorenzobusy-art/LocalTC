@@ -421,3 +421,33 @@ def test_the_copilots_model_may_answer_beyond_its_facts_when_allowed():
     free = Backend()
     reading, _ = CrewModel(free, beyond_facts=True).ask(0.0, "how long does the apu take", {"fuel": "5000 kg"})
     assert reading.reply.startswith("The APU") and "you may answer from what a first officer knows" in free.requests[0].system
+
+
+def _held(engine, t=0.0):
+    engine.hold = SimpleNamespace(fix="HUMOR", lat=47.51, lon=25.88, state="holding", issued_t=t, efc_t=t + 38 * 60,
+                                  efc_clock="1222", reason="weather")
+
+
+def test_in_a_hold_the_copilot_says_how_long_the_fuel_lets_us_stay():
+    """Held for the weather with "expect further clearance 1222" and nothing more: the pilot was left to guess how long
+    to stay and when to go to the alternate."""
+    engine = FakeEngine()
+    _held(engine)
+    pm = crew(engine, alternate="LROP")
+    cruise(pm, phase="ARRIVAL")
+    pm.monitor.p.burn_pph = 5500.0
+    words = said(fly(pm, [air(10.0 + i, lat=47.51, lon=25.88, fuel_lb=9800.0, zulu_s=11 * 3600 + 44 * 60) for i in range(20)]))
+    line = next(w for w in words if w.startswith("Holding at HUMOR"))
+    assert "expect further clearance 1222, in 38 minutes" in line and "we can hold about" in line, line
+
+
+def test_at_the_diversion_fuel_the_copilot_says_go_and_offers_to_ask():
+    engine = FakeEngine()
+    _held(engine)
+    pm = crew(engine, alternate="LROP")
+    cruise(pm, phase="ARRIVAL")
+    pm.monitor.p.burn_pph = 5500.0
+    words = said(fly(pm, [air(10.0 + i, lat=47.51, lon=25.88, fuel_lb=4000.0, zulu_s=11 * 3600) for i in range(20)]))
+    line = next(w for w in words if w.startswith("Holding at HUMOR"))
+    assert "no fuel to hold" in line and line.endswith("Want me to ask?"), line
+    assert pm.monitor.offer is not None and pm.monitor.offer.kind == "divert" and pm.monitor.offer.value == "LROP"

@@ -416,6 +416,18 @@ id = "common.hold_update_minutes"
 controller = "any"
 text = ["{callsign}, {message}, expect further clearance in {minutes} minutes."]
 
+# The hold as it stands, asked about: why, the EFC, the minutes left.
+[[template]]
+id = "common.hold_status"
+controller = "any"
+text = ["{callsign}, {message}."]
+
+# Asked to leave a hold the weather's still below the minimums for: the weather, and the crew's call.
+[[template]]
+id = "common.hold_intentions"
+controller = "any"
+text = ["{callsign}, {message}, say intentions.", "{callsign}, {message}. Advise intentions."]
+
 [[template]]
 id = "common.leave_hold"
 controller = "any"

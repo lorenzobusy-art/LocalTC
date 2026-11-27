@@ -232,3 +232,21 @@ def test_speeding_back_up_on_the_rollout_to_a_far_exit_is_still_the_taxi_in():
     det.phase = P.TAXI_IN
     ticks = [own(i, gs_kt=gs, on_runway=True) for i, gs in enumerate([6, 12, 24, 36, 46, 46, 38, 30, 20, 10])]
     assert run(det, ticks) == []
+
+
+def test_a_pull_back_up_to_the_path_with_gear_and_flaps_out_isnt_a_go_around():
+    """Low over rising ground on short final: 160 ft to 420 ft at 900 fpm for half a minute, gear and flaps out, then
+    down and landed. The tower said "climb to 3,500 feet, contact approach"."""
+    det = PhaseDetector()
+    det.phase = P.LANDING
+    det._min_agl_in_phase = 160
+    det._flaps_in_phase = 5
+    ticks = [own(t, on_ground=False, alt_agl_ft=160 + 9 * t, vs_fpm=850, flaps_index=5) for t in range(30)]
+    assert run(det, ticks) == []
+    # Cleaned up on the way (a flap step): a go-around.
+    det = PhaseDetector()
+    det.phase = P.LANDING
+    det._min_agl_in_phase = 160
+    det._flaps_in_phase = 5
+    ticks = [own(t, on_ground=False, alt_agl_ft=160 + 9 * t, vs_fpm=850, flaps_index=5 if t < 4 else 4) for t in range(30)]
+    assert [p for _, p in run(det, ticks)] == [P.DEPARTURE]

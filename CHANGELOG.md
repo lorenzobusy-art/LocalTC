@@ -22,10 +22,22 @@ a new minor version adds features, a patch fixes them.
   SODVU"), as if typed; once ATC has cleared the direct, that button is lit and reads it back ("Direct SODVU, Itarrow
   1128"). A field takes any other fix. Fix names said aloud were the calls most often misheard.
 - **The radio on the Live Map:** the flight's last three radio lines (ATC to it, the pilot, the copilot on the radio and
-  on the intercom, and how each readback went), at the bottom of the map, so the map alone can stay open; the bar to
-  type and talk is there too. The bottom of the map is one row: the taxi box, the minimum altitude and the aircraft's
-  numbers on the left, the radio beside them, the legend at the right; however long the radio's lines, or however wide
-  the legend opens, nothing sits over anything else.
+  on the intercom, and how each readback went), at the top right under the map's buttons and as wide as their row,
+  its lines wrapping, so the map alone can stay open; the bar to type and talk is there too. The taxi box, the minimum
+  altitude and the aircraft's numbers stay at the bottom left, the legend at the bottom right: nothing sits over
+  anything else.
+- **The copilot in a hold:** once the hold is read back, how long the fuel lets the flight stay: the EFC in minutes as
+  well as on the clock (the sim's clock and the pilot's can differ), the fuel on board, what's kept for the alternate
+  and the final reserve, and so how many minutes of holding that leaves, and whether that covers the EFC. Said again
+  with a revised EFC, ten minutes before the diversion fuel, and at it: "That's our diversion fuel for Bacau. We should
+  divert now. Want me to ask?" The alternate is the plan's (without one, the nearest suitable).
+- **A weather hold says the weather:** "due to weather below minimums, Salcea visibility 100 metres, ceiling 100 feet",
+  and the flight's alternate is looked up so a diversion to it ("request diversion to our alternate", or by its name)
+  can be cleared.
+- **Asked about the hold, the controller answers with it:** "confirm the hold", "how long?", or "request holding exit"
+  get the hold as it stands (the reason and weather, the EFC, the minutes left). Asked to leave a hold the weather is
+  still below the minimums for, the controller gives the weather and asks for intentions; asked again, the flight is let
+  out: the crew's call.
 - **"Copilot: next frequency" on the ATC tab:** a button at the bottom left has the copilot put the frequency the flight
   was sent to (by LocalTC's controller, the online network's, or LocalTC's after the network let it go) on COM1:
   **Active** (the old one goes to standby) or **Standby** only, for the pilot to flip. The choice is remembered.
@@ -58,6 +70,19 @@ a new minor version adds features, a patch fixes them.
   (nor fails to start on its settings). Settings → Updates says so; to go back to the official LocalTC, reinstall it.
 
 ### Fixed
+- **"Request holding exit" isn't a request to hold:** it was taken for one, and a new hold "as requested" (which waits
+  for the pilot) replaced the weather's: nothing more was said, and the flight was left to find its own way down.
+- **"What?" on the radio gets the instruction again:** "Roger. What?" after the tower's go-around instruction got "read
+  back the altitude"; "what", "come again" and "pardon" now ask for it to be said again ("what is the wind" is still a
+  question).
+- **Fixes with digits:** "request direct to D237J" was heard as direct "D", and the model's reading turned away as
+  something the pilot never said: "say again", three times.
+- **"Request lower" over high ground:** with no level asked for, the lowest the terrain allows where the aircraft is,
+  not "unable, terrain, minimum altitude 5,700 feet" to a flight at FL120.
+- **A climb back up to the path on short final isn't a go-around:** low over rising ground, the gear and flaps out, a
+  climb under 1,000 fpm counts as a go-around only once the aircraft cleans up (a flap step, the gear) or has climbed
+  500 ft above the lowest it got. The tower had said "climb to 3,500 feet" to a flight about to land, and the landing
+  was then flagged as without clearance.
 - **No "descend" to a level above the aircraft:** when LocalTC took a flight back from the network already below the
   arrival's level, it cleared it down to that level, a climb; it now keeps the flight at the level it's at.
 - **No "contact ground" on the tower's own frequency:** where ground and tower share a frequency, the runway vacated no

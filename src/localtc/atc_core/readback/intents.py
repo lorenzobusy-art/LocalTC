@@ -96,6 +96,8 @@ def _fix(tokens: list[Token]) -> str | None:
             spelled += token.text
         if len(spelled) > 1:
             return spelled.upper()
+        if (named := _alphanumeric_fix(tokens, i)) is not None:
+            return named
         words = []
         for token in tokens[i:]:
             if token.text in FIX_STOP and not words:
@@ -105,6 +107,27 @@ def _fix(tokens: list[Token]) -> str | None:
             words.append(token.text)
         if words:
             return " ".join(words).upper() if len(words[0]) <= 5 and len(words) == 1 else " ".join(words).title()
+    return None
+
+
+def _alphanumeric_fix(tokens: list[Token], i: int) -> str | None:
+    """A fix named with letters and digits, split apart by the words: "direct to D237J" ("d", "237", "j") -> "D237J",
+    "MI501" -> "MI501". A letter (or two) then a number, and a letter after it; None when that's not what follows."""
+    j = i
+    while j < len(tokens) and tokens[j].text in FIX_STOP:
+        j += 1
+    parts = []
+    while j < len(tokens) and len(parts) < 3:
+        tok = tokens[j]
+        if tok.kind in ("word", "letter") and tok.text.isalpha() and len(tok.text) <= 2 and (not parts or parts[-1].isdigit()):
+            parts.append(tok.text.upper())
+        elif tok.kind == "number" and tok.text.isdigit() and len(tok.text) <= 3 and parts and parts[-1].isalpha():
+            parts.append(tok.text)
+        else:
+            break
+        j += 1
+    if len(parts) >= 2 and parts[0].isalpha() and parts[1].isdigit():
+        return "".join(parts)
     return None
 
 
@@ -124,13 +147,19 @@ def _hold_at(tokens: list[Token]) -> str | None:
     return None
 
 
+WHAT_FILLER = {"what", "roger", "sorry", "uh", "um", "er", "erm", "eh", "okay", "ok", "the", "was", "that", "it", "is",
+               "again", "please", "say", "you", "said", "copy", "huh"}
+TOPIC_WORDS = {"wind", "altimeter", "qnh", "runway", "weather", "frequency", "squawk", "time", "temperature", "visibility",
+               "ceiling", "atis", "information", "gate", "stand", "heading", "speed", "level", "altitude", "approach"}
 NOT_A_HOLD = (("hold", "short"), ("holding", "short"), ("hold", "position"), ("holding", "position"),
               ("holding", "point"), ("on", "hold"))
 HOLD_REQUESTS = (("request", "hold"), ("request", "holding"), ("requesting", "hold"), ("requesting", "holding"),
                  ("like", "to", "hold"), ("hold", "as", "published"), ("can", "we", "hold"), ("need", "to", "hold"),
                  ("holding", "instructions"), ("could", "we", "hold"), ("want", "to", "hold"))
 LEAVE_HOLD = (("leave", "the", "hold"), ("out", "of", "the", "hold"), ("exit", "the", "hold"), ("leaving", "the", "hold"),
-              ("ready", "to", "continue"), ("ready", "to", "proceed"), ("continue", "inbound"))
+              ("ready", "to", "continue"), ("ready", "to", "proceed"), ("continue", "inbound"),
+              ("holding", "exit"), ("hold", "exit"), ("exit", "holding"), ("exit", "hold"), ("leave", "holding"),
+              ("leave", "hold"), ("out", "of", "holding"), ("leaving", "holding"))
 BACK_ON_COURSE = (("back", "on", "course"), ("back", "on", "route"), ("back", "on", "track"), ("rejoining",),
                   ("on", "course", "now"), ("resuming", "own", "navigation"), ("clear", "of", "the", "weather"),
                   ("clear", "of", "weather"))
@@ -304,7 +333,12 @@ def match_intents(tokens: list[Token]) -> list[IntentMatch]:
         add("report_standard")  # "we're on STD up here": the altimeter set to 29.92 / 1013, a statement, not a problem
     if _has_any(tokens, ("radio", "check"), ("comm", "check"), ("how", "do", "you", "read"), ("radio", "test")):
         add("radio_check")
-    if _has_any(tokens, ("say", "again"), ("repeat",), ("didn't", "copy"), ("did", "not", "copy"), ("say", "that", "again")):
+    words = [t.text for t in tokens if t.kind == "word"]
+    if _has_any(tokens, ("say", "again"), ("repeat",), ("didn't", "copy"), ("did", "not", "copy"), ("say", "that", "again"),
+                ("come", "again"), ("pardon",)) \
+            or "what" in words and len(rest := [w for w in words if w not in WHAT_FILLER]) <= 1 and not set(rest) & TOPIC_WORDS:
+        # "Roger. What? Itarrow 1128": the instruction again, not "read back the altitude" (the "what" and at most one
+        # other word, the callsign's: "what is the wind" is a question)
         add("say_again")
     landing = _has_any(tokens, ("clear", "to", "land"), ("cleared", "to", "land"), ("clearance", "to", "land"),
                        ("landing", "clearance"), ("clear", "for", "landing"), ("cleared", "for", "landing"))

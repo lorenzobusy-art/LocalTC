@@ -26,6 +26,9 @@
 - **Diversion**: on an emergency, an engine failure or fuel below the reserve, the nearest suitable airports (runway
   long enough for the weight, an ILS and a tower counting in their favour, their weather when it's known): "Nearest
   suitable is Denver, 62 miles northeast, runway 16R, 12,000 feet, ILS. Want me to ask for it?" The pilot decides.
+- **A hold** (``crew.hold_fuel``): once it's read back, how long the fuel lets the flight hold before the alternate, the
+  EFC in minutes as well as on the clock; said again with a revised EFC, ten minutes before the diversion fuel, and at
+  it, with an offer to ask ATC for the alternate.
 - **ATC's instruction repeated** (``[crew] repeat_atc``, chatty only, off by default): the key part of what ATC just
   said, in the moment before the readback; dropped if the pilot reads back first.
 """
@@ -38,6 +41,7 @@ from typing import Any
 from localtc.atc_core import region as regions
 from localtc.atc_core.airport.classes import bearing_words
 from localtc.atc_core.phraseology import speech
+from localtc.crew import hold_fuel
 from localtc.sim_api import ArrivalData, AtcTransmission, OwnshipState, RequestAirportData, RequestArrival
 from localtc.sim_api.geo import haversine_nm
 
@@ -225,6 +229,10 @@ class WatchMixin:
         self.divert_offered: list[Any] = []
         self.weather_said: dict[str, tuple[str, ...]] = {}
         self.autobrake_seen: bool = False
+        self.cruise_kt: float | None = None  # the groundspeed in the cruise, lately (a diversion's time)
+        self.hold_said: tuple[float, str] | None = None  # the hold (issued, EFC) the fuel was last worked out for
+        self.hold_fuel_seen: deque[tuple[float, float]] = deque()  # (t, fuel) in the hold: its burn
+        self.hold_alternate_asked: set[str] = set()
 
     # --- events ------------------------------------------------------------------------------------------------------
 
@@ -306,6 +314,7 @@ class WatchMixin:
         self._watch_apu(own, t)
         self._watch_diversion(own, t)
         self._watch_weather(t)
+        self._watch_hold(own, t)
 
     def _maneuvering(self: Any, own: OwnshipState, t: float) -> bool:
         """Flown off the way it was climbing or descending lately, or that was a moment ago."""
@@ -668,6 +677,82 @@ class WatchMixin:
             parts.append(", ".join(bad) if bad else "weather good")
         return ", ".join(parts)
 
+    # --- a hold: the fuel to stay -----------------------------------------------------------------------------------
+
+    def _watch_hold(self: Any, own: OwnshipState, t: float) -> None:
+        if self.phase == "CRUISE" and own.gs_kt > 100:
+            self.cruise_kt = own.gs_kt if self.cruise_kt is None else 0.98 * self.cruise_kt + 0.02 * own.gs_kt
+        hold = getattr(self.engine, "hold", None) if self.engine is not None else None
+        if hold is None or hold.state not in ("cleared", "entering", "holding") or own.on_ground or not own.fuel_lb:
+            self.hold_fuel_seen.clear()
+            return
+        alternate = self.alternate
+        if alternate and self.engine.geometry(alternate) is None and alternate not in self.hold_alternate_asked:
+            self.hold_alternate_asked.add(alternate)  # where it is: the diversion's distance, and ATC's to clear it there
+            self.requests.append(RequestAirportData(icao=alternate))
+        if hold.state == "holding":
+            self.hold_fuel_seen.append((t, own.fuel_lb))
+            while self.hold_fuel_seen and t - self.hold_fuel_seen[0][0] > 300:
+                self.hold_fuel_seen.popleft()
+        pending = self.engine.state.pending
+        if t - hold.issued_t < 8 or (pending is not None and pending.instruction_id.startswith("common.hold")
+                                      and t - hold.issued_t < 40):
+            return  # read back first
+        fuel = self._hold_endurance(own, hold)
+        if fuel is None:
+            return
+        name = self._name(alternate) if alternate else "the nearest suitable"
+        efc_min = max(0, int(round((hold.efc_t - t) / 60.0)))
+        until = hold_fuel.clock_after(own.zulu_s, fuel.minutes)
+        key = (hold.issued_t, hold.efc_clock)
+        if self.hold_said != key:
+            first = self.hold_said is None or self.hold_said[0] != hold.issued_t
+            self.hold_said = key
+            efc = (f"expect further clearance {hold.efc_clock}, in {efc_min} minutes" if hold.efc_clock
+                   else f"expect further clearance in {efc_min} minutes")
+            words = f"Holding at {hold.fix}, {efc}." if first else f"New EFC {hold.efc_clock or ''}, in {efc_min} minutes."
+            if fuel.minutes <= 0:
+                self._hold_go(t, f"{words} We have {self._fuel(fuel.fuel_lb)}, and {name} with the reserve needs "
+                                 f"{self._fuel(fuel.keep_lb)}: no fuel to hold. We should divert now.", hold, alternate, own)
+                return
+            words += (f" We have {self._fuel(fuel.fuel_lb)}. Keeping {self._fuel(fuel.keep_lb)} for {name} and the reserve, "
+                      f"we can hold about {fuel.minutes} minutes" + (f", until {until}" if until else "") + ".")
+            if hold.reason != "requested":
+                words += (" That covers the EFC." if fuel.minutes >= efc_min + hold_fuel.COVERS_MARGIN_MIN
+                          else f" That's short of the EFC: if nothing changes, we leave for {name} then.")
+            self._call(f"hold_fuel:{hold.issued_t:.0f}:{hold.efc_clock}", ROUTINE, t, words)
+            return
+        if 0 < fuel.minutes <= hold_fuel.WARN_MIN:
+            self._call(f"hold_warn:{hold.issued_t:.0f}", ROUTINE, t,
+                       f"About {fuel.minutes} minutes of holding fuel left, then it's {name}.")
+        elif fuel.minutes <= 0:
+            self._hold_go(t, f"That's our diversion fuel for {name}. We should divert now.", hold, alternate, own)
+
+    def _hold_endurance(self: Any, own: OwnshipState, hold: Any) -> "hold_fuel.HoldFuel | None":
+        seen = self.hold_fuel_seen
+        measured = (seen[0][1] - seen[-1][1]) / (seen[-1][0] - seen[0][0]) * 3600.0             if len(seen) >= 2 and seen[-1][0] - seen[0][0] >= 120 and seen[0][1] > seen[-1][1] else 0.0
+        cruise = self.p.burn_pph or (measured / hold_fuel.HOLD_BURN if measured else 0.0)
+        if not cruise:
+            return None
+        fuel = own.fuel_lb
+        if hold.state == "cleared":  # still on the way to it: the fuel there
+            fuel -= haversine_nm(own.lat, own.lon, hold.lat, hold.lon) / max(own.gs_kt, 150.0) * cruise
+        geo = self.engine.geometry(self.alternate) if self.alternate else None
+        distance = haversine_nm(hold.lat, hold.lon, geo.airport.lat, geo.airport.lon) if geo is not None else None
+        return hold_fuel.endurance(fuel, holding_pph=measured, cruise_burn_pph=cruise,
+                                   cruise_kt=self.cruise_kt or 300.0, alternate_nm=distance,
+                                   reserve_lb=self.perf.reserve_fuel_lb or None)
+
+    def _hold_go(self: Any, t: float, words: str, hold: Any, alternate: str, own: OwnshipState) -> None:
+        """Time to leave the hold for the alternate: said, and asking ATC for it offered."""
+        if not alternate:
+            if self._call(f"hold_go:{hold.issued_t:.0f}", ROUTINE, t, words):
+                self._watch_emergency(t, "fuel")  # the nearest suitable, offered once the airports around are known
+            return
+        if self._call(f"hold_go:{hold.issued_t:.0f}", ROUTINE, t, words + " Want me to ask?"):
+            self.divert_offered = [_Named(alternate, self._name(alternate))]
+            self.offer = self._offer("divert", alternate, t + 60.0)
+
     def radio_request(self: Any, kind: str, value: str) -> str:
         """The copilot's words on the radio for an offer the pilot said yes to ("" when there's nothing to ask)."""
         if kind == "step":
@@ -716,6 +801,12 @@ class WatchMixin:
         from localtc.crew.monitor import Offer
 
         return Offer(kind, value, until)
+
+
+@dataclass(frozen=True)
+class _Named:
+    icao: str
+    name: str
 
 
 def visibility_words(miles: float, icao: str = "") -> str:

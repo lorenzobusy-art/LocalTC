@@ -162,7 +162,7 @@ function thinking(t) {
 }
 
 // The radio on the Live Map: the last three of the flight's own exchanges (ATC to it, the pilot's and the copilot's
-// lines, the readbacks; not the other traffic or the tuning), whole, beside the taxi box and never over it.
+// lines, the readbacks; not the other traffic or the tuning), whole, under the map's buttons.
 const MapLog = {
   add(row) {
     const box = $("#map-log"), c = row.classList;
@@ -173,15 +173,6 @@ const MapLog = {
     while (box.childElementCount > 3) box.firstElementChild.remove();
   },
 };
-
-// The map's bottom row stops short of the legend, however wide it is (folded or open).
-(() => {
-  const legend = $("#map-legend"), row = $(".map-bottom");
-  if (!legend || !row || !window.ResizeObserver) return;
-  new ResizeObserver(() => {
-    row.style.right = `${(legend.hidden ? 0 : legend.offsetWidth) + 20}px`;
-  }).observe(legend);
-})();
 
 // The silent readback (the map and the ATC tab): the readback owed, written on the radio as if typed, said by nobody.
 const SilentReadback = {

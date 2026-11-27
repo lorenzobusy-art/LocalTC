@@ -190,6 +190,7 @@ NM_M = 1852.0
 AIRBORNE_PHASES = {P.DEPARTURE, P.CRUISE, P.ARRIVAL, P.APPROACH}
 TAXI_MAP_PHASES = {P.PARKED, P.PUSHBACK, P.TAXI_OUT, P.RUNWAY_HOLD, P.TAXI_IN}  # the taxi route is on the map
 # Done with a hold: what a pilot says to be let out of it.
+HOLD_QUESTION = re.compile(r"\b(hold|holding|further clearance|efc|how long|delay|expect)\b", re.I)
 DONE_HOLDING = re.compile(r"\b(do(n'?t| not) need (the |this |a |to )?hold|no longer need|(cancel|out of|leave|exit) "
                           r"(the |this )?hold|back on (track|course|route)|continue (the |our |on )?(course|route)|"
                           r"ready to (continue|proceed)|resume (the |our )?(route|navigation))", re.IGNORECASE)
@@ -504,6 +505,7 @@ class EngineConfig:
     origin: str | None = None  # the plan's: the airport the flight starts from, when the aircraft is there
     standby_s: tuple[float, float] = STANDBY_S  # after "stand by for your clearance", the clearance this long later
     destination: str | None = None
+    alternate: str | None = None  # the plan's alternate: fetched with a hold for the weather
     cruise_ft: int | None = None
     callsign: str | None = None  # overrides the sim's ATC ID
     # How the pilot wants a callsign said and heard, by its ident: {"VND1128": "ita arrow 1128"} ([atc] spoken_callsigns).
@@ -5661,6 +5663,15 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                 return []
         text = interp.text or ""
         exact = False
+        hold = self.hold
+        if hold is not None and hold.state in ("cleared", "entering", "holding") \
+                and (HOLD_QUESTION.search(text) or hold.fix.lower() in text.lower()):
+            # "Confirm hold at HUMOR?", "how long do we hold?": the hold as it stands, its weather, EFC and minutes left.
+            known = self._hold_status(hold, t)
+            if self.phraser is not None and self.llm_mode in ("mostly_llm", "llm"):
+                return self._phrase(interp, facility, t, "answer", known=known, require=False, otherwise=known)
+            self._schedule(t, "common.hold_status", {"message": known}, facility, expects_readback=False)
+            return []
         if topic in ("ride", "clearance") and (known := self._answer_message(topic, text)) is not None:
             # The ride reports, or what the flight's cleared for: the state has the answer, the model may word it.
             if self.phraser is not None and self.llm_mode in ("mostly_llm", "llm"):
@@ -5937,6 +5948,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             wanted = max(int(self._star_intercept_altitude(own, plan) or plan["approach_alt"]), int(plan["approach_alt"]))
             if (floor := self._terrain_floor(own, own.hdg_true)) is not None:
                 wanted = max(wanted, floor)
+        picked = not isinstance(wanted, int)  # no level asked for: the controller's to pick
         if not isinstance(wanted, int) and direction is not None:
             wanted = self._next_level(direction, own)  # "request climb": the controller picks the altitude
         if not isinstance(wanted, int):
@@ -5949,8 +5961,13 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             return
         climbing = wanted > own.alt_indicated_ft
         if not climbing and (minimum := self._minimum_here(own)) is not None and wanted < minimum:
-            self._schedule(t, "common.unable_terrain", {"altitude": minimum}, facility, expects_readback=False)
-            return
+            lowest = int(math.ceil(minimum / 100.0) * 100)
+            if not (picked and lowest < own.alt_indicated_ft - 500):
+                self._schedule(t, "common.unable_terrain", {"altitude": minimum}, facility, expects_readback=False)
+                return
+            # "Request lower" with no level, the one the controller would pick below the terrain here: as low as it
+            # allows, not "unable, terrain" to a flight at FL120 over a 5,700 ft minimum.
+            wanted = lowest
         if not climbing and "descend" not in st.flags and st.phase in (P.DEPARTURE, P.CRUISE) \
                 and own.alt_indicated_ft >= 10000 and self._descent_due(own, lead_min=DESCENT_ASK_MIN) \
                 and (plan := self._arrival_plan(own)) is not None:
@@ -6171,10 +6188,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if about("squawk") and st.assignments.squawk:
             facts["squawk"] = st.assignments.squawk
         if self.hold is not None and self.hold.state in ("cleared", "entering", "holding"):
-            h = self.hold
-            facts["hold"] = (f"holding at {h.fix}, {h.reason}" + (f", number {h.position}" if h.reason == "arrival traffic" else "")
-                             + (f", expect further clearance {h.efc_clock}" if h.efc_clock else "")
-                             + f", about {max(0, int(round((h.efc_t - (own.t if own else h.issued_t)) / 60)))} minutes more")
+            facts["hold"] = self._hold_status(self.hold, own.t if own else self.hold.issued_t).display
         waiting = [c for c in self.conditions.items if c.state == "active"]
         if waiting:
             facts["conditions"] = "; ".join(f"{c.kind.replace('_', ' ')}" + (f" {c.described}" if c.described else "")
