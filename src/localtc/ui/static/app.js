@@ -161,17 +161,27 @@ function thinking(t) {
   if (stick) log.scrollTop = log.scrollHeight;
 }
 
-// The radio on the Live Map: the last two of the flight's own exchanges (ATC to it, the pilot's and the copilot's
-// answers; not the other traffic, the intercom or the tuning), whole, small, at the bottom out of the taxiways' way.
+// The radio on the Live Map: the last three of the flight's own exchanges (ATC to it, the pilot's and the copilot's
+// lines, the readbacks; not the other traffic or the tuning), whole, beside the taxi box and never over it.
 const MapLog = {
   add(row) {
     const box = $("#map-log"), c = row.classList;
-    if (!box || !(c.contains("atc") || c.contains("pilot") || c.contains("copilot")) || c.contains("chatter")
-        || c.contains("thinking")) return;
+    // ATC to the flight, the pilot, the copilot (on the radio and on the intercom) and how the readbacks went.
+    const mine = ["atc", "pilot", "copilot", "crew", "readback"].some((k) => c.contains(k));
+    if (!box || !mine || c.contains("chatter") || c.contains("thinking")) return;
     box.appendChild(row.cloneNode(true));
-    while (box.childElementCount > 2) box.firstElementChild.remove();
+    while (box.childElementCount > 3) box.firstElementChild.remove();
   },
 };
+
+// The map's bottom row stops short of the legend, however wide it is (folded or open).
+(() => {
+  const legend = $("#map-legend"), row = $(".map-bottom");
+  if (!legend || !row || !window.ResizeObserver) return;
+  new ResizeObserver(() => {
+    row.style.right = `${(legend.hidden ? 0 : legend.offsetWidth) + 20}px`;
+  }).observe(legend);
+})();
 
 // The silent readback (the map and the ATC tab): the readback owed, written on the radio as if typed, said by nobody.
 const SilentReadback = {

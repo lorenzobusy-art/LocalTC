@@ -1571,7 +1571,6 @@
 "Taxi route cleared": "Taxiroute gewist",
 "Taxi route on the map": "Taxiroute op de kaart",
 "Taxiways: M C H GE": "Taxibanen: M C H GE",
-"Arrival holding point": "Wachtpunt bij aankomst",
 "Arrival runway": "Landingsbaan",
 "Arrival taxiways": "Taxibanen bij aankomst",
 "Departure holding point": "Wachtpunt bij vertrek",
@@ -1579,7 +1578,6 @@
 "Departure taxiways": "Taxibanen bij vertrek",
 "Holding point": "Wachtpunt",
 "Taxiways: AE B BT": "Taxibanen: AE B BT",
-"Where to hold short on the way in: a runway (16L) or a taxiway": "Waar te wachten op weg naar binnen: een baan (16L) of een taxibaan",
 "Active": "Actief",
 "Copilot: next frequency": "Copiloot: volgende frequentie",
 "Copilot: {0}": "Copiloot: {0}",
@@ -1646,5 +1644,7 @@
 "Read back the last instruction without saying it: written on the radio, as if typed": "De laatste instructie terugmelden zonder te spreken: op de radio geschreven, alsof getypt",
 "Read back without saying it: \"{0}\"": "Terugmelden zonder te spreken: \"{0}\"",
 "Readback": "Terugmelden",
-"Taxi given by ATC": "Taxi gegeven door ATC"
+"Taxi given by ATC": "Taxi gegeven door ATC",
+"Arrival gate or stand": "Gate of standplaats bij aankomst",
+"The gate or stand you were given (190, Gate 190, Stand 12)": "De toegewezen gate of standplaats (190, Gate 190, Stand 12)"
 }

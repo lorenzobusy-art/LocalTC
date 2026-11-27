@@ -1571,7 +1571,6 @@
 "Taxi route cleared": "滑行路线已清除",
 "Taxi route on the map": "滑行路线已显示在地图上",
 "Taxiways: M C H GE": "滑行道：M C H GE",
-"Arrival holding point": "到达等待点",
 "Arrival runway": "到达跑道",
 "Arrival taxiways": "到达滑行道",
 "Departure holding point": "离场等待点",
@@ -1579,7 +1578,6 @@
 "Departure taxiways": "离场滑行道",
 "Holding point": "等待点",
 "Taxiways: AE B BT": "滑行道：AE B BT",
-"Where to hold short on the way in: a runway (16L) or a taxiway": "到达滑行时在何处等待：跑道（16L）或滑行道",
 "Active": "使用",
 "Copilot: next frequency": "副驾驶：下一个频率",
 "Copilot: {0}": "副驾驶：{0}",
@@ -1646,5 +1644,7 @@
 "Read back the last instruction without saying it: written on the radio, as if typed": "不出声复诵最后一条指令：像打字一样写在无线电上",
 "Read back without saying it: \"{0}\"": "不出声复诵：“{0}”",
 "Readback": "复诵",
-"Taxi given by ATC": "管制给出的滑行"
+"Taxi given by ATC": "管制给出的滑行",
+"Arrival gate or stand": "到达登机口或停机位",
+"The gate or stand you were given (190, Gate 190, Stand 12)": "分配的登机口或停机位（190、Gate 190、Stand 12）"
 }

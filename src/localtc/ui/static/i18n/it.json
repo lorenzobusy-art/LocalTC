@@ -1571,7 +1571,6 @@
 "Taxi route cleared": "Percorso di rullaggio cancellato",
 "Taxi route on the map": "Percorso di rullaggio sulla mappa",
 "Taxiways: M C H GE": "Taxiway: M C H GE",
-"Arrival holding point": "Punto attesa all'arrivo",
 "Arrival runway": "Pista di arrivo",
 "Arrival taxiways": "Taxiway all'arrivo",
 "Departure holding point": "Punto attesa alla partenza",
@@ -1579,7 +1578,6 @@
 "Departure taxiways": "Taxiway alla partenza",
 "Holding point": "Punto attesa",
 "Taxiways: AE B BT": "Taxiway: AE B BT",
-"Where to hold short on the way in: a runway (16L) or a taxiway": "Dove fermarsi prima, durante il rullaggio all'arrivo: una pista (16L) o una taxiway",
 "Active": "Attiva",
 "Copilot: next frequency": "Copilota: prossima frequenza",
 "Copilot: {0}": "Copilota: {0}",
@@ -1646,5 +1644,7 @@
 "Read back the last instruction without saying it: written on the radio, as if typed": "Ricollaziona l'ultima istruzione senza dirla: scritta in radio, come se digitata",
 "Read back without saying it: \"{0}\"": "Ricollaziona senza dirlo: \"{0}\"",
 "Readback": "Readback",
-"Taxi given by ATC": "Rullaggio dato dall'ATC"
+"Taxi given by ATC": "Rullaggio dato dall'ATC",
+"Arrival gate or stand": "Gate o stand dell'arrivo",
+"The gate or stand you were given (190, Gate 190, Stand 12)": "Il gate o lo stand assegnato (190, Gate 190, Stand 12)"
 }

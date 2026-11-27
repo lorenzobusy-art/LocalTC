@@ -154,36 +154,42 @@
         <button class="btn small" id="map-airports" aria-pressed="true" title="The airports with airline service around you, by their codes">Airports</button>
         <button class="btn small" id="map-wx" aria-pressed="true" title="Weather (SIGMETs, radar) and TFRs / restricted areas">Weather &amp; areas</button>
       </div>
-      <div class="mapinfo" id="map-info"></div>
-      <div class="mapinfo mapmva" id="map-mva" title="ATC's minimum altitude where you are (from the terrain)"></div>
       <div class="maplegend" id="map-legend"></div>
       <!-- The flight's frequencies: each airspace, its frequency and who works it (LocalTC, or VATSIM / IVAO top-down) -->
       <div class="mapfreqs" id="map-freqs" hidden></div>
-      <!-- The ATC tab's radio log on the map too, so the map alone can stay open -->
-      <div class="maplog-box" id="map-log-box">
-        <div class="log maplog" id="map-log"></div>
-        <button class="btn small rb-silent" data-silent-readback title="Read back the last instruction without saying it: written on the radio, as if typed" disabled>Readback</button>
-      </div>
-      <!-- In the VATSIM / IVAO hybrid mode: the runway and taxiways the network's ground controller gave, drawn on the map -->
-      <div class="maptaxi" id="map-taxi" hidden>
-        <div class="mt-title">Taxi given by ATC</div>
-        <div class="mt-row" data-leg="departure">
-          <span class="mt-leg">Departure</span>
-          <input class="mt-rwy" placeholder="Runway" aria-label="Departure runway" autocomplete="off" spellcheck="false">
-          <input class="mt-hold" placeholder="Holding point" aria-label="Departure holding point" autocomplete="off" spellcheck="false">
-          <input class="mt-via" placeholder="Taxiways: M C H GE" aria-label="Departure taxiways" autocomplete="off" spellcheck="false">
-          <button class="btn small mt-show">Show</button>
-          <button class="btn small mt-clear">Clear</button>
+      <!-- The bottom of the map, side by side, never over each other: the taxi box, the minimum altitude and the
+           aircraft's numbers on the left, the radio beside them (the legend keeps the right) -->
+      <div class="map-bottom">
+        <div class="mb-left">
+              <!-- In the VATSIM / IVAO hybrid mode: the runway and taxiways the network's ground controller gave, drawn on the map -->
+              <div class="maptaxi" id="map-taxi" hidden>
+                <div class="mt-title">Taxi given by ATC</div>
+                <div class="mt-row" data-leg="departure">
+                  <span class="mt-leg">Departure</span>
+                  <input class="mt-rwy" placeholder="Runway" aria-label="Departure runway" autocomplete="off" spellcheck="false">
+                  <input class="mt-hold" placeholder="Holding point" aria-label="Departure holding point" autocomplete="off" spellcheck="false">
+                  <input class="mt-via" placeholder="Taxiways: M C H GE" aria-label="Departure taxiways" autocomplete="off" spellcheck="false">
+                  <button class="btn small mt-show">Show</button>
+                  <button class="btn small mt-clear">Clear</button>
+                </div>
+                <div class="mt-row" data-leg="arrival">
+                  <span class="mt-leg">Arrival</span>
+                  <input class="mt-rwy" placeholder="Runway" aria-label="Arrival runway" autocomplete="off" spellcheck="false">
+                  <input class="mt-hold" placeholder="Gate" aria-label="Arrival gate or stand" title="The gate or stand you were given (190, Gate 190, Stand 12)" autocomplete="off" spellcheck="false">
+                  <input class="mt-via" placeholder="Taxiways: AE B BT" aria-label="Arrival taxiways" autocomplete="off" spellcheck="false">
+                  <button class="btn small mt-show">Show</button>
+                  <button class="btn small mt-clear">Clear</button>
+                </div>
+                <div class="mt-note" id="mt-note"></div>
+              </div>
+              <div class="mapinfo mapmva" id="map-mva" title="ATC's minimum altitude where you are (from the terrain)"></div>
+              <div class="mapinfo" id="map-info"></div>
         </div>
-        <div class="mt-row" data-leg="arrival">
-          <span class="mt-leg">Arrival</span>
-          <input class="mt-rwy" placeholder="Runway" aria-label="Arrival runway" autocomplete="off" spellcheck="false">
-          <input class="mt-hold" placeholder="Holding point" aria-label="Arrival holding point" title="Where to hold short on the way in: a runway (16L) or a taxiway" autocomplete="off" spellcheck="false">
-          <input class="mt-via" placeholder="Taxiways: AE B BT" aria-label="Arrival taxiways" autocomplete="off" spellcheck="false">
-          <button class="btn small mt-show">Show</button>
-          <button class="btn small mt-clear">Clear</button>
-        </div>
-        <div class="mt-note" id="mt-note"></div>
+          <!-- The ATC tab's radio log on the map too, so the map alone can stay open -->
+          <div class="maplog-box" id="map-log-box">
+            <div class="log maplog" id="map-log"></div>
+            <button class="btn small rb-silent" data-silent-readback title="Read back the last instruction without saying it: written on the radio, as if typed" disabled>Readback</button>
+          </div>
       </div>
     </section>
 

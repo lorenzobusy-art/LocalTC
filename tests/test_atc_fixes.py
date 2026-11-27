@@ -408,7 +408,12 @@ def test_the_arrivals_taxi_typed_in_the_air_is_drawn_on_landing_and_held_at_its_
     engine._on_phase_change(PhaseChanged(t=9, previous="LANDING", phase="TAXI_IN"), rolling)
     drawn = engine.taxi_path()
     assert drawn is not None and drawn["to"] == "parking" and len(drawn["points"]) > 1
-    assert engine.set_given_taxi("", "A", "A2", "arrival") == "no holding point at A2 on that route"
+    assert engine.set_given_taxi("", "A", "A2", "arrival") == "KPAE has no gate A2"  # on the way in: the gate
+    from localtc.atc_core.airport import gates as stands
+
+    gate = stands.gates(engine.geometry("KPAE"), None)[0]
+    assert engine.set_given_taxi("", "", gate.display, "arrival") == ""  # to that gate
+    assert engine.state.assignments.gate == gate.display
     assert engine.set_given_taxi("34L", "A", "", "departure") == "the flight has landed: that's the arrival's"
 
 

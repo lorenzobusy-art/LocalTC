@@ -21,8 +21,11 @@ a new minor version adds features, a patch fixes them.
   flight plan still ahead (then the arrival's and the approach's) asks for it on COM1 ("Itarrow 1128, request direct to
   SODVU"), as if typed; once ATC has cleared the direct, that button is lit and reads it back ("Direct SODVU, Itarrow
   1128"). A field takes any other fix. Fix names said aloud were the calls most often misheard.
-- **The radio on the Live Map:** the ATC tab's last two radio lines, at the bottom of the map, so the map alone can stay
-  open; the bar to type and talk is there too.
+- **The radio on the Live Map:** the flight's last three radio lines (ATC to it, the pilot, the copilot on the radio and
+  on the intercom, and how each readback went), at the bottom of the map, so the map alone can stay open; the bar to
+  type and talk is there too. The bottom of the map is one row: the taxi box, the minimum altitude and the aircraft's
+  numbers on the left, the radio beside them, the legend at the right; however long the radio's lines, or however wide
+  the legend opens, nothing sits over anything else.
 - **"Copilot: next frequency" on the ATC tab:** a button at the bottom left has the copilot put the frequency the flight
   was sent to (by LocalTC's controller, the online network's, or LocalTC's after the network let it go) on COM1:
   **Active** (the old one goes to standby) or **Standby** only, for the pilot to flip. The choice is remembered.
@@ -32,8 +35,8 @@ a new minor version adds features, a patch fixes them.
   controller gave ("35R", "GE", "M C H GE"). LocalTC routes along those taxiways from where the aircraft is and draws
   the route as it draws its own, saying if a taxiway or holding point isn't on it. Clear takes it off.
   - Departure: to the runway's holding point on the taxiway given ("GE", or an intersection "A3").
-  - Arrival: to the gate given or the nearest parking, stopping at the holding point when there is one (a runway to
-    hold short of, "16L", or a taxiway). Typed in the air, it's kept and drawn once the aircraft has landed.
+  - Arrival: the runway, the gate or stand given ("190", "Gate 190", "Stand 12") and the taxiways, routed to that
+    gate. Typed in the air, it's kept and drawn once the aircraft has landed.
 - **The Fenix A319/A320/A321's checklists read its cockpit:** the copilot reads the Airbus normal checklist (the
   QRH's) against the Fenix's own switches: the ADIRS, parking brake, beacon, signs, radar and predictive windshear,
   autobrake, flaps, TCAS, packs, engine masters and mode selector, APU bleed, fuel pumps, exterior lights, crew oxygen
@@ -55,6 +58,10 @@ a new minor version adds features, a patch fixes them.
   (nor fails to start on its settings). Settings → Updates says so; to go back to the official LocalTC, reinstall it.
 
 ### Fixed
+- **No "descend" to a level above the aircraft:** when LocalTC took a flight back from the network already below the
+  arrival's level, it cleared it down to that level, a climb; it now keeps the flight at the level it's at.
+- **No "contact ground" on the tower's own frequency:** where ground and tower share a frequency, the runway vacated no
+  longer has the tower hand the flight to itself; the taxi in comes from the tower.
 - **A new flight started without closing LocalTC starts with a clean map:** the last flight's aircraft, path and
   traffic stayed on it for ten minutes, the aircraft seemingly still at the last gate.
 - **The radio on the Live Map is the flight's own exchanges:** ATC's calls to it and the answers, whole (they were cut),

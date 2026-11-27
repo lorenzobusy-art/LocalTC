@@ -839,8 +839,11 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                 continue
             last = max(given, key=lambda i: i.t)
             slots = last.slots
-            out[leg] = {"runway": str(slots.get("runway") or runway or ""),
-                        "hold": text(slots.get("hold_point") or slots.get("hold_short")),
+            if leg == "arrival":  # the gate or stand it's sent to ("Gate 190": 190), not a holding point
+                second = re.sub(r"^(Gate|Stand|Parking)\s*", "", str(slots.get("gate") or self.state.assignments.gate or ""))
+            else:
+                second = text(slots.get("hold_point") or slots.get("hold_short"))
+            out[leg] = {"runway": str(slots.get("runway") or runway or ""), "hold": second,
                         "taxiways": text(slots.get("taxi_route"))}
         return out
 
@@ -909,7 +912,9 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         and drawn once the aircraft has landed. All empty: the route is taken off. Returns what went wrong, or ""."""
         names = tuple(n for n in re.split(r"[\s,;/.]+", taxiways.upper()) if n and n != "VIA")
         runway = runway.strip().upper().removeprefix("RUNWAY").removeprefix("RWY").strip()
-        hold = hold.strip().upper().removeprefix("HOLD SHORT").removeprefix("RUNWAY").removeprefix("RWY").strip(" OF")
+        hold = hold.strip().upper()
+        if leg != "arrival" and not (leg == "" and self._arriving):  # (on the way in it's the gate)
+            hold = hold.removeprefix("HOLD SHORT").removeprefix("RUNWAY").removeprefix("RWY").strip(" OF")
         arriving = self._arriving
         leg = leg or ("arrival" if arriving else "departure")
         if leg == "arrival":
@@ -934,11 +939,20 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             return f"no layout of {icao or 'this airport'} yet"
         graph = self._taxi_graph(geo)
         if leg == "arrival":
-            route = graph.parking_route(own.lat, own.lon, st.assignments.gate_index, heading=own.hdg_true, via=names)
-            if route is not None and hold:
-                route = self._held_at(geo, graph, route, hold)
-                if route is None:
-                    return f"no holding point at {hold} on that route"
+            # The way in ends at the gate or stand the controller gave ("190", "Gate 190"), else the one LocalTC gave,
+            # else the nearest parking.
+            spot = st.assignments.gate_index
+            if hold:
+                real = self._real_gates(geo.icao)
+                want = {hold.replace(" ", ""), re.sub(r"^(GATE|STAND|PARKING)\s*", "", hold).replace(" ", "")}
+                # By its name or its number, whatever its kind ("190", "Gate 190", "Parking 1", "Stand 12").
+                gate = next((g for g in stands.gates(geo, real)
+                             if {g.display.upper().replace(" ", ""), g.label.upper().replace(" ", "")} & want), None)
+                if gate is None:
+                    return f"{icao} has no gate {hold}"
+                spot = gate.index
+                self._assign(gate=gate.display, gate_index=gate.index)
+            route = graph.parking_route(own.lat, own.lon, spot, heading=own.hdg_true, via=names)
         else:
             end = geo.end(runway) if runway else None
             if runway and end is None:
@@ -959,19 +973,6 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         self._assign(taxi_route=names or route.taxiways)
         self._taxi_path = (geo.icao, [graph.positions[n] for n in route.nodes if n in graph.positions])
         return f"drawn, but not along {', '.join(dict.fromkeys(missing))}" if missing else ""
-
-    @staticmethod
-    def _held_at(geo: AirportGeometry, graph: Any, route: Any, hold: str) -> Any:
-        """``route`` cut at its holding point: the first hold-short line of runway ``hold`` along it ("hold short of
-        16L"), else the first point where it joins taxiway ``hold``. None: neither is on it."""
-        runway = next((r for r in geo.runways if hold in r.runway.idents or hold == r.name), None)
-        for k, node in enumerate(route.nodes):
-            at = graph._hold_short_runway.get(node)
-            if runway is not None and at is runway:
-                return replace(route, nodes=route.nodes[: k + 1])
-            if runway is None and k and any(e.name.upper() == hold and e.to in route.nodes for e in graph.edges.get(node, ())):
-                return replace(route, nodes=route.nodes[: k + 1])
-        return None
 
     def handle(self, event: BusEvent) -> list[BusEvent]:
         # Everything said in this step is worded for where the controller the pilot is talking to sits.
@@ -2376,8 +2377,9 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                                st.comms.tuned, delay=False, expects_readback=False)
         elif phase is P.LANDING and tuned == "tower" and own.on_ground and own.gs_kt <= EXIT_CALL_KT \
                 and "landing" in st.clearances and not self._vfr_in_pattern and self.facility("ground") is not None \
-                and st.pending is None \
-                and once("exit_contact_ground"):
+                and st.pending is None and st.comms.tuned is not None \
+                and not st.comms.tuned.matches(self.facility("ground").mhz) \
+                and once("exit_contact_ground"):  # (ground on the tower's frequency: the taxi in comes once off it)
             # Slowing through 70 knots on the rollout: which way off, and ground's frequency ("turn right at Alpha 3,
             # contact ground"), while there's still runway ahead to plan the turn off (said once stopped, it came
             # with the exits behind)
@@ -2403,6 +2405,9 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         parking) and ground's frequency, or just the frequency when it's off already."""
         st = self.state
         ground = self.facility("ground")
+        if ground is not None and st.comms.tuned is not None and st.comms.tuned.matches(ground.mhz):
+            return  # ground on the tower's own frequency (Venice's 118.255): no "contact Venice Ground 118.255"; the
+            # taxi in comes from the tower, once it's off the runway
         geo = self.geometry(st.flight.destination)
         way_off = None
         if geo is not None and own.on_runway:  # still on it: which way off, by which taxiway
@@ -6709,6 +6714,12 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             if planned is not None and planned > STAR_FLOOR_MAX_FT:
                 planned = None  # a plan's predicted level at the arrival's last fix (FL250 thirty miles out): no floor
             floor = self._star_floor() or planned or plan["arrival_alt"]
+            if own.alt_indicated_ft < floor + 500:
+                # Already down there (taken back from the network on the approach, at 3,200 ft): no "descend 4,000,
+                # cleared BASO3E arrival", a descent above it; the approach's work goes on from where it is.
+                self._assign(altitude_ft=int(round(own.alt_indicated_ft, -2)), approach=approach.display,
+                             arrival_runway=approach.landing_runway)
+                return
             if self.region.icao:  # "descend FL110, cleared TINI9W arrival": a level to stop at, as ICAO says it
                 # "When ready": the crew starts down at their own top of descent (the FMS's), not the plan's. Only a
                 # flight already on the way down (it started before the clearance) gets it without.

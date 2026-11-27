@@ -782,3 +782,15 @@ html[data-theme="daylight"] .linkbtn:hover { color: var(--red); }
   .guide-nav { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
   .guide-nav button { white-space: nowrap; }
 }
+
+/* The map's bottom row: the taxi box, minimum altitude and numbers stacked on the left, the radio beside them; the
+   legend keeps the bottom right. Nothing over anything else, however long the radio's lines. */
+.map-bottom { position: absolute; left: 10px; right: 230px; bottom: 10px; z-index: 500; display: flex;
+  align-items: flex-end; gap: 10px; pointer-events: none; }
+.map-bottom > * { pointer-events: auto; }
+.map-bottom .mb-left { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; flex: 0 0 auto; }
+.map-bottom .maptaxi, .map-bottom .mapinfo { position: static; left: auto; bottom: auto; }
+.map-bottom .maptaxi .mt-row { flex-wrap: nowrap; }
+.map-bottom .maplog-box { position: static; transform: none; left: auto; bottom: auto; flex: 1 1 auto; width: auto;
+  min-width: 220px; max-width: 640px; }
+@media (max-width: 900px) { .map-bottom { flex-wrap: wrap-reverse; right: 10px; } }
