@@ -70,6 +70,20 @@ a new minor version adds features, a patch fixes them.
   (nor fails to start on its settings). Settings → Updates says so; to go back to the official LocalTC, reinstall it.
 
 ### Fixed
+- **The network's pilots in the sim are marked on the Live Map:** a VATSIM (or IVAO) pilot the pilot client puts in the
+  sim was drawn as the sim's own traffic, with nothing to say it's on the network; only the ones the sim didn't show
+  were marked. Now each one in the sim whose callsign is a network pilot's says VATSIM (or IVAO) beside its type. The
+  others are the sim's own traffic (its AI or live traffic, which LocalTC's traffic setting doesn't turn off).
+- **The transition altitude is an altitude, outside the US:** approach cleared "descend to FL050" where the transition
+  altitude is 5,000 ft (Frankfurt); flown as FL050 that's 5,450 ft on QNH 1031, and the copilot called it 400 ft
+  high. It's now "5,000 feet"; the US's 18,000 is still FL180.
+- **A level said digit by digit:** "descend 8, 0" for FL080 was turned away as never said, and ATC asked to read back
+  the altitude the pilot had just given.
+- **"Read back" never comes out as "read back correct":** the model's wording of "read back maintain FL080" said "read
+  back correct, maintain FL080", the opposite; a wording that adds "readback correct" is turned away.
+- **The tug towing forward after the push isn't a taxi:** a few metres forward at 4 knots, then stopped (GSX
+  straightening the aircraft) got "hold position, taxi clearance required". From the push, taxiing is forward faster
+  than 6 knots, or for 20 seconds.
 - **"Request holding exit" isn't a request to hold:** it was taken for one, and a new hold "as requested" (which waits
   for the pilot) replaced the weather's: nothing more was said, and the flight was left to find its own way down.
 - **"What?" on the radio gets the instruction again:** "Roger. What?" after the tower's go-around instruction got "read

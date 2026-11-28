@@ -104,11 +104,12 @@ def frequency_display(mhz: float) -> str:
 
 
 def altitude(feet: int) -> str:
-    """5000 -> "five thousand", 3500 -> "three thousand five hundred", 12000 -> "one two thousand"; at and
-    above the region's transition altitude, a flight level. ICAO says "feet" below it: "six thousand feet"."""
+    """5000 -> "five thousand", 3500 -> "three thousand five hundred", 12000 -> "one two thousand"; above the
+    region's transition altitude (at it too, in the US: 18,000 is FL180), a flight level. ICAO says "feet" below
+    it: "six thousand feet"."""
     feet = int(round(feet / 100.0) * 100)
     region = CURRENT.get()
-    if feet >= region.transition_ft:
+    if _flight_level(feet, region):
         return "flight level " + digits(str(feet // 100))
     if region.icao:
         return _feet(feet) + " feet"
@@ -125,10 +126,17 @@ def _feet(feet: int) -> str:
     return " ".join(parts) or "zero"
 
 
+def _flight_level(feet: int, region) -> bool:
+    """A level said as a flight level: from 18,000 ft in the US (FL180), above the transition altitude elsewhere. The
+    transition altitude itself is an altitude on the QNH there: Frankfurt's approach cleared "FL050" with the
+    transition altitude 5,000 ft, the pilot levelled at FL050 (5,450 ft on QNH 1031) and was called 400 ft high."""
+    return feet >= region.transition_ft if not region.icao else feet > region.transition_ft
+
+
 def altitude_display(feet: int) -> str:
     feet = int(round(feet / 100.0) * 100)
     region = CURRENT.get()
-    if feet >= region.transition_ft:
+    if _flight_level(feet, region):
         return f"FL{feet // 100:03d}"
     return f"{feet:,} feet" if region.icao else f"{feet:,}"
 

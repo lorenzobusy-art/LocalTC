@@ -48,6 +48,8 @@ class PhaseThresholds(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     pushback_max_kt: float = 8.0  # faster than a tug can push: that is taxiing
     pushback_astern_deg: float = 110.0  # how far the track must be off the nose to be going backwards
     pushback_s: float = 3.0
+    push_tow_max_kt: float = 6.0  # after a push, forward faster than a tug tows: taxiing ...
+    push_tow_s: float = 20.0  # ... or forward at all this long
     hold_stop_s: float = 3.0
     hold_short_radius_m: float = 50.0
     leave_hold_s: float = 2.0
@@ -301,8 +303,12 @@ class PhaseDetector:
                 return FlightPhase.TAXI_OUT, "started moving"
 
         elif phase is FlightPhase.PUSHBACK:
-            moving_off = own.on_ground and own.gs_kt > th.taxi_start_kt and not self._moving_astern(own)
-            if self._held("taxi", moving_off, t, th.taxi_start_s):
+            # Forward after the push: the tug straightening the aircraft or towing it a few metres on (GSX, at 4 knots for
+            # 12 seconds, then stopped) as well as a taxi. A taxi gets going (``push_tow_max_kt``) or keeps on
+            # (``push_tow_s``); the tug's tow does neither. It got "hold position, taxi clearance required".
+            forward = own.on_ground and own.gs_kt > th.taxi_start_kt and not self._moving_astern(own)
+            if self._held("taxi", forward and own.gs_kt > th.push_tow_max_kt, t, th.taxi_start_s) \
+                    or self._held("taxi_slow", forward, t, th.push_tow_s):
                 return FlightPhase.TAXI_OUT, "taxiing off the gate"
             if self._held("push_done", own.gs_kt < th.stopped_kt, t, th.parked_s):
                 self._pushed = True

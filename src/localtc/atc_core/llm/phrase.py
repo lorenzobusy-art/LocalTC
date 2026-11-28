@@ -468,6 +468,9 @@ def check_reworded(raw: str, scripted: str, callsigns: tuple[str, ...]) -> str:
         raise PhraseError(f"reply talks about the prompt ({', '.join(internal)}); answer as a controller would")
     if "readback correct" in said and "readback correct" not in got.replace("read back", "readback"):
         raise PhraseError("reply leaves out readback correct; keep it")
+    if "readback correct" in got.replace("read back", "readback") and "readback correct" not in said.replace("read back", "readback"):
+        # "Read back maintain FL080" came back as "read back correct, maintain FL080": the opposite of what was meant.
+        raise PhraseError('reply adds "readback correct", which the controller didn\'t say; the readback is still owed')
     if (twice := _repeats(text)) is not None and _repeats(scripted) is None:
         raise PhraseError(f'reply says "{twice}" twice; say each thing once')
     if (never := ATC_NEVER.search(got)) and not ATC_NEVER.search(said):

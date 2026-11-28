@@ -308,6 +308,20 @@ class AppController:
             else:
                 self.companion.set_zones(None)
 
+    def _mark_network(self, traffic: list[dict]) -> None:
+        """The sim's aircraft that are the network's pilots (the pilot client puts them in the sim): their type says so,
+        as for the ones drawn from the network's data. Without it, a VATSIM pilot at the gate next door looked just like
+        the sim's own traffic."""
+        store = getattr(self.live, "online_store", None) if self.live is not None else None
+        pilots = getattr(store, "pilots", ()) if store is not None else ()
+        if not pilots:
+            return
+        net = {"vatsim": "VATSIM", "ivao": "IVAO"}.get(store.network, str(store.network).upper())
+        callsigns = {str(p.get("callsign") or "").replace(" ", "").upper() for p in pilots}
+        for t in traffic:
+            if str(t.get("callsign") or "").replace(" ", "").upper() in callsigns and net not in (t["type"] or ""):
+                t["type"] = f"{t['type'] or ''} {net}".strip()
+
     def _network_traffic(self) -> None:
         """The online network's pilots around the flight for the Live Map, the ones the sim doesn't show already (the
         pilot client puts the nearest in the sim: those are drawn as its traffic, where they are exactly)."""
@@ -759,6 +773,7 @@ class AppController:
             self.traffic = [{"id": t.object_id, "callsign": t.atc_id or f"{t.airline} {t.flight_number}".strip(),
                              "type": _model(t.atc_model), "lat": t.lat, "lon": t.lon, "alt": round(t.alt_ft),
                              "hdg": round(t.hdg_true), "gs": round(t.gs_kt), "ground": t.on_ground} for t in ev.targets]
+            self._mark_network(self.traffic)
             self.publish("traffic", self.traffic)
             return
         if isinstance(ev, PhaseChanged) and ev.phase == "PARKED" and ev.previous == "TAXI_IN" and self.source_kind == "live":

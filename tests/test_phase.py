@@ -250,3 +250,18 @@ def test_a_pull_back_up_to_the_path_with_gear_and_flaps_out_isnt_a_go_around():
     det._flaps_in_phase = 5
     ticks = [own(t, on_ground=False, alt_agl_ft=160 + 9 * t, vs_fpm=850, flaps_index=5 if t < 4 else 4) for t in range(30)]
     assert [p for _, p in run(det, ticks)] == [P.DEPARTURE]
+
+
+def test_the_tug_towing_forward_after_the_push_isnt_a_taxi():
+    """GSX pushed back, then towed the aircraft forward at 4 knots for 12 seconds and stopped: "hold position, taxi
+    clearance required"."""
+    det = PhaseDetector()
+    det.phase = P.PUSHBACK
+    ticks = [own(t, gs_kt=3.9, lat=47.9 + t * 0.00002, hdg_true=0.0) for t in range(12)]
+    ticks += [own(12 + t, gs_kt=0.0, lat=47.9 + 12 * 0.00002, hdg_true=0.0) for t in range(5)]
+    assert run(det, ticks) == []
+    # A taxi gets going.
+    det = PhaseDetector()
+    det.phase = P.PUSHBACK
+    ticks = [own(t, gs_kt=3.9 + t, lat=47.9 + t * 0.00004, hdg_true=0.0) for t in range(8)]
+    assert [p for _, p in run(det, ticks)] == [P.TAXI_OUT]

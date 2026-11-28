@@ -28,6 +28,23 @@ def digit_stream(tokens: list[Token]) -> str:
     return "".join(n.replace(".", "") for n in number_tokens(tokens))
 
 
+LEVEL_VERBS = {"descend", "descending", "climb", "climbing", "maintain", "maintaining", "level", "flight"}
+
+
+def _digit_runs(tokens: list[Token]) -> set[str]:
+    """Numbers said one digit at a time, run together: "8", "0" -> "80" (and "080" -> "80")."""
+    runs: set[str] = set()
+    run = ""
+    for t in [*tokens, None]:
+        if t is not None and t.kind == "number" and len(t.text) == 1 and t.text.isdigit():
+            run += t.text
+            continue
+        if len(run) >= 2:
+            runs.add(run.lstrip("0") or "0")
+        run = ""
+    return runs
+
+
 def _said_number(digits: str, tokens: list[Token]) -> bool:
     """A whole number the pilot said. Not a substring: runway "6" is not in callsign "69"."""
     digits = digits.lstrip("0") or "0"
@@ -58,7 +75,11 @@ def grounded(element: str, value: Any, tokens: list[Token]) -> bool:
             return True
         # "Flight level 390", or the level alone ("Clementine 390": climb and maintain three nine zero, as pilots say
         # it): three digits for hundreds of feet, from 18,000 up.
-        return feet % 100 == 0 and _said_number(str(feet // 100), tokens) and ("level" in words or feet >= 18000)
+        if feet % 100 == 0 and _said_number(str(feet // 100), tokens) and ("level" in words or feet >= 18000):
+            return True
+        # "Descend 8, 0": a level said digit by digit after the verb, FL080 (the digits came apart; it was turned away as
+        # never said, and ATC asked to read back an altitude the pilot had just given).
+        return feet % 100 == 0 and bool(words & LEVEL_VERBS) and str(feet // 100) in _digit_runs(tokens)
     if element == "heading":
         return _said_number(str(int(value)), tokens)
     if element == "atis":

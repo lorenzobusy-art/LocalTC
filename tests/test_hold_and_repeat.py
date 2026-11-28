@@ -53,3 +53,49 @@ def test_the_clock_after_some_minutes_wraps_at_midnight():
     assert hold_fuel.clock_after(11 * 3600 + 44 * 60, 38) == "1222"
     assert hold_fuel.clock_after(23 * 3600 + 50 * 60, 20) == "0010"
     assert hold_fuel.clock_after(None, 10) == ""
+
+
+def test_the_network_pilots_the_sim_shows_are_marked_on_the_map():
+    """Connected to VATSIM, Frankfurt's gates were full of traffic with no "VATSIM" on it: the pilot client's aircraft
+    are the sim's traffic, and only the network's pilots the sim didn't show were marked."""
+    from types import SimpleNamespace
+
+    from localtc.ui.controller import AppController
+
+    store = SimpleNamespace(network="vatsim", pilots=({"callsign": "DLH4CT"},))
+    fake = SimpleNamespace(live=SimpleNamespace(online_store=store))
+    traffic = [{"callsign": "DLH4CT", "type": "A320"}, {"callsign": "BOX222", "type": "777"}]
+    AppController._mark_network(fake, traffic)
+    assert [t["type"] for t in traffic] == ["A320 VATSIM", "777"]
+
+
+def test_a_level_said_digit_by_digit_is_the_level():
+    """ "Descend 8, 0" for FL080 was turned away as never said, and ATC asked for the altitude again."""
+    from localtc.atc_core.llm.grounding import grounded
+
+    tokens = normalize("2, 9R, 1 to the left and Descend 8, 0, Itarrow 1128.")
+    assert grounded("altitude", 8000, tokens) and not grounded("altitude", 9000, tokens)
+    assert not grounded("altitude", 8000, normalize("heading 2 9 1, roger 8 0"))  # no verb for a level
+
+
+def test_a_rewording_never_turns_a_readback_request_into_readback_correct():
+    import pytest
+
+    from localtc.atc_core.llm.phrase import PhraseError, check_reworded
+
+    with pytest.raises(PhraseError):
+        check_reworded('{"reply": "read back correct, maintain FL080"}', "read back maintain FL080", ())
+    assert "FL080" in check_reworded('{"reply": "please read back, maintain FL080"}', "read back maintain FL080", ())
+
+
+def test_the_transition_altitude_is_said_in_feet_outside_the_us():
+    """Frankfurt (transition altitude 5,000 ft): "descend to FL050" was flown as FL050, 5,450 ft on QNH 1031, and the
+    copilot called it 400 ft high. At the transition altitude it's "5,000 feet"; the US's 18,000 is FL180."""
+    from localtc.atc_core import region as regions
+    from localtc.atc_core.phraseology import speech
+
+    with regions.speaking(regions.Region("icao", 5000)):
+        assert speech.altitude_display(5000) == "5,000 feet" and speech.altitude(5000) == "five thousand feet"
+        assert speech.altitude_display(7000) == "FL070"
+    with regions.speaking(regions.Region("faa", 18000)):
+        assert speech.altitude_display(18000) == "FL180" and speech.altitude_display(17000) == "17,000"
