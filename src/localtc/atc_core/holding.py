@@ -27,10 +27,15 @@ from localtc.atc_core.holds import (
     nm,
 )
 from localtc.atc_core.atis.broadcast import _icao_visibility, _sm
+from localtc.atc_core import navaids
 from localtc.atc_core.phase import FlightPhase as P
 from localtc.atc_core.phraseology import speech
 from localtc.atc_core.values import Phrase
 from localtc.sim_api import OwnshipState
+
+ARRIVAL_MIN_KT = 120.0  # slower than this, airborne: not an airliner in the arrival stream
+ARRIVAL_MIN_FT_PER_NM = 150.0  # lower than this above the field per mile out: on its way to another field
+ARRIVAL_POINTED_DEG = 25.0  # its heading this close to the field's bearing: on its way there
 
 if TYPE_CHECKING:
     from localtc.atc_core.facilities import Facility
@@ -49,6 +54,8 @@ MAX_HOLDS = 2  # a flight is held no more than this many times
 HOLD_FT_PER_NM = 500.0  # a hold further below than this per mile to its fix can't be got down to
 HOLD_AGAIN_S = 900.0  # out of a hold, not held again for this long (held, let out and held again inside a minute)
 ASKED_OUT_S = 600.0  # asked again within this to leave a hold the weather's still below the minimums for: let out
+HOLD_SLACK_MIN = 5.0  # held only when the ones ahead need this much more runway time than its own minutes to the field
+HOLD_ETA_MIN_KT = 250.0  # ... those minutes at its speed, or this if slower (the arrival speeds up again after)
 
 
 class HoldsMixin:
@@ -66,15 +73,27 @@ class HoldsMixin:
             return []
         apt = geo.airport
         mine = nm(own.lat, own.lon, apt.lat, apt.lon)
+        # LocalTC's own arrivals there, the ones ATC gave a landing runway: only they are landing there. Everything
+        # pointing that way was counted, Miami's and Palm Beach's arrivals too, and Fort Lauderdale had the flight
+        # "number 8, delay 14 minutes" with the approach all but empty.
+        dest = self.state.flight.destination
+        landing_here = {key for (icao, key, landing) in getattr(self, "_others_runway", {}) if icao == dest and landing}
         ahead = []
         for target in self._traffic.values():
-            if target.on_ground:
+            if target.on_ground or (landing_here and target.atc_id not in landing_here):
                 continue
             d = nm(target.lat, target.lon, apt.lat, apt.lon)
             if d >= mine or d > DEMAND_NM or target.alt_ft - apt.elev_ft > 25000 or self._climbing(target):
                 continue
+            if not landing_here and (target.gs_kt < ARRIVAL_MIN_KT or target.alt_ft - apt.elev_ft < d * ARRIVAL_MIN_FT_PER_NM):
+                # Not one of this runway's arrivals: a light aircraft about the area, a jet slowing on another field's
+                # runway, one far below any path to this one (landing at the field next door). Fort Lauderdale counted
+                # nine ahead (two Cessnas, a Miami arrival at 800 ft 19 miles off) and held the flight as "number 10".
+                continue
             towards = abs(((bearing(target.lat, target.lon, apt.lat, apt.lon) - target.hdg_true + 540) % 360) - 180)
-            if towards < 100 or d < 8:
+            # Which field it's landing at unknown, only one pointed at this one counts (Miami's arrivals 15 miles off are
+            # "towards" Fort Lauderdale within 100 degrees).
+            if towards < (100 if landing_here else ARRIVAL_POINTED_DEG) or d < 8:
                 ahead.append((d, target))
         return sorted(ahead, key=lambda x: x[0])
 
@@ -93,8 +112,14 @@ class HoldsMixin:
             if low_vis or low_cloud:
                 return "weather", 1
         ahead = self._arrivals_ahead(own)
-        if len(ahead) >= HOLD_DEMAND:
-            return "arrival traffic", len(ahead) + 1
+        if len(ahead) >= HOLD_DEMAND and geo is not None:
+            # Only when the runway can't take them all before this one gets there: the ones ahead each take their
+            # slot, and the flight's own minutes to the field (with some slack) already make room for them. Fort
+            # Lauderdale held a flight 40 miles out as "number 8" with the arrival stream in front of it flowing.
+            mine_nm = nm(own.lat, own.lon, geo.airport.lat, geo.airport.lon)
+            eta_min = mine_nm / max(own.gs_kt, HOLD_ETA_MIN_KT) * 60.0
+            if delay_minutes(len(ahead) + 1) > eta_min + HOLD_SLACK_MIN:
+                return "arrival traffic", len(ahead) + 1
         return None
 
     def _hold_fix(self, own: OwnshipState) -> tuple[str, float, float] | None:
@@ -186,6 +211,8 @@ class HoldsMixin:
         if fix is None:
             return False
         hold = self._build_hold(own, fix, reason, position, t)
+        if reason == "arrival traffic":
+            hold.ahead = frozenset(target.atc_id for _, target in self._arrivals_ahead(own) if target.atc_id)
         self.hold = hold
         alternate = (getattr(self.cfg, "alternate", "") or "").upper()
         if reason in ("weather", "runway closed") and alternate and self.geometry(alternate) is None \
@@ -261,10 +288,15 @@ class HoldsMixin:
         still = why is not None and why[0] == hold.reason
         if hold.reason == "arrival traffic":
             position = why[1] if still else 1
+            if hold.ahead:
+                position = 1 + sum(1 for _, target in self._arrivals_ahead(own) if target.atc_id in hold.ahead)
             # The aircraft ahead counted again (a snapshot with fewer of them, a turn) can't jump the flight from number
             # six to two: the runway lands one every two minutes, and the sequence moves up no faster.
             landed = int((t - hold.issued_t) * ARRIVAL_RATE_PER_H / 3600.0)
             position = max(position, (hold.first_position or hold.position) - landed)
+            # ... nor back: a flight in the hold keeps its place, the ones arriving since go behind it ("now number 6",
+            # then "number 10, delay 18 minutes" with a new EFC).
+            position = min(position, hold.position)
             if position <= LEAVE_POSITION:
                 return self._leave_hold(own, facility)
             if position != hold.position:
@@ -364,6 +396,13 @@ class HoldsMixin:
         fix = None
         if named and self.route:
             fix = next(((f.ident, f.lat, f.lon) for f in self.route.fixes if f.ident == named), None)
+        if fix is None and named and (navaid := navaids.find(named, own.lat, own.lon)) is not None:
+            # A VOR or NDB by its name, on no route of the flight's ("request holding over Pisa VOR" with no plan: it was
+            # "unable" every time).
+            fix = (navaid.said, navaid.lat, navaid.lon)
+        if fix is None and named:
+            self._schedule(t, "common.say_again", {}, facility)  # a fix it can't place: said again, never invented
+            return
         if fix is None:
             points = self._route_points()
             i = self._next_fix(own, points)

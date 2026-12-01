@@ -19,8 +19,10 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from localtc.atc_core.llm.backend import LlmBackend, LlmRequest, waits
-from localtc.atc_core.phraseology import speech
+from localtc.atc_core.phraseology import speech, tongues
+from localtc.atc_core.readback.translate import sounds_english, to_english
 from localtc.atc_core.values import Phrase
+from localtc.markup import unmarked
 from localtc.sim_api import LlmExchange
 
 # [llm] beyond_facts: the model may answer from what it knows as well, where the sim's data says nothing.
@@ -92,6 +94,19 @@ THANKS = re.compile(r",?\s*\b(?:thanks(?: a lot| very much)?|thank you(?: very m
                     re.IGNORECASE)
 
 
+# "When able" the model tacks on ("push back and start up approved, tail left when able", "cross runway 09 when able",
+# "descend via OLAHS3 ... when able", "roger, no rush, when able"): the pilot's own time given where the controller gave
+# none. Taken out of an instruction that didn't have it.
+WHEN_ABLE = re.compile(r",?\s*\bwhen (?:able|ready)\b", re.IGNORECASE)
+
+
+def without_when_able(text: str) -> str:
+    out = WHEN_ABLE.sub("", text).strip()
+    out = re.sub(r"\s+([,.!?])", r"\1", out)
+    out = re.sub(r"^[,\s]+|,(?=[.!?]?$)", "", out).strip()
+    return out if re.search(r"[a-z0-9]", out, re.IGNORECASE) else text
+
+
 def without_thanks(text: str) -> str:
     """``text`` with the thank-yous taken out ("taxi to runway 24R via F, thanks." -> "taxi to runway 24R via F."); as
     it was when that's all there is ("Thank you.")."""
@@ -145,7 +160,7 @@ def _reply_text(raw: str, callsigns: tuple[str, ...]) -> str:
     reply = data.get("reply") if isinstance(data, dict) else None
     if not isinstance(reply, str) or not reply.strip():
         raise PhraseError("reply must be a non-empty string")
-    text = " ".join(reply.split()).strip(" .")
+    text = " ".join(unmarked(reply).split()).strip(" .")
     for callsign in callsigns:
         if callsign and text.lower().startswith(callsign.lower()):
             text = text[len(callsign):].lstrip(" ,")
@@ -168,6 +183,21 @@ def _check_facts(text: str, words: list[str], facts: dict[str, str]) -> None:
     if invented := [n for n in NUMBER_RE.findall(THOUSANDS_RE.sub("", text)) if _number(n) not in known]:
         raise FactsError(f"reply has numbers that are not in the facts: {', '.join(invented)}")
     _check_runways(text, facts)
+
+
+RUNWAY_SIDE = re.compile(r"(?<!\w)(\d{1,2})([LRC])(?!\w)")  # "25L", "07R" (and in "07L/25R")
+
+
+def _check_sides(text: str, facts: dict[str, str]) -> None:
+    """A runway's left, right or centre only where the airport has it (``facts["runways here"]``), whatever the model
+    may otherwise answer from: "Am I at the correct runway?" got "runway 25L", and Denver has one runway 25."""
+    here = facts.get("runways here", "").upper()
+    if not here:
+        return
+    sides = {f"{int(n)}{side}" for n, side in RUNWAY_SIDE.findall(here)}
+    for n, side in RUNWAY_SIDE.findall(_plain(text).upper()):
+        if f"{int(n)}{side}" not in sides:
+            raise PhraseError(f"reply names runway {n}{side}, which the airport doesn't have (its runways: {here})")
 
 
 def _check_runways(text: str, facts: dict[str, str]) -> None:
@@ -211,7 +241,7 @@ def check_reply(raw: str, facts: dict[str, str], callsigns: tuple[str, ...], req
     "here and now"): a reply that gives other numbers than its own, or another runway, answers something else.
     ``beyond_facts``: what the facts don't cover may come from the model ([llm] beyond_facts); the safety checks (no
     instruction, short, the data's own answer when there is one) stay."""
-    text = without_thanks(_reply_text(raw, callsigns))
+    text = without_when_able(without_thanks(_reply_text(raw, callsigns)))
     if facts.get("phase") in ON_THE_GROUND:
         text = AS_FILED.sub("", text).strip(" ,.")  # (nothing to continue: "unable, continue as filed" at the gate, to "can we go")
     if re.search(r"\btraffic\b", text, re.IGNORECASE) and not any("traffic" in f"{k} {v}".lower() for k, v in facts.items()):
@@ -234,6 +264,7 @@ def check_reply(raw: str, facts: dict[str, str], callsigns: tuple[str, ...], req
                               + (f" (waiting for: {waiting})" if waiting else ""))
     if not beyond_facts:
         _check_facts(text, words, facts)
+    _check_sides(text, facts)
     if required and "unable" not in words:
         if missing := sorted(numbers(required) - numbers(text)):
             raise PhraseError(f"reply leaves out {', '.join(missing)}: the answer is \"{required}\" (here and now)")
@@ -407,6 +438,8 @@ def check_reworded(raw: str, scripted: str, callsigns: tuple[str, ...]) -> str:
     text = digits_from_words(_reply_text(raw, callsigns).replace("**", ""))
     if not THANKS.search(scripted):
         text = without_thanks(text)
+    if not WHEN_ABLE.search(scripted):
+        text = without_when_able(text)
     said, got = _plain(scripted), _plain(text)
     if said.startswith("negative") and "negative" not in got and not (NEGATIONS - {"negative"}) & set(got.split()):
         # A correction whose word for it was left out ("switch to 125.1"): the model's words, opening with what they are.
@@ -478,11 +511,32 @@ def check_reworded(raw: str, scripted: str, callsigns: tuple[str, ...]) -> str:
     return text
 
 
-def reword_request(pilot: str, scripted: str) -> LlmRequest:
+LANGUAGE_NAMES = {"de": "German", "fr": "French", "es": "Spanish", "it": "Italian", "pt": "Portuguese", "nl": "Dutch",
+                  "pl": "Polish", "sv": "Swedish", "ru": "Russian", "zh": "Mandarin Chinese"}
+
+
+def in_language(code: str) -> str:
+    """What the model is told when ATC speaks the pilot's own language with them ("" English)."""
+    name = LANGUAGE_NAMES.get(code)
+    return (f"\nSay it in {name}, as a {name}-speaking controller says it on the radio in {name} radiotelephony "
+            "(the Keep items exactly as written).") if name else ""
+
+
+def reword_request(pilot: str, scripted: str, language: str = "") -> LlmRequest:
     messages: tuple[tuple[str, str], ...] = tuple(
         turn for user, assistant in REWORD_EXAMPLES for turn in (("user", user), ("assistant", assistant))
-    ) + (("user", f'Pilot said: "{pilot}"\nReply: "{scripted}"\nKeep: {keep_line(scripted)}'),)
-    return LlmRequest("reword", REWORD_SYSTEM, messages, SCHEMA, max_tokens=100)
+    ) + (("user", f'Pilot said: "{pilot}"\nReply: "{scripted}"\nKeep: {keep_line(scripted)}{in_language(language)}'),)
+    return LlmRequest("reword", REWORD_SYSTEM, messages, SCHEMA, max_tokens=140 if language else 100)
+
+
+def in_own_words(check: Callable[[str], str], raw: str, callsigns: tuple[str, ...], code: str) -> str:
+    """A reply in another language checked as an English one: read in English words (``to_english``) by ``check``;
+    the model's own words kept for the voice. One in English instead is turned away."""
+    own = _reply_text(raw, callsigns).replace("**", "").strip()
+    if sounds_english(own, code):
+        raise PhraseError(f"reply is in English; say it in {LANGUAGE_NAMES.get(code, code)}")
+    check(json.dumps({"reply": to_english(own, code)}))
+    return own
 
 
 def spoken_as(text: str, pairs: list[tuple[str, str]]) -> str:
@@ -533,32 +587,51 @@ class LlmPhraser:
 
     def reply(self, *, pilot: str, decision: str, facts: dict[str, str], callsigns: tuple[str, ...], t: float,
               trigger: str = "", required: str = "", more: dict[str, str] | None = None,
-              persona: str = "") -> tuple[Phrase | None, list[LlmExchange]]:
+              persona: str = "", language: str = "", runways: str = "") -> tuple[Phrase | None, list[LlmExchange]]:
         """``decision`` is "answer" or "decline". Returns the checked wording, or None to use the template.
+        ``runways``: the airport's runways ("07/25, 16L/34R"), for the check only: no other is ever named.
         ``required``: the data's answer, which the reply must give (``check_reply``). ``more``: the rest of what's
         known, for a model that can take it (a cloud one); a reply may use it as it may the facts."""
         beyond = self.beyond_facts
         known = {**(more or {}), **facts}
+        if runways:
+            known["runways here"] = runways
         request = replace(phrase_request(pilot, decision, facts, beyond_facts=beyond, more=more), persona=persona)
-        text, exchanges = self._run(request,
-                                    lambda raw: check_reply(raw, known, callsigns, required, beyond_facts=beyond),
-                                    t, trigger)
+
+        def check(raw: str) -> str:
+            return check_reply(raw, known, callsigns, required, beyond_facts=beyond)
+
+        if language:  # in the pilot's own language: told so, and its words checked in English
+            last = request.messages[-1]
+            request = replace(request, messages=(*request.messages[:-1], (last[0], last[1] + in_language(language))),
+                              max_tokens=120)
+            text, exchanges = self._run(request, lambda raw: in_own_words(check, raw, callsigns, language), t, trigger)
+            with tongues.speaking(language):
+                return (Phrase(text, spoken(text)) if text is not None else None), exchanges
+        text, exchanges = self._run(request, check, t, trigger)
         return (Phrase(text, spoken(text)) if text is not None else None), exchanges
 
     def reword(self, *, pilot: str, scripted: str, callsigns: tuple[str, ...], t: float,
-               trigger: str = "", persona: str = "") -> tuple[str | None, list[LlmExchange]]:
+               trigger: str = "", persona: str = "", language: str = "") -> tuple[str | None, list[LlmExchange]]:
         """The model's words for the script's reply ``scripted`` (without the callsign), checked; None: the
-        template's words stand. ``persona``: the controller's manner (their words, never other values)."""
-        request = replace(reword_request(pilot, scripted), persona=persona)
-        return self._run(request, lambda raw: check_reworded(raw, scripted, callsigns), t, trigger)
+        template's words stand. ``persona``: the controller's manner (their words, never other values).
+        ``language``: ATC speaking the pilot's own ("fr"): ``scripted`` is in it, and so must the reply be."""
+        request = replace(reword_request(pilot, scripted, language), persona=persona)
+        # One try: turned away, the script's own words are as good, and a second try was as long again (a 20-taxiway
+        # route reworded twice, 13 s, and both times a taxiway left out).
+        if language:
+            english = to_english(scripted, language)
+            return self._run(request, lambda raw: in_own_words(lambda r: check_reworded(r, english, callsigns), raw,
+                                                               callsigns, language), t, trigger, attempts=1)
+        return self._run(request, lambda raw: check_reworded(raw, scripted, callsigns), t, trigger, attempts=1)
 
     def _run(self, request: LlmRequest, check: Callable[[str], str], t: float,
-             trigger: str) -> tuple[str | None, list[LlmExchange]]:
+             trigger: str, *, attempts: int | None = None) -> tuple[str | None, list[LlmExchange]]:
         exchanges: list[LlmExchange] = []
         timeout_s, budget_s = (self.patience_s, self.patience_s) if self.patient else \
             waits(self.backend, self.timeout_s, self.budget_s, self.patience_s)
         deadline = self._clock() + budget_s
-        for attempt in range(1, self.max_attempts + 1):
+        for attempt in range(1, min(self.max_attempts, attempts or self.max_attempts) + 1):
             remaining = deadline - self._clock()
             if remaining < 0.2:
                 break

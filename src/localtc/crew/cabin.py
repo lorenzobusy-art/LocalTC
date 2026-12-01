@@ -80,6 +80,7 @@ from localtc.sim_api import (
 )
 from localtc.sim_api.events import REPEATED
 from localtc.sim_api.geo import haversine_nm
+from localtc.markup import unmarked
 
 
 @dataclass(frozen=True)
@@ -128,7 +129,11 @@ START_BOARDING = re.compile(r"\b(?:start|begin|commence)\s+(?:the\s+|our\s+)?(de
                             r"|\b(?:go\s+ahead\s+with|proceed\s+with|get\s+on\s+with|time\s+for|ready\s+for)\s+(?:the\s+)?(de-?\s?)?boarding\b"
                             # "Can we get the deboarding started", "please get deboarding please", "deboarding please"
                             r"|\bget\s+(?:the\s+|a\s+)?(de-?\s?)?boarding\b|\b(de-?\s?)?boarding,?\s+please\b"
-                            r"|\b(de-?\s?)?boarding\s+start(?:ed|er|ing)?\b")  # ("can we get a boarding starter please?")
+                            r"|\b(de-?\s?)?boarding\s+start(?:ed|er|ing)?\b"  # ("can we get a boarding starter please?")
+                            # "Can we go boarding?", "let's do the boarding", "let's board": it went to the model, which
+                            # answered "boarding hasn't been reported yet"
+                            r"|\b(?:go|do)\s+(?:the\s+|with\s+(?:the\s+)?)?(de-?\s?)?boarding\b"
+                            r"|\blet'?s\s+(?:get\s+|go\s+)?(de-?\s?)?board(?:ing)?\b(?!\s+(?:pass|music))")
 # Whisper's spellings of it ("Can we get the deborings started please?").
 DEBOARDING_HEARD = re.compile(r"\bde-?\s?bor(?:d)?ings?\b|\b(?:deep|dee|d)[\s-]boarding\b")  # ("deep boarding")
 ANNOUNCED = {  # what the radio log shows of an announcement (the voice says all of it)
@@ -1305,7 +1310,7 @@ class CabinCrew:
         reply = ""
         if result.text:
             try:
-                reply = str(json.loads(result.text).get("reply", "")).strip()
+                reply = unmarked(str(json.loads(result.text).get("reply", "")).strip())
             except (ValueError, AttributeError):
                 reply = ""
         wanted = {n.lower().strip(".,") for n in NUMBER.findall(draft)}
@@ -1366,7 +1371,7 @@ class CabinCrew:
         reply = ""
         if result.text:
             try:
-                reply = str(json.loads(result.text).get("reply", "")).strip()
+                reply = unmarked(str(json.loads(result.text).get("reply", "")).strip())
             except (ValueError, AttributeError):
                 reply = ""
         wrong = self._wrong_words(reply, draft, to_captain=True) if reply else ""
@@ -1501,7 +1506,10 @@ class CabinCrew:
             self._later.append(_Later(t + delay, "delivered", {"drink": name if not both else f"{name}s",
                                                                "hot": "1" if hot else ""}))
             return reply("drink_both" if both else "drink", {"drink": name})
-        if re.search(r"\b(?:meals?|food|something\s+to\s+eat|sandwich|lunch|dinner|breakfast|snacks?)\b", low):
+        if re.search(r"\b(?:meals?|food|something\s+to\s+eat|sandwich|lunch|dinner|breakfast|snacks?)\b", low) \
+                and not re.search(r"\b(?:not|no|don't|dont)\s+(?:the\s+)?(?:crew\s+)?(?:meals?|food|dinner)\b", low) \
+                and not any(later.what == "delivered" and later.data.get("meal") for later in self._later):
+            # (Once: "not the crew meals" was a second tray, and both came; the same meal on its way isn't ordered again.)
             self._asking = None
             self._later.append(_Later(t + self._rng.uniform(*DRINK_S) + 60, "delivered", {"meal": "1"}))
             return reply("meal")

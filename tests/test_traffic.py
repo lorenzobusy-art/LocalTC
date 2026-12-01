@@ -19,7 +19,7 @@ from localtc.sim_api import (
 )
 from localtc.sim_bridge.motion import Track, advance
 from localtc.traffic.feed import Flight, FlightBook, LiveFeed, parse
-from localtc.traffic.manager import AtcLink, TrafficManager, TrafficSettings
+from localtc.traffic.manager import PARKED_EVERY_S, AtcLink, TrafficManager, TrafficSettings
 from localtc.traffic.models import ModelPicker
 from localtc.traffic.models import parse as parse_model
 
@@ -52,7 +52,7 @@ def flight(hex_="a1", callsign="UAL123", type_="B738", lat=0.05, lon=0.0, alt=30
 
 
 def manager(atc: AtcLink | None = None, **settings) -> TrafficManager:
-    m = TrafficManager(TrafficSettings(**{"parked": False, "live_delay_s": 0.0, "fill_gates": True, **settings}), atc,
+    m = TrafficManager(TrafficSettings(**{"parked": False, "live_delay_s": 0.0, **settings}), atc,
                        picker=ModelPicker(MODELS))
     m.on_airport(APT)
     m.on_own(own())
@@ -191,18 +191,18 @@ def test_one_at_a_gate_stands_on_the_sims_spot_and_its_transponder_off_leaves_it
 def parked(m: TrafficManager, now: float = NOW) -> list[SpawnAiAircraft]:
     out = []
     for i in range(5):
-        out += m.tick(now + i)
+        out += m.tick(now + i * PARKED_EVERY_S)  # (one made each time)
     return of(SpawnAiAircraft, out)
 
 
 def test_the_gates_fill_by_the_hour_and_the_users_gate_stays_clear():
-    night = manager(parked=True)
+    night = manager(parked=True, gates="auto")
     night.on_own(own(zulu_h=3.0))  # 03:00 here (longitude 0): everyone's home
-    day = manager(parked=True)
+    day = manager(parked=True, gates="auto")
     day.on_own(own(zulu_h=15.0))
     assert night.occupancy(APT, 0) > day.occupancy(APT, 0)
     gate = GATES[2]
-    m = manager(AtcLink(reserved=lambda: [(gate.lat, gate.lon)]), parked=True)
+    m = manager(AtcLink(reserved=lambda: [(gate.lat, gate.lon)]), parked=True, gates="auto")
     m.on_own(own(zulu_h=3.0))
     spawns = parked(m)
     assert spawns and all((s.lat, s.lon) != (gate.lat, gate.lon) for s in spawns)
@@ -211,7 +211,7 @@ def test_the_gates_fill_by_the_hour_and_the_users_gate_stays_clear():
 
 def test_a_parked_one_on_the_gate_atc_gives_the_user_is_taken_away():
     reserved: list = []
-    m = manager(AtcLink(reserved=lambda: reserved), parked=True)
+    m = manager(AtcLink(reserved=lambda: reserved), parked=True, gates="auto")
     m.on_own(own(zulu_h=3.0))
     out = []
     for i in range(5):
@@ -224,7 +224,7 @@ def test_a_parked_one_on_the_gate_atc_gives_the_user_is_taken_away():
 
 
 def test_a_real_departure_coming_to_life_at_a_gate_replaces_the_one_parked_there():
-    m = manager(parked=True)
+    m = manager(parked=True, gates="auto")
     m.on_own(own(zulu_h=3.0))
     for i in range(5):
         tick = m.tick(NOW + i)
@@ -417,7 +417,7 @@ def test_an_arrival_gone_quiet_on_final_is_landed_and_kept_on_the_ground_when_he
 
 
 def test_switched_off_everything_of_localtcs_goes_and_the_sims_own_traffic_is_noticed():
-    m = manager(parked=True)
+    m = manager(parked=True, gates="auto")
     m.on_own(own(zulu_h=3.0))
     m.on_feed([flight()], "adsb.lol", NOW)
     for i in range(5):
@@ -503,7 +503,7 @@ def test_the_gates_get_the_airlines_that_fly_there_and_a_few_models():
                                                   "BAW", "AFR")]
     gates = tuple(ParkingSpot(index=i, name=f"GATE B {i}", kind="gate_medium", lat=0.006 + (i // 10) * 0.001,
                               lon=-0.02 + (i % 10) * 0.002, heading_true=180.0, radius_m=22.0) for i in range(40))
-    m = TrafficManager(TrafficSettings(max_parked=40, fill_gates=True), picker=ModelPicker(models),
+    m = TrafficManager(TrafficSettings(parked=False, gates="auto", max_gates=40), picker=ModelPicker(models),
                        routes=lambda cs: Route("KTST", "KXYZ") if cs.startswith("QFA") else None)
     m.on_airport(Airport(icao="KTST", lat=0.0, lon=0.0, elev_ft=100.0, runways=(RWY,), parking=gates))
     m.on_own(own(zulu_h=8.0))  # and a few live flights out of here
@@ -562,7 +562,7 @@ def test_on_the_ground_it_isnt_carried_on_far_past_its_last_report():
 
 def test_no_aircraft_are_parked_while_the_user_is_flying():
     """At FL390 they were parked at the fields below, and Paris's 36 came on final: only on the ground, slowed down."""
-    m = manager(parked=True)
+    m = manager(parked=True, gates="auto")
     m.on_own(own(zulu_h=3.0, on_ground=False, gs=250.0))
     assert not parked(m)
     m.on_own(own(zulu_h=3.0, on_ground=True, gs=90.0))  # the landing roll
@@ -761,8 +761,9 @@ def _flight(i, lat, *, alt=None, vs=0.0, gs=0.0, ground=False):
     return Flight(f"{i:06x}", f"AAL{i}", "", "A320", "A3", lat, 0.0, alt, ground, gs, 0.0, vs, "", 0.0)
 
 
-def test_the_gates_dont_take_every_place_from_the_arrivals_and_departures():
-    """At a busy airport the nearest were all on the ground: 29 of 30 at Phoenix, with 53 descending further out."""
+def test_on_the_ground_the_airports_own_come_first_and_the_arrivals_keep_a_share():
+    """At a busy airport the nearest were all on the ground: 29 of 30 at Phoenix, with 53 descending further out; then
+    "when on the ground priority of live traffic is from the ground feed ... so that departures aren't lacking"."""
     m = TrafficManager(TrafficSettings(max_live=40))
     m.own = own()
     ground = [(0.1, _flight(i, 0.02, ground=True)) for i in range(60)]
@@ -771,7 +772,7 @@ def test_the_gates_dont_take_every_place_from_the_arrivals_and_departures():
     far = (30.0, _flight(300, 0.5, ground=True))
     chosen = m._choose(ground + down + up + [far])
     kinds = [k for _, _, k in chosen]
-    assert len(chosen) == 40 and kinds.count("arrival") >= 18 and kinds.count("departure") >= 6 and kinds.count("gate") >= 12
+    assert len(chosen) == 40 and kinds.count("gate") >= 20 and kinds.count("departure") >= 12 and kinds.count("arrival") >= 5
     assert far[1].hex not in {f.hex for _, f, _ in chosen}  # on the ground too far off to see
 
 
@@ -960,3 +961,95 @@ def test_a_cruise_lost_to_the_feed_flies_on_along_its_track():
     assert "b2" not in m.flights
     m.on_feed([], "adsb.lol", NOW + RECKON_MAX_S + 200)
     assert "b1" not in m.flights or m.flights["b1"].t < NOW + RECKON_MAX_S + 200
+
+
+def _gates_and_ramps(**settings) -> TrafficManager:
+    spots = tuple(ParkingSpot(index=i, name=f"GATE B {i}", kind="gate_medium", lat=0.006 + (i // 10) * 0.001,
+                              lon=-0.02 + (i % 10) * 0.002, heading_true=180.0, radius_m=22.0) for i in range(40))
+    spots += tuple(ParkingSpot(index=40 + i, name=f"REMOTE {i}", kind="ramp_ga_large", lat=-0.006,
+                               lon=-0.02 + i * 0.002, heading_true=0.0, radius_m=25.0) for i in range(20))
+    m = TrafficManager(TrafficSettings(**settings), picker=ModelPicker(MODELS))
+    m.on_airport(Airport(icao="KTST", lat=0.0, lon=0.0, elev_ft=100.0, runways=(RWY,), parking=spots))
+    m.on_own(own(zulu_h=2.0))  # the quiet night: the busiest the gates are
+    m.tick(NOW)
+    return m
+
+
+def _parked_at(m: TrafficManager, gate: bool) -> int:
+    return sum(1 for p in m.planes.values() if p.mode == "parked" and (p.spot[1] < 40) == gate)
+
+
+def test_the_gates_have_their_own_fill_and_limit():
+    m = _gates_and_ramps(parked=False, gates="auto", max_gates=80)
+    assert 0 < _parked_at(m, gate=True) <= 30  # never every gate: a quarter of the 40 free at least
+    assert _parked_at(m, gate=False) == 0  # the ramps off
+    m = _gates_and_ramps(parked=False, gates="fixed", max_gates=20)
+    assert _parked_at(m, gate=True) == 20
+    m = _gates_and_ramps(max_parked=5, parked_fill="fixed", gates="fixed", max_gates=12)
+    assert (_parked_at(m, gate=True), _parked_at(m, gate=False)) == (12, 5)  # each its own limit
+    m = _gates_and_ramps(max_parked=5, gates="none")
+    assert _parked_at(m, gate=True) == 0
+
+
+def test_the_old_gates_switch_is_the_gates_fill():
+    from localtc.config import _migrate
+
+    assert _migrate({"traffic": {"fill_gates": True}}) == {"traffic": {"gates": "auto"}}
+    assert _migrate({"traffic": {"fill_gates": False}}) == {"traffic": {}}
+
+
+# --- jetways ---------------------------------------------------------------------------------------------------------
+
+
+def _at(m: TrafficManager, object_id: int, spot) -> None:
+    from localtc.sim_api import TrafficSnapshot, TrafficTarget
+
+    m.on_snapshot(TrafficSnapshot(t=NOW, targets=(TrafficTarget(object_id=object_id, lat=spot.lat, lon=spot.lon, alt_ft=100.0,
+                                                                hdg_true=spot.heading_true, gs_kt=0.0, on_ground=True),)))
+
+
+def test_the_gates_airliners_are_parked_by_the_sims_atc_and_take_the_stand_it_picks():
+    m = manager(parked=True, gates="fixed", max_gates=1, parked_fill="fixed", max_parked=0)
+    m.on_own(own(zulu_h=3.0))
+    out = []
+    for i in range(3):
+        tick = m.tick(NOW + i * PARKED_EVERY_S)
+        out += tick + assign(m, tick, NOW + i * PARKED_EVERY_S)
+    [spawn] = [s for s in of(SpawnAiAircraft, out) if s.kind == "parked_atc"]
+    assert spawn.airport == "KTST"
+    plane = next(p for p in m.planes.values() if p.jetway)
+    assert not of(AiTrack, out)  # never moved off the sim's stand
+    other = next(g for g in GATES if (APT.icao, g.index) != plane.spot)
+    _at(m, plane.object_id, other)
+    assert plane.located and plane.spot == (APT.icao, other.index)
+
+
+def test_one_the_sim_parks_on_another_aircraft_is_placed_by_localtc_instead():
+    m = manager(parked=True, gates="fixed", max_gates=2, parked_fill="fixed", max_parked=0)
+    m.on_own(own(zulu_h=3.0))
+    for i in range(4):
+        tick = m.tick(NOW + i * PARKED_EVERY_S)
+        assign(m, tick, NOW + i * PARKED_EVERY_S)
+    assert len([p for p in m.planes.values() if p.object_id is not None]) == 2
+    first, second = [p for p in m.planes.values() if p.object_id is not None][:2]
+    _at(m, first.object_id, GATES[first.spot[1]])
+    made = second.object_id
+    _at(m, made, GATES[first.spot[1]])  # the sim put the second on the first's stand
+    out = m.tick(NOW + 20) + m.tick(NOW + 30)
+    assert RemoveAiAircraft(object_id=made) in out and not second.jetway and second.jetway_tried
+    assert [s.kind for s in of(SpawnAiAircraft, out)] == ["parked"]
+
+
+def test_no_stand_from_the_sim_and_it_is_placed_by_localtc():
+    m = manager(parked=True, gates="fixed", max_gates=1, parked_fill="fixed", max_parked=0)
+    m.on_own(own(zulu_h=3.0))
+    first = m.tick(NOW) + m.tick(NOW + PARKED_EVERY_S)
+    assert [s.kind for s in of(SpawnAiAircraft, first)] == ["parked_atc"]  # never answered
+    again = m.tick(NOW + 30)
+    assert [s.kind for s in of(SpawnAiAircraft, again)] == ["parked"]
+
+
+def test_without_jetways_they_are_placed_as_before():
+    m = manager(parked=True, gates="fixed", max_gates=1, parked_fill="fixed", max_parked=0, ai_jetways=False)
+    m.on_own(own(zulu_h=3.0))
+    assert [s.kind for s in of(SpawnAiAircraft, m.tick(NOW) + m.tick(NOW + PARKED_EVERY_S))] == ["parked"]

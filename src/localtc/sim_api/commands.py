@@ -123,8 +123,9 @@ class SetAiVar(SimCommand, tag="set_ai_var"):
 
 class SpawnAiAircraft(SimCommand, tag="spawn_ai_aircraft"):
     """Put an aircraft in the sim (LocalTC's traffic). ``kind`` "parked": a non-ATC aircraft where it's put, still
-    until ``AiTrack`` moves it; "enroute": flying ``plan`` (a .PLN path, without the extension) under the sim's own AI.
-    The sim answers with ``AiObjectAssigned``."""
+    until ``AiTrack`` moves it; "parked_atc": parked by the sim's own ATC at ``airport`` on a stand the sim picks (its
+    jetway docks: MSFS 2024; elsewhere it's "parked" at ``lat``/``lon``); "enroute": flying ``plan`` (a .PLN path,
+    without the extension) under the sim's own AI. The sim answers with ``AiObjectAssigned``."""
 
     request_id: int
     kind: str  # parked, enroute
@@ -140,6 +141,18 @@ class SpawnAiAircraft(SimCommand, tag="spawn_ai_aircraft"):
     airspeed_kt: float = 0.0
     plan: str = ""
     plan_position: float = 0.0
+    airport: str = ""  # parked_atc: the airport (ICAO)
+
+
+class SpawnVehicle(SimCommand, tag="spawn_vehicle"):
+    """Put one of the sim's ground vehicles in (traffic/vehicles.py), by its title: moved by ``AiTrack``, taken away by
+    ``RemoveAiAircraft``. The sim answers with ``AiObjectAssigned``."""
+
+    request_id: int
+    title: str
+    lat: float
+    lon: float
+    heading: float = 0.0
 
 
 class RemoveAiAircraft(SimCommand, tag="remove_ai_aircraft"):
@@ -207,4 +220,4 @@ class GroundMarks(SimCommand, tag="ground_marks"):
 
 AnySimCommand = Union[RequestAirportData, RequestArrival, RequestApproaches, SetComFrequency, SelectRadio, SendSimEvent, SetSimVar, SetInputEvent, TurnKnob, NudgeVar, SetAiVar,
                       ClickSequence, WatchVars, AiTrack, AiLights,
-                      SpawnAiAircraft, RemoveAiAircraft, EnumerateModels, GroundMarks]
+                      SpawnAiAircraft, SpawnVehicle, RemoveAiAircraft, EnumerateModels, GroundMarks]

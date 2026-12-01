@@ -205,8 +205,9 @@ def altitudes(tokens: list[Token], expected: Any = None) -> list[int]:
         for i in _find_phrase(tokens, (word, "to")) + _find_phrase(tokens, (word,))
     ] + [  # "climbing to 8,000", "descending to 6,000", "down to 4,000": the readback as pilots say it
         i for phrase in (("climbing", "to"), ("descending", "to"), ("down", "to")) for i in _find_phrase(tokens, phrase)
-    ] + [  # VFR limits: "at or below 4,500" (FAA), "not above 3,000 feet" (ICAO)
-        i for phrase in (("at", "or", "below"), ("not", "above")) for i in _find_phrase(tokens, phrase)
+    ] + [  # VFR limits: "at or below 4,500" (FAA), "not above 3,000 feet" (ICAO); China's "initial altitude 6,000"
+        i for phrase in (("at", "or", "below"), ("not", "above"), ("initial", "altitude"))
+        for i in _find_phrase(tokens, phrase)
     ]
     if expected is not None:
         # "Descending 6,500", "climbing one two thousand", "out of 4,000 for 8,000": the altitude given, said as
@@ -311,6 +312,16 @@ def _doubled_digit(text: str, expected: Any) -> bool:
     return any(heard[:i] + heard[i + 1:] == want and heard[i] == heard[i - 1] for i in range(1, len(heard)))
 
 
+def _point_as_zero(text: str, expected: Any) -> bool:
+    """ "132005" for 132.05: the "point" heard as a zero ("tower on 1, 3, 2, 0, 0, 5"), and nothing else different."""
+    try:
+        want = f"{float(expected):.3f}".rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return False
+    whole, _, decimals = want.partition(".")
+    return text.isdigit() and len(whole) == 3 and bool(decimals) and text == f"{whole}0{decimals}"
+
+
 def _with_to(text: str, expected: Any) -> bool:
     """ "121.02" for 121.0: the frequency and the "to" after it ("121.0 to Montreal Ground") run together; "121.01"
     the same with "one" or "on" ("121.0, on ground, ready")."""
@@ -331,6 +342,8 @@ def frequencies(tokens: list[Token], expected: Any = None) -> list[float]:
         if expected is not None and _with_to(token.text, expected):
             found.append(float(expected))
         elif "." in token.text and expected is not None and _doubled_digit(token.text, expected):
+            found.append(float(expected))
+        elif expected is not None and _point_as_zero(token.text, expected):
             found.append(float(expected))
         elif (value := _as_frequency(token.text)) is not None:
             found.append(value)
@@ -410,6 +423,8 @@ ROUTE_FILLER = ("and", "then", "hold", "holding", "short", "point", "at", "to")
 def taxi_routes(tokens: list[Token], expected: Any = None) -> list[tuple[str, ...]]:
     names = {str(n).lower() for n in expected} if expected else set()
     names |= {n.split()[0] for n in names if " " in n}  # "link 54": "link" is a taxiway's word (Heathrow's links)
+    # "GATE4" said "gate four": its word too, or the route stopped at "gate" (Barajas, a perfect readback "negative").
+    names |= {m[1] for n in names if (m := re.fullmatch(r"([a-z]{2,})\s*\d{1,2}", n))}
     found = [route for start in _find_phrase(tokens, ("via",)) if (route := _route_at(tokens, start, names)[0])]
     if not found and expected is not None:
         # "Taxi runway 27, B, B6, C6, C, C1": read back without "via". With a route to compare against, every
@@ -487,6 +502,8 @@ def _route_at(tokens: list[Token], start: int, names: set[str] | frozenset[str] 
     i = start
     while i < len(tokens):
         token = tokens[i]
+        if _runway_said_short(tokens, i, names):
+            break  # "via A D E, hold short R9": runway 9, where the route ends, never taxiway R9
         if filler and route and _article(tokens, i, names):
             i += 1  # "via K and a H three": the "a" of speech, not taxiway A (that one's "alpha")
             continue
@@ -539,7 +556,18 @@ def _garbled(tokens: list[Token], i: int, names: set[str] | frozenset[str]) -> b
         j += 1
     if j < len(tokens) and tokens[j].kind == "word" and j + 1 < len(tokens) and _garbled(tokens, j, names):
         return True  # two in a row: "trile, trile 1, bravo"
-    return j < len(tokens) and _is_route_token(tokens[j], names) and not _callsign_letter(tokens, j)
+    return j < len(tokens) and _is_route_token(tokens[j], names) and not _callsign_letter(tokens, j) \
+        and not _runway_said_short(tokens, j, names)
+
+
+def _runway_said_short(tokens: list[Token], i: int, names: set[str] | frozenset[str]) -> bool:
+    """ "R9", "R 27": a runway as the pilot's writing has it, where the route given has no taxiway of that name."""
+    token = tokens[i]
+    if token.text != "r" or i + 1 >= len(tokens):
+        return False
+    number = tokens[i + 1]
+    return number.kind == "number" and number.text.isdigit() and 1 <= int(number.text) <= 36 \
+        and f"r{number.text}" not in names and "r" not in names
 
 
 PROCEDURE_END = ("departure", "arrival", "transition")
@@ -1068,6 +1096,9 @@ def values_equal(element: str, heard: Any, expected: Any) -> bool:
         return taxi_route_matches(heard, expected)
     if element == "fix":
         # (A five-letter fix is one word: "direct BTLR, Frontier" isn't a fix called "BTLR Frontier".)
+        if " " in str(expected) and str(heard).split():
+            # A navaid by its name ("Pisa VOR"): its name read back, with or without "VOR".
+            return str(heard).split()[0].lower() == str(expected).split()[0].lower()
         return str(heard).lower() == str(expected).lower() or fix_matches(str(heard).split()[0], str(expected))
     if element == "procedure":
         return procedure_matches(str(heard), str(expected))

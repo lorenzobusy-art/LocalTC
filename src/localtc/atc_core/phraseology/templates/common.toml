@@ -73,7 +73,9 @@ text = ["{callsign}, well above the descent profile, say intentions."]
 [[template]]
 id = "common.say_again"
 controller = "any"
-text = ["{callsign}, say again."]
+text = [
+    "{callsign}, say again.",
+]
 
 [[template]]
 id = "common.station_say_again"
@@ -88,7 +90,12 @@ text = ["{callsign}, readback correct.", "{callsign}, readback correct.", "{call
 [[template]]
 id = "common.roger"
 controller = "any"
-text = ["{callsign}, roger.", "{callsign}, roger.", "{callsign}, copy that."]
+text = [
+    "{callsign}, roger.",
+    "{callsign}, roger.",
+    "{callsign}, copy that.",
+    "{callsign}, copy.",
+]
 
 [[template]]
 id = "common.negative"
@@ -141,7 +148,10 @@ text = ["{callsign}, {message}."]
 [[template]]
 id = "common.unable"
 controller = "any"
-text = ["{callsign}, unable."]
+text = [
+    "{callsign}, unable.",
+    "{callsign}, unable at this time.",
+]
 
 [[template]]
 id = "common.climb"
@@ -174,7 +184,11 @@ text = ["{callsign}, say requested altitude."]
 [[template]]
 id = "common.direct"
 controller = "any"
-text = ["{callsign}, cleared direct {fix}.", "{callsign}, proceed direct {fix}."]
+text = [
+    "{callsign}, cleared direct {fix}.",
+    "{callsign}, proceed direct {fix}.",
+    "{callsign}, when able, proceed direct {fix}.",
+]
 readback = { required = ["fix"] }
 pilot_readback = "Direct {fix}, {callsign_short}."
 
@@ -276,7 +290,11 @@ text = ["{callsign}, roger, advise when ready.", "{callsign}, no problem, call m
 [[template]]
 id = "clearance.standby"
 controller = "clearance"
-text = ["{callsign}, clearance on request, stand by.", "{callsign}, stand by for your clearance."]
+text = [
+    "{callsign}, clearance on request, stand by.",
+    "{callsign}, stand by for your clearance.",
+    "{callsign}, your clearance isn't in yet, stand by.",
+]
 
 [fragments]
 hold_fix = "hold at {fix}"
@@ -304,6 +322,16 @@ fix = "direct {fix}"
 behind = "behind the landing traffic"
 hold = "hold"
 efc = "expect further clearance {efc}"
+# Words of the engine's own (engine.py: ``library.say``), so they're in the language ATC speaks.
+i_say_again = "I say again"
+expect_runway_note = ", expect runway {runway}"
+vectors_to_note = "{message}, radar vectors to {fix}"
+unavailable = "unable, that information is not available"
+traffic_vacating = "traffic {message} vacating the runway"
+landing_traffic = "landing traffic"
+traffic_final = "traffic on {distance} mile final"
+rejected_vacate = "roger, vacate onto {exit} when able, advise when ready for departure"
+rejected_vacate_runway = "roger, vacate the runway when able, advise when ready for departure"
 
 [[template]]
 id = "common.radio_check"

@@ -454,13 +454,13 @@ Pick the source in `config/localtc.toml` (`[source] kind = "live" | "replay"`) o
 
 ## Language model (Phase 2)
 
-1. Install [Ollama](https://ollama.com/download) and pull the model: `ollama pull llama3.2:3b`. It runs locally; nothing leaves the machine.
+1. Install [Ollama](https://ollama.com/download) and pull the model: `ollama pull qwen3:1.7b` (before 0.6.1, `llama3.2:3b`). It runs locally; nothing leaves the machine.
 2. `localtc llm check`: is Ollama running, is the model installed, how fast does it answer.
 3. `localtc llm eval`: runs the seeded edge cases (`src/localtc/llm/eval_cases.toml`) against your model and shows what it got right, what it got wrong and how long it took.
 
 Without Ollama, LocalTC logs a warning and runs on the grammar alone, exactly as in Phase 1. `--no-llm` does the same on purpose.
 
-With llama3.2:3b on a CPU the edge cases (54 of them, several from real flights) pass 54/54, at about 2 s per call (median; the p95 is about 4 s including retries). If `llm check` shows slower answers on your machine, raise `[llm] timeout_s` and `budget_s`. Keep `base_url` on `127.0.0.1`: on Windows, `localhost` tries IPv6 first and adds about 2 s to every call.
+With qwen3:1.7b the edge cases (54 of them, several from real flights) take about 0.5 s per call on a graphics card and about 2 s on an idle CPU (llama3.2:3b, the model before it, passed 53 of 54 at 3 s). A CPU the sim is using is several times slower: the model runs on the graphics card unless `[llm] cpu_only` is on. If `llm check` shows slower answers on your machine, raise `[llm] timeout_s` and `budget_s`. Keep `base_url` on `127.0.0.1`: on Windows, `localhost` tries IPv6 first and adds about 2 s to every call.
 
 **The grammar decides, the model only listens.** Every call goes to the grammar first. The model is asked only when the grammar can't place the call confidently among the ones expected right now, and it answers with a small JSON form: the kind of call, the intent, and the values the pilot said. It never talks to the pilot, never issues a clearance and never picks an instruction: the engine (the state machine) acts on the form exactly as on the grammar's reading. "Say again" only comes once the model couldn't make the call out either.
 
@@ -506,7 +506,11 @@ When a flight starts, each keyed service's `/models` list is read and models it 
 
 **Controllers with personalities** (`[atc] personalities`, on by default). Each station is a controller of its own, picked from the station's name (`atc_core/personality.py`: the role narrows the kind, the name picks one, so Denver Center is the same person every flight and in every replay): calm, formal, friendly, strict, hurried, dry or conversational. The kind sets their acknowledgement and "say again", how often they greet and sign off and with what, how a repeated mistake is corrected (`firmer`: "negative, I say again ..."), their sentence length and habits of speech, and their voice (pace and expressiveness on top of the role's). How busy the frequency is (transmissions in the last five minutes, traffic within 15 nm) makes any of them terser and quicker. The language model gets the controller's description (`LlmRequest.persona`, not part of the replay key) for the words it chooses; the same checks hold every value, runway, route, frequency and readback. The log names each controller as the flight meets them.
 
-**CPU or graphics card** (`[llm] cpu_only`, on by default): the model runs on the CPU and leaves the graphics card and its memory to the sim; its timeouts are doubled to match. Turn it off (Quick Settings → ATC) on a machine with video memory to spare.
+**CPU or graphics card** (`[llm] cpu_only`, off by default): on, the model runs on the CPU and leaves the graphics card and its memory to the sim; its timeouts are doubled to match. Turn it on (Quick Settings → ATC) on a machine with no video memory to spare.
+
+**The sim first** (`[llm] sim_first`, on by default): LocalTC lowers Ollama's processes on this PC below the sim on the graphics card (Windows' GPU scheduling priority, the one OBS raises to record over a game) and on the CPU (not with `cpu_only`, where the model's whole work is), and has it read each prompt `num_batch` tokens at a time (128; Ollama's own is 512). A call was a burst of work at the sim's priority, and the sim's frames waited behind it; now Ollama's work fills the gaps between them. The answers are the same; a call can take a little longer, and ATC's wait follows how long calls take. Ollama starts a new process each time it loads a model: LocalTC lowers it at its next call (`llm/priority.py`).
+
+**Room on the card** (`[llm] vram_check`, on by default): before the model loads with the sim running, LocalTC reads the graphics card's free video memory (`llm/vram.py`: DXGI for its size, Windows' GPU Adapter Memory counters for what every program uses). If the model (its size on disk plus 0.45 GB of context) wouldn't leave the sim 1.5 GB, or a sixth of the card if that's more, it loads on the CPU instead and the log says why. Ollama on its own fills whatever is free at that moment, which is what the sim was about to use. A model already on the card stays. The local model behind the cloud always loads on the CPU, since it only loads mid-flight.
 
 **Standard pressure.** "We're on STD", "set to standard", "QNE" and "29.92" are understood. Up in the flight levels ATC reads your altitude as the flight level (pressure altitude), whatever the sim's altimeter setting says. Some airliners keep their own STD while the sim's setting stays on the local one, and that is not an altitude deviation.
 
@@ -627,7 +631,7 @@ And ATC starts things too (`[atc] unscripted`, on by default):
 
 The copilot answers these too ("looking", "loud and clear").
 
-`localtc llm eval` has 48 cases, including the new requests: all 48 pass with llama3.2:3b, at about 1.2-1.7 s per call.
+`localtc llm eval` had 48 cases then, including the new requests: all 48 passed with llama3.2:3b, at about 1.2-1.7 s per call.
 
 ## Readback strictness
 
@@ -857,10 +861,14 @@ Third-party components keep their own licences: the Whisper models, the Piper vo
 and JetBrains Mono typefaces bundled with [the website](site/fonts/) under the SIL Open Font License.
 The airspace outlines in [`src/localtc/atc_core/airspace/`](src/localtc/atc_core/airspace/README.md) come
 from the VATSIM community's VATSpy Data Project and SimAware TRACON Project and are CC BY-SA 4.0.
-Real gate names are © OpenStreetMap contributors, available under the Open Database License (ODbL).
+Real gate names are © OpenStreetMap contributors and are available under the Open Database License (ODbL).
 The cabin's boarding music is "Airport Lounge", "Lobby Time", "Local Forecast - Elevator", "Bossa Antigua", "Smooth
 Lovin" and "Easy Lemon" by Kevin MacLeod (incompetech.com), licensed under Creative Commons: By Attribution 3.0 (https://creativecommons.org/licenses/by/3.0/); its chime is "Airplane Chime Sound Effect"
 by Sharelk (CC0, Wikimedia Commons). The Live Map's airports are OurAirports' (public domain).
+The world's airlines (their ICAO and IATA codes, callsigns, names and countries,
+[`src/localtc/atc_core/airlines.tsv.gz`](tools/make_airlines.py)) are from Wikipedia's "List of airline codes", CC BY-SA
+4.0; which logo is an airline's is Wikidata's (CC0), and a logo shown for an airline no logo service has is fetched from
+Wikimedia Commons under that file's own licence.
 
 
 _Shamelessly vibecoded_

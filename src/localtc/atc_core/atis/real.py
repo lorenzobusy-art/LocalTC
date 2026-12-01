@@ -65,10 +65,17 @@ def parse(text: str, kind: str = "both", *, source: str = "", zulu: str = "") ->
     both_ways = _runways_after(upper, r"(?:LANDING|LDG|LNDG|ARR)\s*(?:/|AND|&)\s*(?:DEPARTING|DEPG|DEP)") \
         or _runways_after(upper, r"(?:DEPARTING|DEPG|DEP)\s*(?:/|AND|&)\s*(?:LANDING|LDG|LNDG|ARR)")
     landing = both_ways or _runways_after(upper, r"(?:LANDING|LDG|LNDG|ARRIVALS?|ARR)")
-    departing = both_ways or _runways_after(upper, r"(?:DEPARTING|DEPG|DEPARTURES?|DEP|DEPS)(?:\s+(?:EXPC?|EXPECT))?")  # "DEPS EXP RWYS 22L 28R"
+    # "DEPS EXP RWYS 22L 28R"; Los Angeles' "SIMUL INSTR DEPARTURES IN PROG RWYS 24 AND 25"
+    departing = both_ways or _runways_after(
+        upper, r"(?:DEPARTING|DEPG|DEPARTURES?|DEP|DEPS)(?:\s+(?:EXPC?|EXPECT|IN\s+PROG(?:RESS)?|IN\s+USE))?")
     approach = ""
-    approaches = re.findall(r"\b(ILS|RNAV|GPS|LOC|VOR|VISUAL)\b(?:\s+(?:Y|Z)\b)?(?:\s+(?:APCHS?|APPROACHES|APPROACH|APP))?"
-                            rf"(?:\s+(?:TO\s+)?{RUNWAY}\s*(\d{{1,2}}[LRC]?))?", upper)
+    # The approaches, from what's in use: not an outage's ("ILS 24L DME OTS, SANTA MONICA VOR OTS" had Los Angeles
+    # expecting an ILS, RNAV or VOR approach), and "INST APCHS" (instrument approaches) are ILS ones
+    scan = ", ".join(c for c in re.split(r"[.,]\s*", upper) if not OUTAGE.search(c))
+    scan = re.sub(r"\bINST(?:R|RUMENT)?\s+(APCHS?|APPROACH(?:ES)?)\b", r"ILS \1", scan)
+    approaches = re.findall(r"\b(ILS|RNAV|GPS|LOC|VOR|VISUAL)\b(?:\s+RNP\b)?(?:\s+(?:Y|Z)\b)?"
+                            r"(?:\s+(?:APCHS?|APPROACHES|APPROACH|APP))?"
+                            rf"(?:\s+(?:TO\s+)?{RUNWAY}\s*(\d{{1,2}}[LRC]?))?", scan)
     by_runway: dict[str, str] = {}
     offered: list[str] = []
     for kind_word, runway in approaches:
@@ -78,6 +85,10 @@ def parse(text: str, kind: str = "both", *, source: str = "", zulu: str = "") ->
             by_runway[_ident(runway)] = kind_name  # (a later "EXPECT VISUAL APCH RWY 16L" is the one for 16L)
         elif kind_name not in offered:
             offered.append(kind_name)
+    if re.search(r"\b(?:APCHS?|APPROACH(?:ES)?)\s+AND\s+(?:ILS|RNAV|GPS|LOC|VOR|VISUAL)\b", scan):
+        # "INST APCHS AND RNAV RNP RWYS 24R AND 25L": both kinds to both runways, not the RNAV to 24R alone
+        offered += [k for k in by_runway.values() if k not in offered]
+        by_runway = {}
     named = not landing  # no "LANDING RWYS ...": the approaches' runways are the ones landed on
     in_use = _runways_after(upper, r"(?:IN USE|USING|ACTIVE)")
     if not landing and not departing:
@@ -85,6 +96,9 @@ def parse(text: str, kind: str = "both", *, source: str = "", zulu: str = "") ->
     if named:  # "EXPC ILS, RNAV, OR VISUAL APCH, SIMUL APCHS IN USE, RWY 7, RWY 17R, EXPECT VISUAL APCH RWY 16L"
         listed = _runways_after(upper, r"(?:APCHS?|APPROACH(?:ES)?)(?:\s*,?\s*SIMUL\s+APCHS\s+IN\s+USE)?") if offered else ()
         # (Only when it names them: Gatwick's "RWY IN USE 26L. ILS APPROACH TO BE EXPECTED" lands on 26L.)
+        # ("SIMUL INST APCHS AND RNAV RNP RWYS 24R AND 25L APCHS": the runways after the approach kind)
+        listed = listed or _runways_after(scan, r"(?:ILS|RNAV|GPS|LOC|VOR|VISUAL)(?:\s+RNP)?(?:\s+(?:Y|Z))?"
+                                                r"(?:\s+(?:APCHS?|APPROACH(?:ES)?))?")
         landing = tuple(dict.fromkeys((*listed, *by_runway))) or landing or in_use
     departing = departing or (in_use if kind != "arrival" else ())
     found = _remarks(upper)
@@ -212,11 +226,16 @@ def age_minutes(zulu: str, now_zulu_s: float | None) -> int | None:
     return int((now_zulu_s // 60 - (int(zulu[:2]) * 60 + int(zulu[2:]))) % 1440)
 
 
+OUTAGE = re.compile(r"\b(?:OTS|OUT OF SERVICE|U/S|UNSERVICEABLE|INOP|CLSD|CLOSED|NOT AVBL|UNAVBL|UNAVAILABLE)\b")
+
+
 def _runways_after(upper: str, lead: str) -> tuple[str, ...]:
     """The runways named after ``lead``: "LANDING RWYS 26L AND 19R" -> ("26L", "19R")."""
     found: list[str] = []
     # "26L", "RWY 16L", "RWY8"; and how it's used: "1R FULL LENGTH AND 1L AT BRAVO" (the second was lost)
-    item = rf"(?:{RUNWAY}\s*)?\d{{1,2}}[LRC]?\b(?:\s+(?:FULL\s+LENGTH|(?:AT|FROM|INTXN|INT)\s+[A-Z][A-Z0-9]*))?"
+    # ("DEPG RWYS RWY 28R AND 28L", Fort Lauderdale's: the word twice. Not read, the first runways anywhere were taken,
+    # 10L from "RY 10L ALS OTS", and LocalTC's departures went off 10L head-on into arrivals landing 28R.)
+    item = rf"(?:{RUNWAY}\s*){{0,2}}\d{{1,2}}[LRC]?\b(?:\s+(?:FULL\s+LENGTH|(?:AT|FROM|INTXN|INT)\s+[A-Z][A-Z0-9]*))?"
     # (Two runways with only a space between them, "DEPS EXP RWYS 22L 28R": the next a full ident, so "28R FROM
     # NOVEMBER 5" isn't a runway 05.)
     sep = rf"(?:\s*(?:,|AND|OR|/|&)\s*|\s+(?=(?:{RUNWAY}\s*)?\d{{2}}[LRC]?\b(?!\s*(?:FT|THSD))))"

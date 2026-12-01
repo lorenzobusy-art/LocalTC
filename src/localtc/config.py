@@ -157,11 +157,15 @@ class FlightConfig(_Section):
     perf: PlanPerf = PlanPerf()  # SimBrief's fuel, weights and speeds; set from the plan for each flight
 
 
+# The first centre after departure where the airspace data names none (hidden settings, no longer on the page).
+CENTER_NAME, CENTER_MHZ = "Seattle", 125.1
+
+
 class AtcConfig(_Section):
     enabled: bool = True
     seed: int = 0  # 0 = derived from the callsign and date
-    center_name: str = "Seattle"
-    center_mhz: float = 125.1
+    center_name: str = CENTER_NAME
+    center_mhz: float = CENTER_MHZ
     strict_callsign: bool = False
     radio_range: bool = True  # an airport's frequencies reach only so far: tower 20-60 nm, ground 6 nm (by altitude)
     chatter: bool = True  # other flights heard on the frequency now and then (no traffic behind them, nothing to answer)
@@ -188,11 +192,18 @@ class AtcConfig(_Section):
     # Controllers and the other pilots sound like people: now and then an "uh" in what's said (never in the radio
     # log's words, inside a number, or in anything urgent).
     humanize: bool = True
+    # The controllers speak their country's English: a British controller says "cheers" and "QNH" where an American
+    # says "altimeter", an Australian "g'day", an Indian "kindly". The words change, never what's to be read back.
+    regional_wording: bool = True
     # Which shift is on: the app moves it on when a flight starts 5 hours or more after the last one ended, so the
     # controllers (and their voices) are new people then and the same through a flight and its replay. 0: the first.
     shift: int = 0
     # FAA or ICAO wording: "auto" by where the controller is (US and Canada FAA, elsewhere ICAO), or always one.
     phraseology: Literal["auto", "faa", "icao"] = "auto"
+    # The radio in your own language (localtc.languages): call ATC in it and they answer in it, and the copilot's radio
+    # calls and the ramp follow; call in English and it's English again. "auto": the copilot's language, else the
+    # window's; "en": English only; or one of the languages ("fr").
+    language: str = "auto"
     transition_ft: int = 0  # 0 = the region's (18,000 ft in North America, 3,000-18,500 elsewhere); or this everywhere
     airport_dirs: list[str] = []  # extra folders of <ICAO>.json airport files
     phase: dict[str, float] = {}  # overrides for PhaseThresholds, e.g. taxi_start_kt = 4
@@ -216,6 +227,15 @@ class AtcConfig(_Section):
     # next start).
     taxi_guide: bool = False
 
+    def __post_init__(self) -> None:
+        # The settings page once had these two fields: saved empty, they came back as "" and 0.0, and the first
+        # centre after departure was "contact Montreal Centre 0.0". The page has none now, so nothing there can
+        # set them right: a value that can't be a centre's is the default again.
+        if not self.center_name.strip():
+            self.center_name = CENTER_NAME
+        if not 118.0 <= self.center_mhz < 137.0:
+            self.center_mhz = CENTER_MHZ
+
 
 LlmMode = Literal["scripted", "semi", "mostly_llm", "llm", "off"]
 # The setting before the modes: "primary" was the model reading every call, "fallback" the grammar first.
@@ -227,10 +247,12 @@ class LlmConfig(_Section):
 
     enabled: bool = True
     base_url: str = "http://127.0.0.1:11434"
-    model: str = "llama3.2:3b"
+    model: str = "qwen3:1.7b"  # models.DEFAULT_LLM (llama3.2:3b before 0.6.1: models.model_move asks about it)
     # How much ATC leans on the model rather than its script, for reading calls and for wording replies (see
     # atc_core.llm.understand.MODES): scripted, semi, mostly_llm, llm, or off (the grammar and templates alone).
-    mode: LlmMode = "mostly_llm"
+    # LocalTC's to decide, not the pilot's: always llm (the app has no setting, and a choice saved before is dropped:
+    # ``MANAGED``). Only this file, for working on LocalTC, can set another.
+    mode: LlmMode = "llm"
     phrasing: bool = True  # the model may word replies at all (off: templates only, whatever the mode)
     # The model's answers may go past what the sim's data says (a number, a closure, a runway it isn't told about):
     # off, a reply saying anything the facts don't is turned away. Instructions are never allowed either way. On by
@@ -247,10 +269,22 @@ class LlmConfig(_Section):
     # a model that has to load mid-flight misses the call.
     keep_alive: str = "1h"
     num_ctx: int = 3072  # a call needs up to about 2,100 tokens (tests/test_llm.py holds it to that); more is memory for nothing
-    # Run the model on the CPU only: the graphics card is left to the sim. Answers take a little longer, so the
-    # timeouts above are doubled. Applies when the model loads (LocalTC reloads it at the next flight).
-    cpu_only: bool = True  # the graphics card and its memory belong to the sim: the model takes the CPU
+    # Run the model on the CPU only: the graphics card is left to the sim. Answers take longer, so the timeouts above
+    # are doubled. Applies when the model loads (LocalTC reloads it at the next flight). Off by default: Qwen3 1.7B
+    # takes 1.6 GB of video memory and answers in half a second there, where on a CPU the sim is using every call took
+    # 4 to 12 s, two or three of them for each thing the pilot said. (Ollama puts on the card what fits; Vulkan has
+    # AMD's cards too.)
+    cpu_only: bool = False
     cpu_threads: int = 0  # CPU threads for the model; 0: Ollama's choice (every physical core)
+    # The sim first: Ollama (on this PC) works below the sim's priority on the graphics card and the CPU, and reads a
+    # prompt num_batch tokens at a time (Ollama's own: 512), so its bursts fit between the sim's frames: each call
+    # stuttered the sim on a card it kept busy. The same answers, a little later.
+    sim_first: bool = True
+    num_batch: int = 128
+    # Before the model loads on the graphics card with the sim on: is there room for it and 1.5 GB (or a sixth of the
+    # card) still free for the sim? If not, it goes on the CPU (a model loaded into the memory the sim was about to
+    # need froze the sim). Off: Ollama puts on the card what fits, as before.
+    vram_check: bool = True
     replay: Literal["recorded", "live", "off"] = "recorded"  # model answers during a replay
 
 
@@ -288,7 +322,16 @@ class TrafficConfig(_Section):
     # How many: "auto" (as full as the airport is at that hour: its size, the hour there, and how busy the live
     # traffic shows it today, up to ``max_parked``), or "fixed" (``max_parked`` of them, the hour aside)
     parked_fill: Literal["auto", "fixed"] = "auto"
-    fill_gates: bool = False  # the gates filled with made-up aircraft too (off: only the real ones are at the gates)
+    # Parked airliners at the gates too, the airport's airlines: "none" (only the real ones are at the gates), "auto"
+    # (as busy as the airport is at that hour, the real ones counted, never every gate) or "fixed" (``max_gates``)
+    gates: Literal["none", "auto", "fixed"] = "none"
+    max_gates: int = 12
+    # Jetways to the parked airliners at the gates (MSFS 2024): each is parked by the sim's own ATC, which docks the
+    # jetway, and so the sim picks its gate (one it picks where another aircraft or your gate is: placed as before)
+    ai_jetways: bool = True
+    # The sim's own ground vehicles driving between the stands at the airport you're on the ground at, as many as it's
+    # big; one crossing a runway asks the tower first, and never crosses with anyone landing or taking off on it
+    ground_vehicles: bool = False
     live_delay_s: float = 30.0  # each real flight shown this far behind, between two positions known
     atc_control: bool = True  # real flights sent around, held short or stopped to give way for the user
     control: str = ""
@@ -400,7 +443,8 @@ class CrewConfig(_Section):
     # (read back for your "confirm" before it acts).
     llm: Literal["off", "questions", "full"] = "full"  # older setting; ``mode`` decides (kept so old files load)
     # How much the copilot leans on the language model, as ATC's [llm] mode: "auto" (mostly LLM with the cloud model,
-    # fully scripted with the one on this PC), "llm", "mostly_llm", "semi", "scripted", or "off".
+    # fully scripted with the one on this PC), "llm", "mostly_llm", "semi", "scripted", or "off" (the app's "None").
+    # LocalTC's to decide but for "off" (``MANAGED``).
     mode: Literal["auto", "llm", "mostly_llm", "semi", "scripted", "off"] = "llm"
     # Its answers may go past what the copilot knows from the sim and ATC (what's usual, how a system works): they can
     # be wrong. Off: a reply with a number the facts don't have is turned away. Commands are always checked.
@@ -447,7 +491,7 @@ class CabinConfig(_Section):
     incidents: Literal["off", "rare", "normal", "frequent"] = "off"  # problems in the cabin for you to decide on
     # How much they lean on the language model, a cloud one only (without one, the script's words): scripted, semi (only
     # what the script can't answer), mostly_llm (their answers and longer announcements), llm (all but the safety ones).
-    llm: Literal["scripted", "semi", "mostly_llm", "llm"] = "mostly_llm"
+    llm: Literal["scripted", "semi", "mostly_llm", "llm"] = "llm"  # LocalTC's to decide (``MANAGED``)
 
 
 class GroundConfig(_Section):
@@ -458,7 +502,7 @@ class GroundConfig(_Section):
     without_gsx: Literal["standalone", "tell", "off"] = "standalone"  # the sim's own tug and jetway, just say so, or no crew
     # How much they lean on the language model, a cloud one only (without one, the grammar and the script): scripted, semi
     # (it reads what the grammar can't), mostly_llm (it words their answers too), llm (it reads everything first).
-    llm: Literal["scripted", "semi", "mostly_llm", "llm"] = "mostly_llm"
+    llm: Literal["scripted", "semi", "mostly_llm", "llm"] = "llm"  # LocalTC's to decide (``MANAGED``)
     wait_for_clearance: bool = True  # the push waits for ATC, when there's a controller who'd clear it
     adapter: Literal["auto", "gsx", "standalone", "mock"] = "auto"  # who does the work (mock: a stand-in, for working without a sim)
 
@@ -489,6 +533,7 @@ class UiConfig(_Section):
     discord: bool = False  # the flight and its frequency on the pilot's Discord profile (discord_rpc.py)
     port: int = 0  # 0 = any free port on 127.0.0.1
     panel_port: int = 47810  # the sim's toolbar panel (VR) reads LocalTC here; 0: no panel server
+    sim_panel: bool = True  # the LocalTC button on the sim's toolbar: its package in the sims' Community folders
     window: bool = True  # a window of its own (pywebview); false = the default browser
     simbrief_user: str = ""  # SimBrief username or pilot ID, remembered for "New flight"
     # A flight starts with its plan ("New Flight": the plan, then the flight). Off: Start flies without one, and "File
@@ -510,6 +555,7 @@ class UiConfig(_Section):
     updates: Literal["notify", "auto", "off"] = "notify"
     flights_done: int = 0  # flights ended, for the one-time account suggestion
     account_prompted: bool = False  # the account suggestion was shown (once only)
+    model_moved: bool = False  # asked about the new language model (Qwen3 1.7B) and the old one (Llama 3.2 3B), once
     last_flight_end: float = 0.0  # when the last flight ended (Unix time), for ATC's shifts ([atc] shift)
     coffee_clicked: bool = False  # the Buy me a coffee button hides for good once it's been clicked
     welcome_seen: bool = False  # the welcome notes were shown (once, on the first start: existing installs too)
@@ -594,7 +640,7 @@ def load_config(path: str | Path | None = None, env: Mapping[str, str] = os.envi
     overlay_path = settings_path() if settings == "default" else settings
     if overlay_path is not None and overlay_path.is_file():
         try:
-            data = merge(data, _migrate(tomllib.loads(overlay_path.read_text(encoding="utf-8"))))
+            data = merge(data, _managed(_migrate(tomllib.loads(overlay_path.read_text(encoding="utf-8")))))
         except (OSError, tomllib.TOMLDecodeError) as exc:
             raise ConfigError(f"{overlay_path}: {exc} (delete it to go back to config/localtc.toml)") from exc
 
@@ -608,6 +654,21 @@ def load_config(path: str | Path | None = None, env: Mapping[str, str] = os.envi
             raise ConfigError(f"LOCALTC_SOURCE must be 'live' or 'replay', got {kind!r}")
         cfg.source.kind = kind
     return cfg
+
+
+# How much ATC, the copilot, the cabin and the ground crew lean on the language model: LocalTC's to decide now (fully
+# LLM), not a setting the pilot has to understand. A choice the app saved before is dropped; the copilot's "off" (the
+# app's "None: the listed commands only") is a choice of whether, not how much, and stays.
+MANAGED = (("llm", "mode"), ("crew", "mode"), ("cabin", "llm"), ("ground", "llm"))
+
+
+def _managed(data: dict) -> dict:
+    """The app's saved settings without what LocalTC decides itself (``MANAGED``)."""
+    for section, key in MANAGED:
+        table = data.get(section)
+        if isinstance(table, dict) and key in table and table[key] != "off":
+            data = {**data, section: {k: v for k, v in table.items() if k != key}}
+    return data
 
 
 def _migrate(data: dict) -> dict:
@@ -626,6 +687,12 @@ def _migrate(data: dict) -> dict:
         # "Realistic" is "auto", and its limit is the pilot's own now: the number saved beside it was the old list's.
         traffic = {k: v for k, v in traffic.items() if k != "max_parked"}
         data = {**data, "traffic": {**traffic, "parked_fill": "auto"}}
+    traffic = data.get("traffic")
+    if isinstance(traffic, dict) and "fill_gates" in traffic:  # a switch once: the gates have their own fill now
+        traffic = {k: v for k, v in traffic.items() if k != "fill_gates"}
+        if data["traffic"]["fill_gates"] is True:
+            traffic.setdefault("gates", "auto")
+        data = {**data, "traffic": traffic}
     # The schedule and NOTAM sources that needed an account of the pilot's own are gone, and their switches with them;
     # so are the traffic's limits, which LocalTC manages itself.
     for section, key in (("traffic", "scheduled"), ("ops", "notams"), ("traffic", "ground_nm"), ("traffic", "taxiing_out"),

@@ -145,16 +145,25 @@ def test_arrival_demand_holds_the_flight_with_its_place_in_the_sequence():
     apt = geo.airport
     engine.route = type(engine.route)((RouteFix("BLAKO", apt.lat + 0.5, apt.lon), ))
     own = _own(engine, 100.0, lat=apt.lat + 1.2, lon=apt.lon, hdg_true=180.0, on_ground=False, alt=12000.0)
-    # Six arrivals ahead, on their way in from the north.
-    traffic = tuple(TrafficTarget(object_id=100 + i, atc_id=f"ASA{i}", atc_model="B738", lat=apt.lat + 0.1 + 0.1 * i,
-                                  lon=apt.lon, alt_ft=4000 + 1000 * i, hdg_true=180.0, gs_kt=250, on_ground=False)
-                    for i in range(6))
-    engine.handle(TrafficSnapshot(t=99.0, targets=traffic))
+    def arrivals(n: int, every: float) -> tuple[TrafficTarget, ...]:  # on their way in from the north
+        return tuple(TrafficTarget(object_id=100 + i, atc_id=f"ASA{i}", atc_model="B738", lat=apt.lat + 0.1 + every * i,
+                                   lon=apt.lon, alt_ft=4000 + 500 * i, hdg_true=180.0, gs_kt=250, on_ground=False)
+                     for i in range(n))
+
+    # Six ahead in the 36 miles in front of a flight 72 miles out (17 minutes): landed before it's there. No hold
+    # (Fort Lauderdale held one as "number 8" with the stream ahead flowing).
+    engine.handle(TrafficSnapshot(t=99.0, targets=arrivals(6, 0.1)))
+    engine._traffic_before = {}
+    assert engine._hold_reason(own) is None
+    # Twelve ahead: 24 minutes of the runway's, more than the flight's 17 and the slack. It holds, number 13.
+    engine.handle(TrafficSnapshot(t=99.5, targets=arrivals(12, 0.05)))
     engine._traffic_before = {}
     why = engine._hold_reason(own)
-    assert why == ("arrival traffic", 7)
+    assert why == ("arrival traffic", 13)
     assert engine._give_hold(own, CENTER, *why, 100.0)
-    assert engine.hold.position == 7 and engine.hold.delay_min == 12 and "number 7" in engine._hold_message(engine.hold).display
+    assert engine.hold.position == 13 and engine.hold.delay_min == 24
+    assert "number 13" in engine._hold_message(engine.hold).display
+    assert engine.hold.ahead == frozenset(f"ASA{i}" for i in range(12))
 
 
 def test_hold_to_json_for_the_maps():
@@ -324,6 +333,8 @@ def test_a_shortcut_is_never_to_the_destination_or_into_the_filed_star():
     assert engine._shortcut(own, CENTER)
     fix = engine._scheduled[-1].slots["fix"]
     assert fix in ("CHRLY", "DELTA") and engine._scheduled[-1].instruction_id == "common.direct"
+    # With its reason: a direct out of nowhere left the pilot asking why.
+    assert engine._scheduled[-1].note.display.startswith("that saves you about ")
 
 
 def test_turned_back_in_the_cruise_no_direct_to_a_fix_behind_and_asked_for_intentions():
@@ -520,3 +531,28 @@ def test_request_lower_without_a_level_gets_the_lowest_the_terrain_allows():
     engine._altitude_request(Interpretation(kind="request", intent="request_altitude", values={"altitude": 4000},
                                             text="request 4000"), CENTER, 200.0, own)
     assert engine._scheduled[-1].instruction_id == "common.unable_terrain"  # a level asked for below it: still unable
+
+
+def test_a_go_around_on_the_final_isnt_joining_it_again():
+    """Going around two miles out, still lined up and climbing: approach cleared the approach again (which ended the
+    go-around), and tower cleared the flight to land over the pilot's "going around"."""
+    import msgspec
+
+    engine = engine_at_kbfi()
+    engine.state.flight.destination = "KBFI"
+    geo = engine.geometry("KBFI")
+    end = geo.end("14R")
+    ux, uy = (end.threshold[0] - end.runway.center[0], end.threshold[1] - end.runway.center[1])
+    scale = 3 * 1852.0 / (ux * ux + uy * uy) ** 0.5
+    lat, lon = geo.frame.to_latlon(end.threshold[0] + ux * scale, end.threshold[1] + uy * scale)
+    own = msgspec.structs.replace(_own(engine, 500.0, lat=lat, lon=lon, hdg_true=end.heading_true, on_ground=False,
+                                       alt=1200.0), gs_kt=150.0)
+    assert engine._joining_final(own)  # on the final: the approach is cleared here
+    engine._t = 500.0
+    engine._going_around, engine._go_around_t = True, 500.0
+    climbing = msgspec.structs.replace(own, vs_fpm=1500.0, t=520.0)
+    assert not engine._joining_final(climbing)
+    level_soon = msgspec.structs.replace(own, vs_fpm=0.0, t=560.0)
+    assert not engine._joining_final(level_soon)  # two minutes to settle
+    level_later = msgspec.structs.replace(own, vs_fpm=0.0, t=700.0)
+    assert engine._joining_final(level_later)

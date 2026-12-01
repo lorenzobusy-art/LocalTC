@@ -19,6 +19,7 @@ next own-ship state (offline scenarios), so it behaves the same against a record
 It reads the engine's state but never changes it.
 """
 
+import math
 import random
 from dataclasses import dataclass, field
 from typing import Literal
@@ -27,7 +28,8 @@ from localtc.atc_core.airport import gates as stands
 from localtc.atc_core.airport.classes import bearing_words
 from localtc.atc_core.engine import AtcEngine
 from localtc.atc_core.facilities import Facility, channel_khz
-from localtc.atc_core.phraseology import speech
+from localtc.atc_core import region as regions
+from localtc.atc_core.phraseology import speech, tongues
 from localtc.flightdeck import HELD, FlightDeck, Item
 from localtc.sim_api import (
     AircraftSystems,
@@ -43,6 +45,7 @@ QUIET_S = 4.0  # radio silence before the copilot starts a call of its own
 AFTER_PUSH_S = 45.0  # pushed back and stopped: this long (engines going) before "ready to taxi"
 STARTED_AT_GATE_S = 20.0  # started up at the gate without a push: this long after, "ready to taxi" all the same
 MAX_REPEATS = 2  # the same words twice in a row; a third time won't go better
+TURNED_DOWN = ("common.say_again", "common.read_back", "common.negative", "common.read_back_hold_short")  # ATC's "not that"
 REPEAT_WINDOW_S = 120.0  # the same words again after this long are a new call, not a repeat
 CORRECTING = ("common.negative", "common.read_back", "common.confirm")  # ATC named what was wrong
 # A handoff at a human pace: read back once ATC has finished, change frequency a few seconds after the readback,
@@ -54,7 +57,8 @@ STALE_S = 90.0  # anything of the copilot's not said this long after it was mean
 LEVEL_STALE_S = 300.0  # cleared to another level this long ago and still level: checked in as level, not "climbing"
 TREND_S = 30.0  # climbing or descending: the altitude over this long, not the vertical speed of the moment
 UNANSWERED_S = 25.0  # a check-in with no word back from ATC this long: tried once more, then the captain is told
-VFR_AWAY_NM = 8.0  # a VFR flight this far from its airport has been away: coming back in, it calls tower inbound
+VFR_AWAY_NM = 18.0  # a VFR flight this far from its airport has been away: coming back in, it calls tower inbound
+# (Farther than VFR_INBOUND_NM: at 8 it called Pueblo Tower "inbound for landing" 8 miles out on the climb away.)
 VFR_INBOUND_NM = 12.0  # ... from this far out
 DOWNWIND_ACROSS_NM = (0.3, 2.5)  # abeam the runway, this far to the side and flying the other way: on the downwind
 DOWNWIND_HEADING_DEG = 35.0
@@ -144,29 +148,62 @@ class CallWords:
         if gate is None and own is not None and geo is not None:
             parked = stands.parked_at(geo, own.lat, own.lon, self.engine._real_gates(geo.icao))
             gate = parked.display if parked is not None else None
+        if (own := self._own("pushback", f, where=f"{gate}, " if gate else "", information=self._with_atis(st.flight.origin))):
+            return own
         at = f", {gate}," if gate else ","
         return f"{f.station}, {self._callsign()}{at} request push and start" + self._with_atis(st.flight.origin)
+
+    def _own(self, key: str, f: Facility | None = None, **fields: object) -> str | None:
+        """The copilot's call ``key`` in the language ATC is speaking with the flight (``Tongue.pilot``); None in
+        English (or a call that language hasn't)."""
+        code = getattr(self.engine, "radio_language", "")
+        tg = tongues.tongue(code)
+        if tg is None or key not in tg.pilot:
+            return None
+        with tongues.speaking(code), regions.speaking(self.engine.region):
+            values = {"where": "", "information": "", "callsign": self._callsign(), **fields}
+            if f is not None:
+                values["station"] = tg.station(f.station)
+            transition = regions.CURRENT.get().transition_ft
+            values = {k: ((f"{tg.flight_level}{tg.sep or ' '}{v // 100:03d}" if v >= transition else f"{v} {tg.feet}")
+                          if k in ("level", "cleared") and isinstance(v, int) else v) for k, v in values.items()}
+            return tg.pilot[key].format(**values)
 
     def _with_atis(self, icao: str | None) -> str:
         """", with information Charlie": the copilot listens to the ATIS first."""
         info = self.engine.current_atis(icao)
-        return f", with information {speech.letter(info.letter).capitalize()}" if info is not None else ""
+        if info is None:
+            return ""
+        code = getattr(self.engine, "radio_language", "")
+        if tongues.tongue(code) is not None:
+            with tongues.speaking(code):
+                letter = speech.letter(info.letter).capitalize()
+            if (own := self._own("information", atis=letter)) is not None:
+                return own
+        return f", with information {speech.letter(info.letter).capitalize()}"
 
     def _ifr_request(self, f: Facility) -> str:
         if self._vfr():
             # A VFR flight out of Class B or a control zone asks for its VFR clearance; never "IFR to ..., ready to
             # copy" (the copilot asked St-Hubert Ground for an IFR clearance on a local VFR flight).
             return f"{f.station}, {self._callsign()}{self._vfr_way()}, request VFR departure clearance"
+        if (own := self._own("ifr", f, destination=self._destination(),
+                             information=self._with_atis(self.engine.state.flight.origin))):
+            return own
         return f"{f.station}, {self._callsign()}, IFR to {self._destination()}, ready to copy"
 
     def _taxi_request(self, f: Facility) -> str:
         """ "Ready to taxi, with information Charlie"; VFR, the way the flight is going first ("VFR to Lachute,
         westbound", "VFR local", "closed traffic"), as ground needs it for the runway."""
         way = self._vfr_way() if self._vfr() else ""
+        if not way and (own := self._own("taxi", f, information=self._with_atis(self.engine.state.flight.origin))):
+            return own
         return f"{f.station}, {self._callsign()}{way}, ready to taxi" + self._with_atis(self.engine.state.flight.origin)
 
     def _ready_for_departure(self, f: Facility) -> str:
         runway = self.engine.state.assignments.departure_runway
+        if not self._vfr() and (own := self._own("ready" if runway else "ready_no_runway", f, runway=runway or "")):
+            return own
         where = f"holding short runway {runway}" if runway else "holding short"
         said = f"{f.station}, {self._callsign()}, {where}, ready for departure"
         if self._vfr():
@@ -389,7 +426,7 @@ class Copilot(CallWords):
                 self._push("say", tx.t, text=self._last_said, again=True)
             return
         if tx.instruction_id == "common.traffic":
-            self._push("say", tx.t, text=f"Looking, {self._callsign()}")
+            self._push("say", tx.t, text=self._own("looking") or f"Looking, {self._callsign()}")
             return
         pending = st.pending
         if tx.instruction_id == "common.how_read":
@@ -397,7 +434,7 @@ class Copilot(CallWords):
             # clear", both at once, over each other).
             owed = pending is not None and pending.instruction_id in st.issued                 and self.engine.library.get(pending.instruction_id).pilot_readback
             if not owed:
-                self._push("say", tx.t, text=f"Loud and clear, {self._callsign()}")
+                self._push("say", tx.t, text=self._own("loud_and_clear") or f"Loud and clear, {self._callsign()}")
         if pending is None or (pending.instruction_id, tx.t) in self._answered:
             return
         issued = st.issued.get(pending.instruction_id)
@@ -459,7 +496,9 @@ class Copilot(CallWords):
         parts = []
         for element in dict.fromkeys(elements):
             if element in slots:
-                parts.append(self.engine.library.fragment(element, slots).display.capitalize())
+                words = self.engine.library.fragment(element, slots).display
+                # Its first letter up, the rest as written: capitalize() made "via I, GATE4, LB" "via i, gate4, lb".
+                parts.append(words[:1].upper() + words[1:])
         return ", ".join(parts) + f", {self._callsign()}" if parts else None
 
     # --- calls the copilot starts (full mode) ------------------------------------------------------------
@@ -522,6 +561,9 @@ class Copilot(CallWords):
         elif phase == "RUNWAY_HOLD" and not ({"takeoff", "line_up"} & st.clearances.keys()):
             if tuned is not None and tuned.controller == "ground" and engine.facility("tower") is not None:
                 return  # ground hands off to tower on its own at the hold short line
+            if [r for r in engine._crossings if r not in engine._crossed] \
+                    or not engine._at_departure_runway(st.assignments.departure_runway or ""):
+                return  # at a runway to cross on the way (Pueblo's 35, on the way to 08R): not ready for departure there
             self._call_once("departure", engine.facility("tower"), t, self._ready_for_departure)
         elif self._vfr() and st.aircraft is not None and not st.aircraft.on_ground:
             self._vfr_calls(t, st.aircraft)
@@ -554,7 +596,7 @@ class Copilot(CallWords):
             return
         if getattr(engine, "_vfr_in_pattern", False):
             return
-        following = vfr is not None and vfr.following and vfr.identified
+        following = vfr is not None and vfr.following  # (with radar's service, asked for: radar hands it back)
         if self._vfr_away and miles <= VFR_INBOUND_NM and "landing" not in st.clearances and not following \
                 and not (on_tower and st.assignments.arrival_runway):  # (tower has it already: "enter left downwind")
             # Back from the local flight, or arriving without flight following: tower, from ten miles out.
@@ -605,13 +647,14 @@ class Copilot(CallWords):
             self._done.discard("departure")
             self._call_once("departure", engine.facility("tower"), t, self._ready_for_departure)
         elif self.deck.take_want("go_around", t) and st.comms.tuned is not None:
-            self._push("say", t, text=f"{st.comms.tuned.station}, {self._callsign()}, going around", pause=0.5)
+            self._push("say", t, text=self._own("going_around", st.comms.tuned) or
+                       f"{st.comms.tuned.station}, {self._callsign()}, going around", pause=0.5)
         else:
             for word in ("mayday", "pan"):
                 if self.deck.take_want(word, t) and st.comms.tuned is not None:
                     said = "Mayday, mayday, mayday" if word == "mayday" else "Pan-pan, pan-pan, pan-pan"
-                    self._push("say", t, text=f"{said}, {st.comms.tuned.station}, {self._callsign()}, "
-                                              "declaring an emergency", pause=0.5)
+                    self._push("say", t, text=self._own(word, st.comms.tuned) or
+                               f"{said}, {st.comms.tuned.station}, {self._callsign()}, declaring an emergency", pause=0.5)
 
     def _needs_pushback(self) -> bool:
         """Parked at a gate (nose in): the way out is a pushback, not a taxi."""
@@ -691,36 +734,46 @@ class Copilot(CallWords):
             landing = self.engine.landing_runway(self.engine.state.aircraft) if self.engine.state.aircraft else None
             runway = landing or (final.end.ident if final is not None else "") or st.assignments.arrival_runway
             miles = f"{max(1, round(final.distance_nm))} mile final" if final else "inbound"
-            return f"{f.station}, {cs}, {miles} runway {runway}".rstrip()
+            if runway and (own := self._own("final" if final else "inbound", f, runway=runway,
+                                            miles=max(1, round(final.distance_nm)) if final else 0)):
+                return own
+            # (No runway known: "inbound", not "inbound runway None".)
+            return f"{f.station}, {cs}, {miles} runway {runway}" if runway else f"{f.station}, {cs}, {miles}"
         if f.controller == "ground":
             if "taxi_in" in st.clearances or st.assignments.gate:
                 return None  # already given the way in
             runway = st.assignments.arrival_runway
-            return f"{f.station}, {cs}, clear of runway {runway}, taxi to parking" if runway else \
-                f"{f.station}, {cs}, clear of the runway, taxi to parking"
+            if (own := self._own("vacated" if runway else "vacated_no_runway", f, runway=runway or "")):
+                return own
+            # An airliner with passengers asks for its gate (a stand, in ICAO words), not "parking".
+            where = "parking" if not self.engine.is_airliner() else "stand" if self.engine.region.icao else "the gate"
+            return f"{f.station}, {cs}, clear of runway {runway}, taxi to {where}" if runway else \
+                f"{f.station}, {cs}, clear of the runway, taxi to {where}"
         if own is None:
-            return f"{f.station}, {cs}, with you"
+            return self._own("with_you", f) or f"{f.station}, {cs}, with you"
         own = st.aircraft or own  # the engine's reading: the flight level up high, whatever the altimeter says
         alt = int(round(own.alt_indicated_ft / 100.0) * 100)
         assigned = st.assignments.altitude_ft
         atis = self._with_atis(st.flight.destination) if f.controller == "approach" else ""
         if getattr(self.engine, "_going_around", False):
             # Sent back from tower: going around, and nothing about the ATIS (heard it once already).
-            return f"{f.station}, {cs}, going around, {alt:,}" + (f" climbing {assigned:,}" if assigned and assigned > alt + 300 else "")
+            return self._own("going_around_level", f, level=alt) or \
+                f"{f.station}, {cs}, going around, {alt:,}" + (f" climbing {assigned:,}" if assigned and assigned > alt + 300 else "")
         star = self.engine.cfg.star
         vs = self._trend_fpm(own.vs_fpm)
         if getattr(self.engine, "_via_floor", None) is not None and star and vs < -300:
-            return f"{f.station}, {cs}, {alt:,} descending via the {star}" + atis
+            return (self._own("descending_via", f, level=alt, procedure=star) or
+                    f"{f.station}, {cs}, {alt:,} descending via the {star}") + atis
         if assigned and abs(assigned - alt) > 300:
             if assigned > alt and vs < -300:  # going down below an old clearance: say what it's doing
-                return f"{f.station}, {cs}, {alt:,} descending" + atis
+                return (self._own("descending_only", f, level=alt) or f"{f.station}, {cs}, {alt:,} descending") + atis
             stale = self._t - self._assigned[1] > LEVEL_STALE_S
             if stale and ((assigned > alt and vs < 300) or (assigned < alt and vs > -300)):
                 # Cleared higher and still level (five hours of "35,000 climbing 37,000" at 35,000): as it is.
-                return f"{f.station}, {cs}, level {alt:,}" + atis
+                return (self._own("level", f, level=alt) or f"{f.station}, {cs}, level {alt:,}") + atis
             verb = "climbing" if assigned > alt else "descending"
-            return f"{f.station}, {cs}, {alt:,} {verb} {assigned:,}" + atis
-        return f"{f.station}, {cs}, level {alt:,}" + atis
+            return (self._own(verb, f, level=alt, cleared=assigned) or f"{f.station}, {cs}, {alt:,} {verb} {assigned:,}") + atis
+        return (self._own("level", f, level=alt) or f"{f.station}, {cs}, level {alt:,}") + atis
 
     def _trend_fpm(self, now: float) -> float:
         """Feet a minute over the last TREND_S, not this instant's: "33,500 descending" was said to Milano climbing to
@@ -816,7 +869,11 @@ class Copilot(CallWords):
             return []
         # Only words repeated straight away are a copilot stuck in a loop. The same short answer hours
         # later ("Looking, DAL42" to a second traffic call) is a new call and must not be held against it.
-        again = text == self._last_said and t - self._last_said_t <= REPEAT_WINDOW_S
+        # And only to the same call: ATC having spoken again since, it's the answer to a new one ("Looking" to three
+        # traffic calls in two minutes; "heading 165" to approach giving 165 three times), not ATC turning it down.
+        spoke_since = (getattr(st.comms, "last_atc_t", None) or -math.inf) > self._last_said_t \
+            and getattr(st.comms, "last_atc_id", "") not in TURNED_DOWN
+        again = text == self._last_said and t - self._last_said_t <= REPEAT_WINDOW_S and not spoke_since
         self._repeats = self._repeats + 1 if again else 1
         if self._repeats > MAX_REPEATS:
             return [Note(t, f"ATC keeps rejecting this; not repeating it again: {text}")]

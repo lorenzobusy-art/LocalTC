@@ -3,9 +3,79 @@
 Every version of localtc.tech, newest first. It carries the same version as LocalTC; the website's changelog page
 (Website) is built from this file.
 
-## [0.5.9] - Upcoming
+## [0.6.1] - Upcoming
 
-Nothing yet.
+### Fixed
+- **The features fit the page again:** the copilot's chapter and every one after it had been squeezed into the last
+  tile of ATC's (taxi guidance, whose words had gone), their text a word a line beside the photos. The section's
+  heading is "Features".
+- **The maps show again:** Live Flights, the Flight Tracker and the dashboard's maps were squares of "Access blocked":
+  their pages send no referrer, and OpenStreetMap's tile servers now refuse a tile asked for without one. The tiles
+  go with the site's address (localtc.tech, never the page's); everything else still sends none.
+
+### Changed
+- **No more update banner:** the bar along the bottom of every page telling 0.4 to 0.5.2 where to find the new
+  version is gone.
+- **The home page says ATC speaks your language:** the status, the features (a tile of its own, and "In your
+  language" with ATC beside the copilot and crews) and the app window's Quick Settings ("ATC's language").
+
+## [0.6.0] - 2026-11-23
+
+### Added
+- **Live Flights (localtc.tech/live):** a public map of the LocalTC pilots flying right now who chose to share their
+  flight. Counts along the top (live, IFR, VFR, airborne, on the ground, helicopters), each aircraft drawn by its
+  type and heading, and a card for a flight with its callsign, aircraft, pilot, the controller they're talking to,
+  speed, altitude, heading and route, and the line from departure to arrival. Every visit opens with a note that
+  only pilots who chose to share are on it and positions may be delayed. It's in the menu of every page.
+- **Live Flights' card shows the real route:** the route the pilot filed, fix by fix with each fix named, every leg
+  along the curve of the earth (a dashed great circle from departure to arrival when there are no fixes), the
+  airline's logo, and the pilot's tags ("Streamer", "Contributor") beside the aircraft and IFR chips.
+- **An Admin page on the dashboard,** for LocalTC's admins only: an overview (accounts, flights, replays, shares,
+  followers, who's sharing), Live Flights (pause it for everyone, take a flight down, turn an account's sharing off), and
+  every account (search, its devices and latest flights, tags shown on its Live Flights card, sign it out everywhere,
+  delete it).
+- **The Admin page's accounts** sort by any column (a click on its name, again for the other way), page with Previous
+  and Next, say what they're sorted by, and show whether each account's app has Discord Rich Presence on.
+- **The Flight Tracker's map key folds again:** "Map key" hid only part of it.
+- **A menu on phones and tablets:** below 1080 px the header's links fold behind a menu button (with Dashboard and
+  Discord on a phone), each a full-width row easy to tap, opened and closed with the keyboard too (Escape closes it).
+  They were hidden altogether on a phone. "Why not a subscription" and "Status" left the header.
+- **The dashboard's Live Flights choices** (Account): off, the next flight only or every flight, hide the route or
+  name, the delay, and Stop sharing, which takes the flight off the map at once. The privacy policy, terms and cookie
+  policy say what's shared and for how long.
+- **The blog's getting-started video:** a post with the tutorial, from the install to the first flight, with a link
+  to each chapter. A YouTube link on a line of its own in a post is shown as the video, which is loaded from YouTube
+  only once its play button is pressed (the cookie and privacy pages say so).
+
+- **Live Flights draws the path flown:** a solid line from where the flight started (the taxi too) to the aircraft,
+  and the way still to go dashed from the aircraft, through the filed route's fixes still ahead or straight to the
+  destination. The map opens on the whole world, and zooms in close enough to see an airport's taxiways.
+- **"Show upcoming versions" on the changelog:** a tick above the versions, for all three tabs; what's done but not
+  released is hidden until it's ticked, the choice is remembered, and a link to an upcoming version ticks it.
+- **The home page's app window can be used:** its tabs (ATC, Quick Settings, Live Map, EFB, Airport Lookup, Logbook)
+  open by a click or the arrow keys, each with a look at that part of the app; Quick Settings' switches switch, and
+  Airport Lookup finds a few airports by their codes. The Live Map tab is a real screenshot of the app's Live Map,
+  from a flight from Des Moines to Joplin.
+
+### Changed
+- **The privacy policy on stopping Live Flights:** in the app's Settings or on the dashboard (the app's "Sharing live"
+  badge is gone).
+- **The home page's top:** "Free AI ATC for MSFS, completely locally." on its own, larger, over one photo that stays
+  put (the slideshow, the line above the headline and the four chips under the buttons are gone). "Download for
+  Free", with the Windows logo, downloads the installer.
+- **"LocalTC" is white** beside the tower logo, on every page.
+- **The home page's status and features** list what's come since: VATSIM and IVAO controllers, the arrival sequence,
+  apron controllers, each country's own ATC voice, the turnaround timeline, cabin incidents, traffic that waits for its clearances, taxi arrows,
+  the panel on the sim's toolbar and Live Flights. The install section says what the setup guide adds after the
+  installer (the models, Ollama, GPU support).
+
+### Fixed
+- **The headline's "y" was cut off below the line** once its words had come in.
+- **The changelog's tabs** stopped working when the page was opened without a version in its address.
+
+### Removed
+- **The "Is this a free AI ATC for MSFS?" section and the comparison page (free-atc-msfs):** search engines know
+  LocalTC by name now.
 
 ## [0.5.8] - 2026-11-17
 

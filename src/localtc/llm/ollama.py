@@ -8,6 +8,10 @@ fit in the video memory free at that moment, the rest on the CPU. ``cpu_only`` a
 (``num_gpu: 0``), leaving it to the sim. A model already loaded stays where it is, whatever a later call
 asks, so ``placement()`` says where it is and ``unload()`` lets it load again elsewhere.
 
+The sim first (``sim_first``): Ollama's processes on this PC work below the sim's priority on the graphics card and
+the CPU (``priority``), and read a prompt in pieces of ``num_batch`` tokens, not 512: shorter bursts the sim's frames
+fit between. Each answer is the same; it may take a little longer.
+
 A model that isn't loaded costs a cold load on the next call (several seconds on a GPU, tens on a CPU, the
 whole prompt read again): a certain timeout. Even loaded, a prompt Ollama hasn't read yet costs tens of seconds
 on a CPU the sim is using; one it has read costs a fraction of one. So the understanding prompt is kept read:
@@ -29,6 +33,7 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from localtc.atc_core.llm import LlmReply, LlmRequest
+from localtc.llm import priority
 
 log = logging.getLogger(__name__)
 COLD_LOAD_S = 1.0  # a call that spent longer than this loading the model found it unloaded
@@ -82,12 +87,14 @@ class OllamaStatus:
 
 @dataclass
 class OllamaBackend:
-    model: str = "llama3.2:3b"
+    model: str = "qwen3:1.7b"
     base_url: str = "http://127.0.0.1:11434"  # not "localhost": on Windows that tries IPv6 first and costs ~2 s a call
     keep_alive: str = "1h"  # keep the model loaded between transmissions
     num_ctx: int = 3072
     cpu_only: bool = False  # nothing on the graphics card: num_gpu 0 (applies when the model loads)
     cpu_threads: int = 0  # 0: Ollama's choice (every physical core)
+    sim_first: bool = False  # Ollama below the sim's priority (on this PC), its prompts read in small pieces
+    num_batch: int = 128  # with sim_first: the tokens of a prompt read at once (Ollama's own: 512)
     options: dict = field(default_factory=dict)
     last_stats: dict = field(default_factory=dict, repr=False)  # the last call's timings, from Ollama
     loading: bool = field(default=False, repr=False)  # warming up: a load is expected, not news
@@ -103,7 +110,15 @@ class OllamaBackend:
             opts["num_gpu"] = 0
         if self.cpu_threads > 0:
             opts["num_thread"] = self.cpu_threads
+        if self.sim_first and self.num_batch > 0:
+            opts["num_batch"] = self.num_batch
         return opts
+
+    def yield_to_sim(self) -> None:
+        """With ``sim_first``: Ollama's processes here (a runner it started since too) below the sim's priority.
+        On the CPU only, its CPU priority stays (the model's whole work is there, and the sim leaves it little)."""
+        if self.sim_first and any(f"://{host}:" in self.base_url for host in ("127.0.0.1", "localhost", "[::1]")):
+            priority.yield_to_sim(cpu=not self.cpu_only)
 
     def complete(self, request: LlmRequest, *, timeout_s: float) -> LlmReply:
         system = f"{request.system}\n\n{request.persona}" if request.persona else request.system
@@ -112,10 +127,12 @@ class OllamaBackend:
             "messages": [{"role": "system", "content": system}]
             + [{"role": role, "content": content} for role, content in request.messages],
             "stream": False,
+            "think": False,  # a model that thinks first (qwen3) spent seconds on it before every answer; others ignore it
             **({"format": request.schema} if request.schema else {}),  # (no schema: plain text)
             "keep_alive": self.keep_alive,
             "options": {"temperature": 0, "seed": 0, "num_predict": request.max_tokens, **self.load_options(), **self.options},
         }
+        self.yield_to_sim()
         started = time.perf_counter()
         try:
             data = self._post("/api/chat", body, timeout_s)
@@ -128,6 +145,8 @@ class OllamaBackend:
                 self.prime()  # cut off, maybe before Ollama had read it all: have it read (and keep) it now
             return LlmReply(None, (time.perf_counter() - started) * 1000, "timeout")
         self._timings(data, request)
+        if self.last_stats["load_ms"] > COLD_LOAD_S * 1000:
+            self.yield_to_sim()  # loaded by this call: a new runner
         if request.purpose == "understand":
             self._understand = request
             if self.last_stats["load_ms"] <= COLD_LOAD_S * 1000:
@@ -176,9 +195,11 @@ class OllamaBackend:
 
     def keep_warm(self, keep_alive: str | None = None, timeout_s: float = 300.0) -> None:
         """Load the model if it isn't, and keep it for ``keep_alive`` more (a request with no prompt)."""
+        self.yield_to_sim()
         try:
             self._post("/api/generate", {"model": self.model, "keep_alive": keep_alive or self.keep_alive,
                                          "options": self.load_options()}, timeout_s)
+            self.yield_to_sim()
         except (urllib.error.URLError, OSError, ValueError) as exc:
             log.info("Couldn't keep %s loaded: %s", self.model, exc)
 
@@ -188,12 +209,13 @@ class OllamaBackend:
         request = request or self._understand
         if request is None or (self._priming is not None and self._priming.is_alive()):
             return
-        body = {"model": self.model, "stream": False, "keep_alive": self.keep_alive,
+        body = {"model": self.model, "stream": False, "think": False, "keep_alive": self.keep_alive,
                 "messages": [{"role": "system", "content": request.system}]
                 + [{"role": role, "content": content} for role, content in request.messages],
                 "options": {"temperature": 0, "seed": 0, "num_predict": 1, **self.load_options(), **self.options}}
 
         def run() -> None:
+            self.yield_to_sim()
             try:
                 self._post("/api/chat", body, FINISH_S)
             except (urllib.error.URLError, OSError, ValueError) as exc:
@@ -273,6 +295,22 @@ class OllamaBackend:
             report(f"failed: {exc}")
             return False
         return self.status().has(self.model)
+
+    def delete(self, model: str, timeout_s: float = 30.0) -> bool:
+        """Remove ``model`` from Ollama (``ollama rm``), freeing its disk space. True when it's gone."""
+        req = urllib.request.Request(self.base_url.rstrip("/") + "/api/delete", data=json.dumps({"model": model}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="DELETE")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s):
+                pass
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:  # (not there: gone already)
+                log.warning("Couldn't remove %s from Ollama: HTTP %s", model, exc.code)
+                return False
+        except (urllib.error.URLError, OSError) as exc:
+            log.warning("Couldn't remove %s from Ollama: %s", model, getattr(exc, "reason", exc))
+            return False
+        return not self.status().has(model)
 
     def _post(self, path: str, body: dict, timeout_s: float) -> dict:
         req = urllib.request.Request(self.base_url.rstrip("/") + path, data=json.dumps(body).encode(),

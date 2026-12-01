@@ -35,7 +35,7 @@ def test_the_shared_maps_are_the_same_files_in_the_app_and_on_the_site(name):
     assert site == app, f"copy site/{name} over src/localtc/ui/static/{name} (or the other way)"
 
 
-PAGES = ["index.html", "dashboard.html", "privacy.html", "terms.html", "cookies.html", "pricing.html", "blog.html", "free-atc-msfs.html"]
+PAGES = ["index.html", "dashboard.html", "privacy.html", "terms.html", "cookies.html", "pricing.html", "blog.html", "live.html"]
 
 
 def test_every_page_has_the_same_header_links():
@@ -43,6 +43,7 @@ def test_every_page_has_the_same_header_links():
         html = (ROOT / "site" / page).read_text(encoding="utf-8")
         header = html[html.index('<header class="topbar">'):html.index("</header>")]
         assert '<a href="blog"' in header, page
+        assert 'href="live"' in header and ">Live Flights</a>" in header, page
         assert 'href="dashboard#support"' in header, page  # support is a dashboard section: it needs the account
         assert 'href="https://github.com/duckiest428/LocalTC">GitHub</a>' in header, page
         assert 'class="btn btn-ghost" href="dashboard"' in header and ">Dashboard</a>" in header, page
@@ -65,8 +66,9 @@ def test_the_dashboard_is_a_sidebar_of_sections_behind_the_sign_in():
     side = html[html.index('<nav class="side-nav"'):html.index("</nav>", html.index('<nav class="side-nav"'))]
     import re
 
-    pages = ["tracker", "logbook", "stats", "wrapped", "download", "support", "account"]
+    pages = ["tracker", "logbook", "stats", "wrapped", "download", "support", "admin", "account"]
     assert re.findall(r'data-page="(\w+)"', side) == pages
+    assert 'id="side-admin" hidden' in side  # the Admin page: hidden unless the server says the account is an admin
     app = html[html.index('<div class="dash-app" id="dash" hidden>'):]
     for page in pages:
         assert f'<section class="dash-page" id="{page}"' in app  # all inside the signed-in part, hidden until then
@@ -117,7 +119,7 @@ def test_the_sitemap_lists_the_public_pages_without_html():
     xml = (ROOT / "site" / "sitemap.xml").read_text(encoding="utf-8")
     urls = re.findall(r"<loc>([^<]+)</loc>", xml)
     assert urls[0] == "https://localtc.tech/" and all(".html" not in u for u in urls)
-    for name in ("free-atc-msfs", "pricing", "changelog", "blog", "privacy", "terms", "cookies"):
+    for name in ("pricing", "changelog", "blog", "live", "privacy", "terms", "cookies"):
         assert f"https://localtc.tech/{name}" in urls
     assert "Sitemap: https://localtc.tech/sitemap.xml" in (ROOT / "site" / "robots.txt").read_text(encoding="utf-8")
 
@@ -150,7 +152,15 @@ def test_one_products_changelog_is_always_the_one_showing():
                             "website": "## [1.0.0] - 2026-01-01\n- c\n"})
     assert page.count('aria-selected="true"') == 1 and 'data-product="app" aria-selected="true"' in page
     assert page.count('<div class="cl-product" data-product="companion" hidden>') == 1
-    assert '<div class="cl-product" data-product="app">' in page and "cl-upcoming" not in page
+    assert '<div class="cl-product" data-product="app">' in page
+
+
+def test_upcoming_versions_show_with_a_tick():
+    """ "There must be a tick to see upcoming versions": one for the page, every product's upcoming version with it."""
+    page = build_site.page({"app": "## [1.1.0] - Upcoming\n- a\n## [1.0.0] - 2026-01-01\n- a\n",
+                            "companion": "## [1.0.0] - 2026-01-01\n- b\n", "website": "## [1.0.0] - 2026-01-01\n- c\n"})
+    assert page.count('id="cl-upcoming"') == 1 and "Show upcoming versions" in page
+    assert 'querySelectorAll("[data-upcoming]")' in page
 
 
 def test_the_changelogs_upcoming_section_is_the_next_version():

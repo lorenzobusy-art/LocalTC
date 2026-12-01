@@ -35,10 +35,18 @@ class ModelOption:
 
 
 LLM_MODELS = (
-    # One model: the one LocalTC is built and tested around (its prompts, examples and checks are tuned to it).
+    # The one LocalTC is built around now, and the one it was before 0.6.1 (its prompts and checks were tuned to it, and it
+    # reads calls a little more surely). Measured on LocalTC's cases and pilots' own off-script calls: Qwen3 1.7B 1.8 GB
+    # and about 30% quicker on a CPU, 0.5 s a call on a graphics card.
+    ModelOption("qwen3:1.7b", "Qwen3 1.7B", 1400, "fast", "good",
+                "Recommended: light and quick (1.8 GB of memory, about half a second per call on a graphics card). "
+                "Answers off-script calls well; the script checks every reading.", tested=True),
     ModelOption("llama3.2:3b", "Llama 3.2 3B", 2000, "fast", "good",
-                "Gets 53 of LocalTC's 54 edge cases, about 2 s per call on a CPU.", tested=True),
+                "LocalTC's model before Qwen3 1.7B: reads calls a little more surely, bigger (2.5 GB) and slower.",
+                tested=True),
 )
+DEFAULT_LLM = LLM_MODELS[0].id
+FORMER_LLM = "llama3.2:3b"  # the default before 0.6.1: a pilot who has it is asked once whether to keep it (``model_move``)
 WHISPER_MODELS = (
     ModelOption("tiny.en", "Tiny", 75, "instant", "basic", "Misses numbers more often."),
     ModelOption("base.en", "Base", 145, "fast", "good", "Recommended without an NVIDIA GPU. About 1 s per call.",
@@ -64,11 +72,11 @@ class Profile:
 
 
 PROFILES = (
-    Profile("light", "Light", "llama3.2:3b", "tiny.en", "en_US-libritts_r-medium",
+    Profile("light", "Light", DEFAULT_LLM, "tiny.en", "en_US-libritts_r-medium",
             "Older or busy computers: the quickest speech recognition, a few more misheard calls."),
-    Profile("balanced", "Balanced", "llama3.2:3b", "base.en", "en_US-libritts_r-medium",
+    Profile("balanced", "Balanced", DEFAULT_LLM, "base.en", "en_US-libritts_r-medium",
             "Most computers: what LocalTC is tested with."),
-    Profile("quality", "Quality", "llama3.2:3b", "small.en", "en_US-libritts_r-medium",
+    Profile("quality", "Quality", DEFAULT_LLM, "small.en", "en_US-libritts_r-medium",
             "An NVIDIA GPU: Whisper hears more accurately at the same speed."),
 )
 
@@ -182,10 +190,11 @@ def status(cfg) -> list[ModelStatus]:
         out.append(ModelStatus("kokoro", "LocalTC voice library",
                                kokoro.installed(voices_dir or default_voices_dir(), cfg.tts.kokoro_model),
                                kokoro.available()))
-    from localtc.languages import language
+    from localtc.languages import language, radio_language
 
-    if (lang := language(cfg.crew.language)) is not None and cfg.crew.enabled and lang.voices:
-        # The copilot talking in the pilot's language: that language's voice pack on this PC.
+    lang = (language(cfg.crew.language) if cfg.crew.enabled else None) or language(radio_language(cfg))
+    if lang is not None and lang.voices:
+        # The copilot talking in the pilot's language, or ATC in it: that language's voice pack on this PC.
         out.append(ModelStatus("voice_lang", ", ".join(lang.voices),
                                all(voice_installed(v, voices_dir) for v in lang.voices)))
     return out
@@ -204,12 +213,13 @@ def radio_model(cfg) -> str:
 def whisper_model(cfg) -> str:
     """The Whisper model a flight will load ("auto" resolved without importing the GPU libraries). An NVIDIA card
     counts only with its CUDA libraries installed: without them Whisper runs on the CPU."""
-    from localtc.languages import language
+    from localtc.languages import language, radio_language
 
     model = radio_model(cfg)
 
-    # The copilot talked to in another language: the same size that knows them all (the radio still heard as English).
-    return model.removesuffix(".en") if language(cfg.crew.language) is not None else model
+    # The copilot talked to in another language, or ATC in yours: the same size that knows them all (English on the
+    # radio still heard by the English model).
+    return model.removesuffix(".en") if language(cfg.crew.language) is not None or radio_language(cfg) else model
 
 
 Progress = Callable[[str, float | None], None]  # (message, fraction 0-1 or None when unknown)
@@ -238,10 +248,10 @@ def install(cfg, kind: str, progress: Progress | None = None) -> bool:
         say(f"Voice ready ({path.stat().st_size // 2**20} MB)" if path.exists() else "Voice ready", 1.0)
         return voice_path(cfg.tts.voice, voices_dir).exists()
     if kind == "voice_lang":
-        from localtc.languages import language
+        from localtc.languages import language, radio_language
         from localtc.tts.voices import download, installed
 
-        lang = language(cfg.crew.language)
+        lang = language(cfg.crew.language) or language(radio_language(cfg))
         if lang is None or not lang.voices:
             return True
         voices_dir = Path(cfg.tts.voices_dir) if cfg.tts.voices_dir else None
@@ -280,6 +290,50 @@ def install(cfg, kind: str, progress: Progress | None = None) -> bool:
             return True
         return backend.pull(on_progress=lambda text, fraction: say(f"{cfg.llm.model}: {text}", fraction))
     raise ValueError(f"unknown model kind {kind!r}")
+
+
+def model_move(cfg, state) -> dict | None:
+    """What to ask a pilot whose LocalTC moved from Llama 3.2 3B to Qwen3 1.7B, once (``[ui] model_moved``): whether to
+    download the new one (when it isn't there) and whether to keep the old one. None: nothing to ask (asked already, the
+    model chosen isn't the new default, Ollama can't say, or the old one isn't installed)."""
+    if cfg.ui.model_moved or not cfg.llm.enabled or cfg.llm.model != DEFAULT_LLM or not state.reachable             or not state.has(FORMER_LLM):
+        return None
+    new = next(m for m in LLM_MODELS if m.id == DEFAULT_LLM)
+    return {"new": new.id, "new_label": new.label, "new_mb": new.size_mb, "download": not state.has(DEFAULT_LLM),
+            "old": FORMER_LLM, "old_label": "Llama 3.2 3B",
+            "old_gb": round((state.sizes.get(FORMER_LLM) or 2_019_000_000) / 1e9, 1)}
+
+
+def voice_update(cfg) -> dict | None:
+    """New voices for what this PC already has, to ask about at the start: the voice pack of the language spoken (the
+    copilot's, or ATC's) with voices LocalTC has added since it was downloaded (some of its voices here, not all), and
+    the voice library's files, when a new LocalTC carries new ones (an older model or voices file in its folder, not
+    the current one). None: nothing new. Asked at every start until they're in (a pack never downloaded isn't new: it's
+    downloaded when it's first needed, or from Quick Settings)."""
+    from localtc.languages import language, radio_language, voice_mb
+    from localtc.tts.voices import default_voices_dir, installed
+
+    voices_dir = Path(cfg.tts.voices_dir) if cfg.tts.voices_dir else default_voices_dir()
+    kinds, mb, parts = [], 0, []
+    lang = language(cfg.crew.language) or language(radio_language(cfg))
+    if cfg.tts.enabled and lang is not None:
+        missing = [v for v in lang.voices if not installed(v, voices_dir)]
+        if missing and len(missing) < len(lang.voices):
+            kinds.append("voice_lang")
+            mb += sum(voice_mb(v) for v in missing)
+            parts.append({"kind": "voice_lang", "language": lang.native, "english": lang.english, "count": len(missing)})
+    if cfg.tts.enabled and cfg.tts.provider == "library":
+        from localtc.tts import kokoro
+
+        folder = voices_dir / "kokoro"
+        wanted = (kokoro.MODELS.get(cfg.tts.kokoro_model, kokoro.MODELS["fp32"]), kokoro.VOICES_FILE)
+        if not kokoro.available() and not kokoro.installed(voices_dir, cfg.tts.kokoro_model) and folder.is_dir() \
+                and any(f.suffix in (".onnx", ".bin") for f in folder.iterdir()):
+            kinds.append("kokoro")
+            mb += sum(kokoro.FILES[n][0] for n in wanted if not ((folder / n).is_file()
+                                                                and (folder / n).stat().st_size == kokoro.FILES[n][0])) // 2**20
+            parts.append({"kind": "kokoro"})
+    return {"kinds": kinds, "mb": mb, "parts": parts} if kinds else None
 
 
 def _ollama(cfg):

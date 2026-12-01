@@ -4,9 +4,101 @@ Every release of LocalTC, newest first. The app shows a version's section when a
 and the website's changelog page is built from this file. Versions follow [semantic versioning](https://semver.org):
 a new minor version adds features, a patch fixes them.
 
-## [0.5.9] - Upcoming
+## [0.6.1] - Upcoming
 
 ### Added
+- **Ground vehicles** (off unless turned on: Settings, Traffic): the sim's own ops cars, follow-me, maintenance
+  trucks, tugs, catering, buses and a fire truck drive between the stands on the taxiways of the airport you're on
+  the ground at, as many as it's big (two to ten). One whose way crosses a runway stops short of it and asks the
+  tower ("Seattle Tower, Ops 2, request to cross runway 16L"), crosses once it's cleared ("Ops 2, cross runway 16L")
+  and reports it off ("Ops 2, runway 16L vacated"). It never crosses with you, or one of LocalTC's airliners, landing
+  or taking off on that runway: "Ops 2, hold short runway 16L, traffic landing", and it waits. They stop for your
+  aircraft in front of them, and go when you take off. Heard on the tower's frequency, as the other flights are.
+- **Jetways for the parked airliners at the gates (MSFS 2024):** with LocalTC's airliners at the gates (Settings,
+  Traffic: gates "auto" or "fixed"), each is parked by the sim's own ATC, so its jetway comes out to it, as the
+  sim's own traffic's does; the sim picks the gate, and LocalTC takes that gate as the airliner's. One the sim puts
+  on another aircraft's stand, on your gate or by you is placed by LocalTC as before, without a jetway, and so is one
+  the sim finds no stand for. Taken away, its jetway goes back. Seen in the sim at Seattle: the jetways docked to
+  LocalTC's airliners (an aircraft LocalTC puts on a stand itself, as the live traffic's are, gets none: the sim
+  docks jetways only to the aircraft its ATC parks, and only where it parks them). `[traffic] ai_jetways = false`
+  turns it off; MSFS 2020 places them as before.
+- **ATC says things more than one way, and as its country does:** the clearance has four to five wordings in the
+  US and with ICAO (the squawk before the frequency, "maintain" or "climb to", "initial climb"), and taxi, takeoff,
+  landing, handoffs, check-ins, descents and approaches have more; each controller has a habit and now and then
+  says it another way. The English is the country's: Britain's "cheers", "surface wind" and "localiser",
+  Australia's "g'day" and "track direct", India's "ATC clears you" and "kindly", China's "initial altitude" and
+  "radar identified", Canada's "cleared to the Vancouver airport", Russia's "goodbye", and their own in Europe,
+  the Middle East, Asia, Latin America and Africa. The clearances have more wordings in all nine other languages
+  too. Every wording carries what's to be read back, checked for each one. `[atc] regional_wording = false` keeps
+  the FAA's and ICAO's words alone. "Initial altitude 6,000" read back is understood, and in German "rollen Sie
+  auf Piste 27R und warten Sie" and in Polish "pas 21, zajmij i czekaj" are line up and wait.
+- **Play again everyone who spoke:** the radio log's play buttons are on the ATIS, the cabin crew's announcements and
+  calls, and the ramp's (on the interphone and on its frequency) too, as well as ATC, the copilot and you. The ATIS and
+  an announcement are kept whole (ATC's calls up to 20 s), and each plays again at its own volume in the mixer.
+- **The Mark box is on the Live Map too** (with developer mode on), and in the map's pop-out: mark a moment for the
+  report without leaving the map.
+- **Indonesia's airlines:** Super Air Jet ("Prosper") and Susi Air are new; Garuda ("Indonesia"), Batik, Lion Air
+  ("Lion Inter"), Citilink ("Supergreen"), Sriwijaya, Wings Air, NAM Air, TransNusa, Pelita, Indonesia AirAsia and
+  Trigana keep their callsigns. Their aircraft stand at the gates in Jakarta, Surabaya, Bali, Medan, Makassar, Batam
+  and across Indonesia, the cabin crew knows them, and Citilink shows its logo (it had been given
+  Indonesia AirAsia's code).
+- **ATC understands requests said your own way, without the language model:** "can I get push", "any chance of
+  higher", "is direct BLAKO available", "permission to take off", "we'd like to go up to 38,000", "can we get a
+  shortcut to BLAKO", "we're on the go", "tally ho", "come again", "how do you hear me", "give us two minutes", and
+  what speech-to-text makes of words ("taxy", "clearence", "request decent", "push bag"). A call too short for that
+  ("Delta 123, ready") is read by who you're talking to and when: ready for departure to the tower at the runway, the
+  clearance to delivery, the taxi to ground once pushed back. In every language LocalTC hears ("können wir höher?",
+  "on peut décoller ?", "¿podemos rodar?", "possiamo salire?", "mogen we hoger?", "czy możemy kołować?", "podemos
+  decolar?", "можно взлетать?", "kan vi få högre?", "可以直飞BLAKO吗"). Of 303 English calls said loosely, 221 had
+  been understood, now all; of 531 in the other nine languages, 257 before and all now; of 80 more written afterwards
+  only to check (never tuned to), 45 before and all now. "We don't need vectors", "we don't want to hold" and "not an emergency" ask for
+  nothing (they had asked for vectors, a hold and declared one). The copilot hears "drop the gear", "raise the gear",
+  "slow to 180 knots", "put 118.7 in the standby", "brakes off" and "call ground for taxi".
+- **Pop a view out:** the button at the end of the tabs puts the view you're on (ATC, the Live Map, the EFB, any of
+  them) in a window of its own, so ATC and the map are both in sight on the taxi and wherever it's busy. The window
+  has the view alone, edge to edge, as the sim's toolbar window has it; the map opens where yours is (the same
+  place, zoom, IFR or VFR, following or not) and as it looks. It closes with LocalTC's. In the browser it's a
+  window of the browser's. In all ten languages.
+- **Ask for the STAR:** "request the STAR", "can we fly the STAR instead of vectors", "request own navigation":
+  approach (or the centre) sends you direct to the filed arrival's next fix ahead, and the headings stop while you fly
+  it. "Can we fly the STAR instead of vectors" had been taken for a request for vectors.
+- **Qwen3 1.7B is LocalTC's language model:** lighter and quicker than Llama 3.2 3B (1.8 GB of memory instead of 2.5,
+  about half a second a call on a graphics card) and as good with what pilots say off the script. If you have Llama
+  3.2 3B, LocalTC asks once: download Qwen3 1.7B and remove Llama 3.2 3B (only once Qwen is in, so a failed download
+  leaves you a model to fly with), download it and keep Llama 3.2 3B (still in Quick Settings → Language models), or
+  stay with Llama 3.2 3B. Models that think before answering (Qwen3) are told not to: it cost seconds on every call.
+  In all ten languages.
+- **Every airline in the world, flying today or gone:** about 5,900 ICAO airline codes, up from 250, each with its
+  radio callsign, so a flight plan's callsign is said the way ATC says it ("PAA123" is "Clipper 123", "NWA44"
+  "Northwest 44", "TRS801" "Citrus 801") and another flight calling with one is heard as another flight. A code given
+  again goes to the airline flying with it today. Callsigns that are also words said on the radio ("Speed", "Line")
+  or a light aircraft's name ("Baron", "Citation") are left out, so a readback isn't taken for another flight calling.
+- **The cabin crew know every airline:** about 150 more by hand with their loyalty programmes and alliances (Gulf
+  Air's Falconflyer, Royal Jordanian's Royal Club, Scoot's KrisFlyer, Cebu Pacific's Go Rewards, Allegiant's Allways
+  Rewards…), and the airlines of retro liveries as they were (Pan Am's WorldPass, TWA's Aviators, Continental's
+  OnePass, Northwest's WorldPerks, Alitalia's MilleMiglia, Air Berlin's topbonus, Varig's Smiles, Malév's Duna Club,
+  Ansett's Global Rewards…). Any other airline is welcomed aboard by its name, with crews from its country speaking its
+  language where LocalTC's voices do. An airline they didn't know used to be announced by its three-letter code.
+- **Logos for far more airlines, and for gone ones:** the en-route card's logo for any airline flying today with a
+  two-letter code, and for about 800 more, defunct ones among them, from Wikimedia Commons. A defunct airline never
+  shows the logo of whoever has its two letters now (Pan Am's "PA" is airblue's).
+- **Parked airliners at the gates have their own setting**, beside the static aircraft on the ramps: Auto, Fixed or
+  None, and "Up to" with its own number (5 to 80). Auto fills the gates as busy as the airport is at that hour,
+  counts the real aircraft already at them, and always leaves at least a quarter of the gates free for the arrivals
+  and you; Fixed puts the number chosen there. The ramps and the gates no longer share one limit. The old "parked
+  airliners at the gates too" switch, if it was on, is Auto.
+
+- **Every language has voices of its own for everyone who speaks it:** the copilot, ATC (when it answers in your
+  language), the cabin crew and the ramp each speak with a voice of that language, and no two of them share one while
+  another is free. Each language had two voices, one woman's and one man's. They now have two to seven, chosen by
+  Whisper reading LocalTC's own radio calls back through the radio. German speaks with Thorsten, Kerstin and two other
+  German men (the voice library's British voice had read it, and Whisper lost a quarter of its words); Mandarin has men's voices
+  (both sexes had been Huayan's woman's voice); Polish has a clearer man; French, Spanish, Italian and Portuguese mix
+  the voice library's voices with more native ones. Where the voice library speaks the language, a cabin crew member
+  keeps their own voice in it, so a PA in two languages is one person.
+- **New voices are offered when LocalTC adds them:** a pilot who has a language's voices, or the voice library, is asked
+  at the start whether to download the new ones (with their size). "Later" asks again at the next start, and the
+  voices already there stand in meanwhile. In all ten languages.
 - **A silent readback**, beside the radio on the Live Map and on the ATC tab: the readback owed (the copilot's words)
   written on the radio as if typed, said by nobody, for when talking isn't working.
 - **LocalTC's own taxi in the Live Map's taxi box:** the runway, holding point and taxiways its ground or tower gives,
@@ -69,14 +161,174 @@ a new minor version adds features, a patch fixes them.
   github.com/lorenzobusy-art/LocalTC (releases tagged online-atc-N), so an official release never replaces it unasked
   (nor fails to start on its settings). Settings → Updates says so; to go back to the official LocalTC, reinstall it.
 
+### Changed
+- **On the ground, the airport's own traffic first:** the live aircraft at the gates and taxiing out get the places
+  before the arrivals (half to the gates, nearly a third to the departures, the arrivals a sixth), and a share that
+  isn't used goes to the next in that order; up to 30% of the places taxi out at once while you're on the ground.
+- **The language model gives the sim the graphics card first:** each call had the sim stutter, the model's
+  work on the card at the sim's own priority and the sim's frames waiting behind it. Ollama now works below the sim
+  on the graphics card and the CPU (as Windows schedules them), and reads each prompt in smaller pieces, so its work
+  fits between the sim's frames. The answers are the same; one may come a moment later. `[llm] sim_first = false`
+  puts it back as it was.
+- **The language model only goes on the graphics card with room left for the sim:** before it loads with the sim on,
+  LocalTC looks at the card's free video memory. If the model wouldn't leave the sim at least 1.5 GB (or a sixth of
+  the card), it goes on the CPU, and the log says how much was free. A model loaded into the memory the sim was about
+  to need froze the sim within a second, and it closed a minute later; a warm-up on a full card held a 757 at 7 fps.
+  A model already on the card stays there. `[llm] vram_check = false` leaves it to Ollama, as before.
+- **The local model behind the cloud loads on the CPU:** it's only loaded when every cloud service fails, which is
+  mid-flight, the worst moment to put 2 GB on the sim's graphics card. Its waits are doubled to match.
+- **Parked airliners come one every 3 seconds** (one a second before): the sim loads each model's textures as it
+  arrives, and ten in ten seconds held the frame rate down while they did.
+- **Pollinations alone says so:** with no other cloud service set up, the log says at the start that it answers once
+  every 45 seconds, so most calls in a busy moment go to the local model, and that a free Mistral key answers every
+  call.
+- **The setup's Mistral key is optional, and says so:** it was step 2 of the setup, the second thing a new pilot saw,
+  before they'd heard ATC once. It's now at the end of "Your computer", under "Optional: a model in the cloud", and
+  everything works without it as before. In all ten languages.
+- **No more "how much it leans on it":** the four settings for how much ATC, the copilot, the cabin crew and the ground
+  crew lean on the language model are gone. LocalTC decides: the model reads and words what's said, as "Fully LLM"
+  did, and everything it says is still checked against the script. A choice saved before is dropped; the copilot's
+  "None" (no model at all) stays.
+- **The language model runs on the graphics card:** on a CPU the sim was using, each call took 4 to 12 seconds, two or
+  three of them for everything you said. On the card Qwen3 1.7B takes 1.6 GB of its memory and answers in about half a
+  second (AMD's cards too, through Ollama's Vulkan). Quick Settings → Language models → "Run it on the CPU only" puts it
+  back on the CPU.
+- **Fewer calls to the model for each thing you say:** a readback the script finds right word for word no longer waits
+  for the model to agree (a clearance read back perfectly took 7 seconds). When the model's version of ATC's reply
+  doesn't say what the script decided, the script's words are said at once, not after a second try. When its reading
+  of your call contradicts your words and the script has one that fits, the script's is used, not a second try.
+
 ### Fixed
+- **The copilot in a light aircraft isn't an airline's:** in a piston aircraft (a Cessna 210, VFR) there's no "Ten
+  thousand. Seatbelt sign on", no "Seatbelt sign off" at the parking spot and no "Sixty knots" on the rollout. The
+  sim's own overspeed warning isn't believed in one either: a Carenado T210's came on at 136 knots at FL210, well in
+  the green, and the copilot called "Overspeed!" seven times (an aircraft's own speed limit, where its profile has
+  one, still counts). An engine the sim reads as stopped for a second isn't "Engine failure!" any more, in any aircraft:
+  it's called once the engine has stayed out four seconds.
+- **Los Angeles' real ATIS, not LocalTC's own:** where LocalTC runs an arrival and a departure ATIS (Los Angeles on
+  133.8 and 135.65) and the real one is one for both ("LAX ATIS INFO G"), both broadcasts are it. The arrival one had
+  been LocalTC's own: information Quebec where the real one was Golf, landing 07L and 06R from a 6-knot easterly where
+  the airport was landing 24R and 25L. It's read as published: "Expect ILS or RNAV approach. Landing runways 24R, 25L.
+  Departing runways 24L, 25R" (its "SIMUL INST APCHS AND RNAV RNP RWYS 24R AND 25L" and "DEPARTURES IN PROG RWYS 24 AND
+  25"); the approaches are no longer taken from its outages ("ILS 24L DME OTS, SANTA MONICA VOR OTS" had it expecting a
+  VOR approach), "CTC L A GC ON 121.75 FOR PUSH OR TAXI ON A" is "contact LA ground control on 121.75 for push or taxi
+  on alpha", "HAZD WX ... FM FSS" "hazardous weather ... from flight service". LocalTC's own ATIS giving way to the real
+  one isn't "runway change in progress".
+- **"Information Golf", not "arrival information Golf":** an ATIS says arrival or departure only where the airport
+  has the two with letters of their own.
+- **Any key can be the push-to-talk, intercom or cabin key**, not only a letter: a digit, a sign (";", "-", "/"),
+  the keypad's keys, the arrows, Enter, Backspace, Left Shift (which had been refused), Print Screen, the media keys,
+  and any other key by its code. A key is matched by the key itself, so it works with Shift or Ctrl held and in any
+  keyboard layout ("1" on an AZERTY keyboard), and the keypad's 1 isn't the top row's.
+- **No "climb" at FL360 after "descend via":** the arrival's lowest altitude, under the terrain's minimum there, made
+  ATC "put right" a level the flight was nowhere near, and a flight still at FL360 heard "climb and maintain 6,000",
+  then 7,000. The arrival's own altitudes keep it clear, as an approach's do, and a level under the minimum is now
+  said the way the aircraft goes to it: never a climb to below it.
+- **Never sent to clearance delivery in the air:** "please increase altitude clearance to 3,000" went to the field's
+  clearance delivery, out of range, and every call to approach for half an hour after was "contact Lindbergh
+  Clearance". An altitude asked for in those words (and "quest climb to 3,000", "request" misheard) is an altitude
+  request; in the air nobody is handed to clearance or ground, and a handoff somewhere that can't be reached lets the
+  controller you're on take you back.
+- **Vectors climb over the hills instead of going round them:** after a go-around, San Diego's approach kept the flight
+  at 2,000 and, its downwind running into rising ground, gave "the nearest safe heading" again and again: south for
+  25 miles, then east toward the hills at 1,200 ft above them. A go-around now climbs to the minimum vectoring altitude
+  around the field; a vector that would have to turn more than 30 degrees off the pattern to miss the terrain is a
+  climb instead; a vector asked for checks the terrain too; and a climb asked for on vectors is given, not "unable".
+- **No "read back" after the readback:** a correction about the last try, held while you were talking, was said after
+  the right readback ("line up and wait, Spirit 3148", then "read back line up and wait, callsign").
+- **Lined up behind a departure, it goes:** one of LocalTC's departures lining up stopped dead once you were told to
+  line up and wait behind it, and each of you waited for the other for ten minutes. It now lines up and goes. "Ready
+  for departure" while lined up and waiting gets "hold position, traffic departing ahead", not "line up and wait" again.
+- **Turns for traffic at the level:** ATC turned you for converging traffic at most once every 15 minutes, only in the
+  cruise; two more head-on at FL360 came through. Now one each, up in the centre's or departure's airspace too.
+- **"Minimums on this heading?"** gets the minimum altitude along it, from the terrain (the model had made one up).
+- **"Continue on the downwind"** isn't said to a flight coming straight in (it was still counted on the downwind it
+  had flown before a hold).
+- **Not "on approach" 100 miles out:** lined up with another field's runway at FL270 had counted as the approach.
+- **No hold for other fields' traffic:** a hold "due to arrival traffic" counted light aircraft about the area, jets
+  slowing on another field's runway and arrivals far below any path to this one: Fort Lauderdale held a flight as
+  "number 10" for Miami's. When which runway they land on isn't known, only airliners pointed at the field count.
+- **No check-in answered that wasn't made:** back on the centre after the ATIS and a look at the arrival's
+  frequencies, it said "roger, descend via the LUCKI1" to a flight checked in 37 minutes before.
+- **The copilot's readbacks to new calls aren't "rejected":** "Looking" to three traffic calls in two minutes, or
+  "heading 165" to approach giving it again, counted as ATC turning it down, and the copilot stopped saying it.
+- **"Niner" heard as "nine or"** ("fly heading 0, 9 or 5") is the digit; "cleared to land" heard as "cleared to LYNDI"
+  (a fix nearby) is the landing clearance; "takeoff" heard as "TOC off" is the takeoff.
+- **Liveries named for the airline:** FSLTL models named "Southwest" (not "SWA") are now used for it: every Southwest
+  737 had been white. The same for the other models named that way.
+- **Play buttons on your radio's device:** a transmission played again from the log plays on the speakers or headset
+  the radio uses (Quick Settings → Voice), not the browser's default.
+- **Flight following was never answered with no flight plan loaded:** a flight without a plan is taken for IFR, and
+  "request flight following" got no reply at all, not even "say again". Saying VFR ("VFR departure to the south") or
+  asking for flight following now makes it a VFR flight, and departure or the centre gives the code and radar
+  contact. An IFR flight that asks gets "roger" (it's on radar already).
+- **The airport you name on the way in is your destination:** with no plan, "30 miles west of Claremore, inbound"
+  got "contact Pueblo Tower", the departure airport's, hundreds of miles back. Named in flight, a nearby airport
+  (even one the sim sends only minutes later) becomes the destination, and Airport Ops gives gates there. Landed
+  somewhere with no destination at all, that airport is the arrival, not "the departure airport".
+- **No more far-away controllers:** a frequency shared with a tower far behind (Pueblo Tower's 119.1 near Tulsa)
+  is no longer that tower, nobody sends you to a tower or approach out of radio range, and calling a controller
+  you've left sends you on to one in reach.
+- **Lisbon's centre was missing:** the airspace data had dropped the whole Lisbon FIR (its first listing is
+  military), so a flight out of Faro was sent to its destination's centre, "Scottish Control". It's Lisboa
+  Control now. With no airspace data at all, the first centre is named for where the flight starts, never the
+  destination's.
+- **Crossing a runway on the way out:** holding short of a runway to cross (Pueblo's 35, on the way to 08R), ground
+  sent the flight to tower, and tower cleared the takeoff from there. Ground clears it across first, as you stop
+  at the line, and hands over at the departure runway; the copilot doesn't call "ready for departure" at another
+  runway's line.
+- **Low altitude alerts that weren't:** none for a VFR flight (the minimum vectoring altitude is IFR's), none
+  climbing out of the field just left, and none cleared for the approach and nearly at the field (turning onto the
+  parallel's final at Manchester).
+- **"What am I cleared down to?"** is answered with the altitude, not "unable, that information is not available";
+  and "visibility too low, unable" to a traffic call is taken as no contact, not answered "unable, visibility not
+  available".
+- **An airline LocalTC doesn't know takes the sim's callsign:** with SimBrief's IEA482 and the livery's "ASPRO",
+  ATC says "Aspro 482", as the pilot does, and the flight is an airline's: it had been sent to the general aviation
+  apron at Manchester. An aircraft the size of an airliner is never sent to the GA ramp, and the copilot asks for
+  the gate (a stand, outside the US), not "parking".
+- **The copilot on a VFR flight:** it called the departure airport's tower "inbound for landing" eight miles out on
+  the climb away; it waits until it has really been away. And "inbound runway None" is just "inbound".
+- **The ATIS of an airport off the plan plays:** tuned on the way in to a field you chose in flight (Claremore),
+  its real METAR is fetched now; it had nothing to read.
+- **Airline callsigns that were wrong:** Air Malta (AMC) was called "Afrigiya" (Afriqiyah's is AAW), Tunisair was
+  under another airline's code (it's TAR), Batik Air was "Bektas", STARLUX "Starjet" (it's "Starwalker"), Scoot "Go
+  Cat" (Tigerair's, before Scoot took its code: "Scooter"), AirAsia "Asian Express" (it's "Red Cap"), Thai AirAsia
+  "Red Phoenix" ("Thai Asia"), Transaero "Transo" ("Transoviet"), BA Euroflyer "Rednose" ("Griffin"), and Norwegian's
+  NAX and NSZ had each other's ("Norshuttle", "Rednose"). Sunwing was under West Atlantic Sweden's code (SWN; it's SWG).
+- **"Unable, information not available" to a routine request:** "request clearance to Rome as filed" and "request
+  taxi, we have information C" were both answered "unable": the model's first reading didn't fit the words, and told
+  so, it settled on "something ATC can't do". A request the script recognises wins over that now.
+- **A perfect taxi readback was "negative":** a route with a taxiway named like GATE4, read back "gate four", was
+  heard as ending at "gate", and ATC said "negative" and repeated the whole clearance, three times. The copilot's
+  answer to the "negative" came out "Taxi via i, gate4, lb" (its letters lowercased), and was heard as wrong too.
+- **Whisper stays on the graphics card:** the 90 seconds the card has to answer at the start counted the model's
+  download and loading too, so a first start, or a slow card, put Whisper on the CPU every time. Only the card's first
+  words are timed now. And when the graphics card is chosen and Whisper is on the CPU anyway, the start says why
+  (its graphics card part not installed, and where to get it; or what the card said).
+- **Your language on the radio is heard as it:** a call in French mixed with aviation's English words ("demande
+  clearance pour LFPZ") was read as not quite French, heard as English ("Demand clearance to LFPZ", "Charge the wall
+  battery"), and the ramp said "Tu peux répéter ?" round and round. With ATC's language chosen in the settings, or
+  once a call was in it, a less certain reading of it is enough; a clearly English call is English again.
+- **A go-around is a go-around:** going around a couple of miles out, still lined up and climbing, approach took the
+  flight for one joining the final, cleared the approach again, and tower cleared it to land over "going around". Not
+  while it's climbing away, nor for two minutes after.
+- **"Break, break" waits for no readback:** a busy controller's two calls back to back, and the first flight read its
+  handoff back after the second's climb anyway. Only the second answers now.
+- **The ramp hears two asks in one call:** "let's get the jetway disconnected and let's get some icing" disconnected
+  the jetway and never asked for the de-icing ("icing" wasn't a word for it, and "disconnect" was taken for both).
+- **"Pushback complete" when it is:** three seconds into the push, still rolling back, the headset said "Pushback
+  complete. Set parking brake" with "cleared to start engines". GSX's words about the brake end the push only once the
+  aircraft has stopped.
+- **The way off the runway you landed on:** landed on the parallel of the runway cleared for (Punta Cana's 09, cleared
+  08), tower looked for exits along the other one and said only "vacate when able".
 - **The network's pilots in the sim are marked on the Live Map:** a VATSIM (or IVAO) pilot the pilot client puts in the
   sim was drawn as the sim's own traffic, with nothing to say it's on the network; only the ones the sim didn't show
   were marked. Now each one in the sim whose callsign is a network pilot's says VATSIM (or IVAO) beside its type. The
   others are the sim's own traffic (its AI or live traffic, which LocalTC's traffic setting doesn't turn off).
 - **The transition altitude is an altitude, outside the US:** approach cleared "descend to FL050" where the transition
   altitude is 5,000 ft (Frankfurt); flown as FL050 that's 5,450 ft on QNH 1031, and the copilot called it 400 ft
-  high. It's now "5,000 feet"; the US's 18,000 is still FL180.
+  high. It's now "5,000 feet", in every language the radio speaks; the US's 18,000 is still FL180.
 - **A level said digit by digit:** "descend 8, 0" for FL080 was turned away as never said, and ATC asked to read back
   the altitude the pilot had just given.
 - **"Read back" never comes out as "read back correct":** the model's wording of "read back maintain FL080" said "read
@@ -210,6 +462,239 @@ a new minor version adds features, a patch fixes them.
 - **A callsign no airline list knows is heard:** a virtual airline's "VND1128" said "Victor November Delta 1128", or
   typed "VND1128" / "vnd 1128", is the pilot's own. It was taken for another flight (or no callsign at all), and ATC
   asked "say again your callsign" after almost every call.
+
+## [0.6.0] - 2026-11-23
+
+### Added
+- **ATC in your own language:** call ATC in German, French, Spanish, Italian, Portuguese, Dutch, Polish, Swedish,
+  Russian or Mandarin and they answer in it, in that language's radiotelephony: "Air France un deux trois, montez
+  niveau un deux zéro", "Lufthansa eins zwo drei, Piste zwo fünf links, frei zum Start", "国航幺两三，上升到高度层幺两洞
+  保持". Every instruction is worded natively, with the numbers, runways, levels and frequencies said the way that
+  language says them on the radio, and spoken by a voice of that language. Your readbacks and requests in it are
+  checked the same way as English ones ("montons niveau un deux zéro" is a correct readback of FL120, "Piste 25L,
+  frei zum Start" of a takeoff clearance). The copilot's radio calls and its readbacks go out in the same
+  language, and the ramp talks with you in it. Call in English and ATC is in English again. Speech-to-text tells
+  which language each call was in, and hears it in that language. Quick Settings, ATC, "ATC's language":
+  yours (the copilot's language, else the window's) by default, English only, or one of them. Other flights on
+  the frequency and the ATIS stay in English.
+- **Live Flights (optional, off by default):** show your flight on the public map at localtc.tech/live while you
+  fly. Settings, Account, "Show my flight on the public Live Flights map" opens a dialog listing exactly what's
+  sent, every 10 seconds: your display name, callsign, aircraft type, departure and arrival, filed route, IFR or
+  VFR, the phase, position, altitude, ground speed, heading and the station you're tuned to. Never your voice,
+  recordings, settings or email, and nothing during a replay. Share this flight only or every flight, hide your
+  route or name, and delay what's shown by 5, 10 or 15 minutes. It's offered on the setup's last page too. It needs
+  the account; stop it in Settings or on the dashboard. The flight leaves the map when it ends, when you stop, when
+  LocalTC closes, or 90 seconds after the last update.
+  The map's card shows your filed route fix by fix and your airline's logo (the route's fixes are sent once a
+  flight, the airline's code with each update).
+- **An apron controller where the airport has one:** at an airport whose sim data has an apron frequency (Incheon
+  among them), delivery sends you to the apron ("contact Incheon Apron 121.65 when ready"), the apron gives
+  the push and start, and "ready to taxi" there is handed to ground ("contact Incheon Ground 118.75"). It was one
+  "Incheon Apron Ground" doing all of it. An airline's own ramp tower in the US ("AA Control Ramp" at Los Angeles)
+  isn't one for every flight, and stays out of it.
+- **Holding over a VOR or NDB by its name:** "request holding over Pisa VOR" is given there with no flight plan, from
+  OurAirports' list of the world's navaids, the nearest of that name. It used to be "unable" unless the fix was on
+  the filed route, and a hold couldn't be asked for during the departure at all. A name it can't place gets "say
+  again", never a made-up fix.
+- **South Korea's airlines by their callsigns:** Air Busan, Air Seoul, Aerohanguk (Aero K), Eastar, Jeju Air, Jin Air
+  and Parata Air, and Trinity Airways (formerly T'way) as "Sonorous". Their own aircraft in the traffic at Incheon,
+  Gimpo, Gimhae and Jeju.
+- **A rejected takeoff is answered:** "we have a rejected takeoff, vacating onto Juliet" gets "roger, vacate onto J
+  when able, advise when ready for departure", and the takeoff clearance is withdrawn; the next "ready for departure"
+  gets a new one. Tower said nothing: the call named the runway just read back, and was taken for that readback again.
+- **"Break, break" on a busy frequency:** now and then a busy controller gives two of the other flights their
+  instructions back to back, "break, break" between them, and both read back after.
+- **The other flights wait for their clearances:** with you on the frequency, LocalTC's traffic moves only once its
+  clearance has been said: it taxis after "taxi to holding point ...", lines up after "cleared for takeoff" (given at
+  the holding point now, not once it's already on the runway), and a runway on its way out gets "cross runway 09".
+  With the frequency busy it waits for a gap, and goes after 45 seconds whatever; with nobody listening it just goes.
+  At Punta Cana an Air Canada 787 taxied before its "ready to taxi", crossed a runway untold and lined up on its own.
+
+### Changed
+- **Microphone and speakers change in flight:** picking another microphone or output in the settings takes effect at
+  once, and the radio log says which is now in use. Only settings a flight can't take up as it goes (the voice
+  models, push-to-talk, ATC's style) still show "Restart flight to apply".
+- **Each sound device is listed once:** Windows lists every device four ways (MME, DirectSound, WASAPI, WDM-KS), and
+  each showed up four times in the microphone and output lists. Each is shown once now, by its whole name, and one
+  chosen that isn't plugged in stays on the list.
+- **"LocalTC" in the app's top bar is white** (the theme's brightest text), no longer green.
+- **Clearance delivery is "Delivery" outside the US and Canada:** "Incheon Delivery", "Heathrow Delivery", as it's
+  called there; "Boston Clearance" in the US and Canada as before, and in Puerto Rico and the US Virgin Islands too
+  ("San Juan Clearance"; it was "San Juan Delivery"). San Juan's centre is "San Juan Center", as the FAA's is called.
+- **A controller waits for your check-in:** a departure, centre or approach controller's own calls (a SIGMET, a
+  direct, a traffic call, an altitude check) wait until you've called on its frequency, and come after its answer to
+  you ("radar contact", then the SIGMET). San Juan Departure gave a SIGMET four seconds after the frequency was tuned,
+  before a word from the pilot. Terrain, emergency and go-around calls don't wait, and after 45 seconds of silence the
+  controller calls you. The tower, on the final, waits ten seconds for your call before clearing you to land.
+- **Why a direct:** a shortcut says what it saves ("cleared direct PREPI, that saves you about 25 miles"), and the
+  direct after vectors round a restricted area says you're clear of it.
+- **A SIGMET you're already in:** "convective SIGMET in your area", not "about 5 miles ahead" (San Juan was under one
+  as the flight took off), and every SIGMET call says how high it goes ("thunderstorms up to FL430").
+- **The ramp crew say it differently each time:** the push's calls (tug connected, pushing back, cleared to start,
+  set parking brake, the hand signal) each have several wordings, every one with the same instruction in it word for
+  word, and the call now and then opens "Ground to flight deck" or "Cockpit, ground".
+- **A SIGMET's levels in plain words:** "thunderstorms up to FL500" (or "FL250 to FL400"); "tops FL500" was heard at
+  FL150 as weather above the cruise. A convective SIGMET with no floor reaches down to the ground.
+- **Approach slows you only when it has to:** "reduce speed to 210 knots" and "180 until five mile final" only with
+  another arrival within 10 miles ahead of you. 250 knots below 10,000 feet is still asked for.
+- **The tower doesn't line you up into an arrival's way:** behind a departure still on the runway, you hold short if an
+  arrival would be at the threshold before you could go (behind a heavy, its wake time counted). At Punta Cana a line
+  up behind a departing 787, two minutes of wake to wait, sent the A320 on a seven mile final around.
+- **An arrival isn't sent around for you already rolling:** it goes around for your takeoff only within 1.5 miles once
+  you're rolling (2.5 cleared and about to roll); JetBlue was sent around four miles out, as you rolled.
+- **Departures go between arrivals four miles apart** (five before), so a line at the holding point moves.
+- **The Dominican Republic flies altitudes below 18,000 feet**, as Puerto Rico does: "climb 6,000", not "FL060".
+- **The language model's turned-away words are for dev mode:** the alert that ATC's or the ground crew's model words
+  were turned away and the script's said instead (the same instruction) shows in dev mode only.
+
+### Fixed
+- **No departure head-on into your landing:** Fort Lauderdale's ATIS says "DEPG RWYS RWY 28R AND 28L"; the doubled
+  word wasn't read, the first runways in it were taken instead (10L, from "RY 10L ALS OTS"), and LocalTC's departures
+  went off 10L straight at the arrivals on 28R. One passed over you at 600 ft after tower had cleared you to land.
+  The ATIS is read right; tower never clears a landing with an aircraft on the runway coming the other way (it sends
+  you around); and none of LocalTC's departures goes off the other end of the runway you're landing on with you
+  within 15 miles.
+- **Holds only when the runway can't take the ones ahead first:** five arrivals anywhere ahead held you, Miami's and
+  Palm Beach's counted as Fort Lauderdale's, and your number went from 6 back to 10. Now only the arrivals landing
+  there count, a hold comes only when they need more runway time than your own minutes to the field (and five more),
+  and your number only goes down: arrivals since go behind you.
+- **Back from the ATIS, still checked in:** tuned to the ATIS and back, Miami Center answered a check-in nobody made
+  ("roger, descend via the OLAHS3 arrival").
+- **The copilot sets the Fenix's FCU altitude right:** asked for 17,000 it left 0100: the Fenix takes each turn of
+  its encoder and puts the counter back, and the second turn was worked out from the counter before. Each turn is from
+  the counter as it is.
+- **"Line-up checklist?" at the runway you take off from,** not at one you're holding short of to cross.
+- **No "when able" ATC didn't mean:** the model added it to the push, a runway crossing and a descent ("cross runway 09
+  when able"), giving you your own time where the controller gave none. It's taken out unless the instruction has it.
+- **The LocalTC button on the sim's toolbar is there:** the toolbar panel (the radio log and the radios inside the
+  sim, for VR) had never been built into the app, so no button ever showed. It's built now and goes into the sims'
+  Community folders when the app starts; the button shows from the sim's next start, with LocalTC's control tower
+  for its icon. Quick Settings, ATC, "LocalTC
+  button on the sim's toolbar" turns it off (out of the Community folders) and on again. Its window no longer says
+  "LocalTC isn't running" with LocalTC flying: its first question to LocalTC was one LocalTC couldn't read.
+- **Iran's controllers don't sound Indian:** the voices for Iran, the Arab states and Turkey were half Kokoro's Hindi
+  voices, and Tabriz sounded Indian. They're Mediterranean voices now, with the region's accent on their English.
+  Tehran's radar sectors ("Tehran North Radar") had no country at all and spoke American; they're Iran's now, and so
+  are Buenos Aires' (Ezeiza) and Adria's.
+- **No terrain made of bad data:** the elevation tiles have single bad points, 5,551 ft on 100 ft lowland near Samara,
+  and ATC said "low altitude alert, minimum FL076" at 2,600 ft on a vector. A point standing more than 1,000 ft above
+  everything around it is taken as the noise it is; real summits are kept.
+- **Approach takes an arrival kept at FL180:** Samara Control descended a flight to its STAR's FL180 and then had
+  nothing lower to give, and approach only took arrivals below 17,000 ft. The flight crossed the field at FL180 and
+  went 18 miles past before the pilot came down on their own. Approach takes it there now.
+- **An old METAR isn't today's weather:** Tabriz's latest was nine days old, and its calm wind made the day's ATIS.
+  One more than three hours old is left out, and the sim's weather is used.
+- **Whisper caught in a loop is caught:** "Tabriz Ground, Tabriz Ground, ..." seven times, from half a second of
+  speech, went to ATC as a call. A word or a few said over and over is heard again without the airport's names, and
+  dropped if it's still a loop ("squawk two two two two" is still a call).
+- **The apron answers on the way in:** at an airport with an apron frequency of its own (Samara Apron 118.8 beside
+  Samara Ground 119.0), the apron was only there for the departure; called off the runway for a gate, nobody
+  answered. It says "contact Samara Ground 119.0" now, and ground's taxi goes to the gate asked for.
+- **Restarting a flight no longer hangs at "Loading Whisper":** with the graphics card failing Whisper (a CUDA library
+  that wouldn't load), the restart tried the card again and never got past loading; only closing the app and waiting
+  got it going. Once the card has failed, the rest of that run goes straight to the CPU (restart the app to try the
+  card again). A card that doesn't answer within 90 seconds is left for the CPU too, and a restarted flight reuses
+  the Whisper already loaded instead of loading it again.
+- **ATC's voice stays on the output you chose:** when the microphone was reopened, the sound devices were numbered
+  afresh, and ATC kept playing on the old number, which could now be another device. Only an app restart brought it
+  back. The output is found again by its name each time.
+- **Departure hears a check-in made just before you switch:** "Denver Departure, with you climbing 9,000", said
+  while still on the tower's frequency and switched a moment later, went unanswered. There was no radar contact and
+  no climb for fourteen minutes, at 9,000 ft under a 10,100 ft minimum. Now the controller you named answers it once
+  you're on its frequency.
+- **No altitude under the mountains:** a departure or centre controller with you at an altitude below the terrain's
+  minimum climbs you above it with the terrain warning, and never says "check altitude" to send you back down to it.
+  "Request altitude increase" gets a climb (it was read as a request for the 9,000 ft complained about, and answered
+  "unable, terrain").
+- **"Request flight level 290" is a request:** it was taken for a check-in at FL290 and went unanswered; "request
+  FL290" and "request one seven thousand" are read too.
+- **LocalTC's arrivals land on the arrival runways:** at an airport with separate arrival and departure ATIS
+  (Denver), its arrivals were given the departure ATIS's runways and landed on 25 every two minutes, with you held
+  short of it for a quarter of an hour. And held short of a runway for landing traffic for three minutes, the
+  arrivals still to come go round once before their final, so you can go.
+- **A runway change on the taxi brings its departure procedure:** cleared on ROCKI7 for 26, then sent to 25 at the
+  taxi, ground now says "runway change, runway 26 no longer in use, BAYLR6 departure". In the other ATC languages
+  too.
+- **Runways that don't exist are never said:** "Am I at the correct runway?" was answered "runway 25L" at Denver,
+  which has one 25. A model's reply naming a left, right or centre runway the airport hasn't is turned away, even
+  with "Let the model answer beyond the sim's data" on. The copilot no longer takes the destination's runway for the
+  one you're holding short of ("negative, runway 25R is in use").
+- **"Level at" says the level you're at:** "Level at FL360" was said at FL290, cleared to FL360 and not climbing
+  yet.
+- **A gate asked for by number and letter:** "request taxi to gate 46B" was heard as gate 46, and Los Angeles gave
+  Gate 14 without a word. A gate that isn't there is said so ("gate 46B isn't available") before the one given.
+- **No more "contact Montreal Centre 0.0":** the settings page once had a centre name and frequency; saved empty,
+  they came back as "" and 0.0, and the first centre after departure was given that frequency (the copilot tuned
+  0.000, or nothing). An empty name or a frequency off the airband is the default again, and no controller is ever
+  given a frequency outside 118 to 137 MHz.
+- **A blink of a pause is no pause:** the Bluebird 757's EFB (an MSFS 2020 aircraft in 2024) pauses the sim for a
+  tenth of a second at each touch, and each was "sim paused, sim unpaused" in the radio log with ATC's calls held. A
+  pause now counts once it has lasted a second.
+- **A microphone Windows renamed is found again:** unplugged and back, "Microphone (K66)" comes back as "Microphone
+  (2- K66)", the saved name matched nothing, and every press for the last hour of a flight was "too short for speech".
+  It's found under its new name; gone altogether, the system's default input is used until it's back, and each press
+  tries again (it used to give up after the first try). A microphone plugged in (or woken by Windows) after the app
+  started is found when the flight starts: Windows's list is read again. Every start had stopped with "no input device
+  matching 'Microphone (K66)'" while Windows showed the K66 working.
+- **No SID unless one is filed:** a plan starting "DCT LOMLO" with no SID was cleared on CWBOY2 (the departure from
+  17R that reaches LOMLO). A SID is still swapped for the runway's when the filed one doesn't leave from it.
+- **No "cleared to land" onto a taken runway:** one of LocalTC's arrivals inside three miles isn't cleared while another
+  is still on its runway (Calgary cleared an A330 and sent it around eight seconds later); it's cleared once it's free.
+- **GSX's de-icing question is yours:** "Ice warning: do you request the de-icing treatment?" at the push was answered
+  "No" for you (GSX's own choice) at -8 °C. It's read out and waits for your answer, unless you've been de-iced
+  already. And once de-iced, "cleared to start engines" comes when the push is done, not as it begins.
+- **GSX's invoice isn't read over the radio** ("Latest Invoice? 1: Open in browser, 2: Close").
+- **"Stopping the push" only once it's stopped:** asked to stop with the tug still on its way, the ramp said "stopping
+  the push" and, in the same breath, that the tug wouldn't stand down (GSX had no way to stop it yet). Now one or the
+  other, as GSX takes it.
+- **Talk about the APU doesn't start it:** "it doesn't seem it works without the APU, so I'll wait for the startup"
+  had the copilot start the APU. It's started when asked ("start the APU", "APU on", "APU please").
+- **One crew meal:** a second mention of dinner ("not the crew meals ...") ordered a second tray, and both came.
+- **The cabin's announcements keep their voice:** Kokoro slow for a moment (the sim busy with the push) had Piper read
+  the rest of the French safety briefing in an English voice. An announcement waits three times as long for its own.
+- **The radio log writes the frequency ATC took:** "Tower on 118, Dec. 7, 7, 7, 5" shows as "Tower on 118.775" once
+  ATC has taken the readback; "9 decimal 75" as 119.75; and the clearance's level to expect ("Expect 5L, 3300, 23M,
+  departure" is "Expect FL330 23 minutes after departure"). The recording keeps what was heard, and a value ATC turned
+  down is left as it was.
+- **A press with nothing said is no call:** "A, B, D, E, F.", the airport's taxiways read back by Whisper from a press
+  with only noise in it, got "say again" from ground. Words that are only the airport's taxiway or runway names are
+  dropped.
+- **"Expect flight level 150" isn't asked for when it wasn't given:** the clearance said "climb FL060"; the readback
+  "climb flight level 060" was taken by the model as the cruise, and delivery said "negative, expect flight level 150".
+- **"Hold short R9" ends the taxi route:** the runway written as R9 (and a word Whisper made of "hold short") was read as
+  two more taxiways, and ground said "negative".
+- **The stand's letter:** Punta Cana's gate 20B was "20M" on the map, the logbook and to ATC: the sim numbers a stand's
+  letter the way it numbers its gates (12 is A, so 13 is B), and LocalTC took 13 as M.
+- **No asterisks read out:** "*shaken, not stirred*" in the cabin's words was read as "asterisk". A model's markdown
+  is taken out of every crew and ATC line, and the voices never say it.
+- **The ramp doesn't turn a question into an order:** "We've still got the GPU on. Do you want to push regardless?"
+  became "hold off on pushback" in the model's words. A reply that answers the crew's own question, or tells you to
+  wait when the script didn't, is said in the script's words. Asked to take the GPU away when GSX's menu has no such
+  row, the ramp says GSX takes it away itself when the push starts.
+- **"Radar contact" before the SIGMET:** a controller's own call held for your check-in now also waits for its answer
+  to it (the model was nine seconds over "radar contact" and the SIGMET went first); 30 seconds at most.
+- **A line at the holding point stays a line:** one waiting its turn there (or for its clearance) was gone round after
+  two minutes, into it: a 787 drove into the A330 ahead, and two stood on one holding point. Ten minutes now.
+- **The airport you left empties:** what LocalTC had on its ground (parked, taxiing, waiting at the holding point) goes
+  once you're airborne and 30 miles away. 45 miles past Punta Cana, six were still there.
+- **"Break, break" for a go-around:** another flight's readback still to come isn't said in between; the one sent
+  around answers.
+- **Frequency readbacks heard right:** "tower on 1, 3, 2, 0, 0, 5" (the "point" heard as a zero) is 132.05, and "one
+  through two decimal zero five" ("three" heard as "through") is too. Both were "confirm frequency".
+- **"Can we go boarding?"** starts the boarding; it went to the cabin crew's model, who said boarding hadn't been
+  reported yet.
+- **The exit off the runway at Kennedy:** its scenery never says the aircraft is on a runway, so tower only ever said
+  "contact ground when clear". The runway's outline counts too now: "vacate right DB, contact Kennedy Ground".
+- **An arrival taxiing in doesn't stand nose to nose with you:** it gave way to any aircraft within 90 m of where its
+  nose pointed, and waited as long as you stood there (a JetBlue sat 135 m from a flight just pushed). It waits now
+  only for an aircraft moving toward it or standing on its way in, three minutes at most, as the departures already did.
+- **Arrivals' spoilers come in:** an arrival LocalTC landed and taxied in kept its spoilers up to the gate.
+- **Whisper on the graphics card stays on it:** with the graphics card picked in the settings, the CUDA libraries
+  were never added, so Whisper failed with "cublas64_12.dll is not found" and went back to the CPU at every start.
+- **The sim's own placeholder position isn't a flight:** while the sim reloaded it put the aircraft at 0 N 0 E at
+  53,820 ft for a few seconds. LocalTC took that for a flight joined in the cruise ("call Accra Oceanic"), kept its
+  level, and after the takeoff from Pisa said "check altitude, maintain FL098" over and over. A start over on the
+  ground after a join that never flew also drops what the join took as given.
 
 ## [0.5.8] - 2026-11-17
 

@@ -67,13 +67,14 @@ def test_chat_request_and_answer(server):
     reply = backend.complete(request(), timeout_s=5)
     assert reply.text == server["answer"] and reply.error == "" and reply.latency_ms > 0
     path, body = server["requests"][0]
-    assert path == "/api/chat" and body["model"] == "llama3.2:3b" and body["stream"] is False
+    assert path == "/api/chat" and body["model"] == "qwen3:1.7b" and body["stream"] is False
     assert body["format"] == request().schema  # the answer is forced into the form
     assert body["options"]["temperature"] == 0 and body["options"]["seed"] == 0
     # The rules and the examples in one system message, the same on every call; then the moment.
     assert [m["role"] for m in body["messages"]] == ["system", "user"] and "Examples" in body["messages"][0]["content"]
     assert body["messages"][-1]["content"] == request().prompt
     assert body["keep_alive"] == "1h" and body["options"]["num_ctx"] == 3072 and body["options"]["num_predict"] == 80
+    assert body["think"] is False  # qwen3 thinks before every answer unless told not to (seconds, for nothing)
 
 
 def test_timeout(server):
@@ -105,7 +106,7 @@ def test_after_a_phrasing_call_the_understanding_prompt_is_read_again(server):
     backend._priming.join(5)
     _, primed = server["requests"][-1]
     assert primed["messages"][0]["content"] == understand.system  # the understanding prompt, again
-    assert primed["options"]["num_predict"] == 1 and "format" not in primed
+    assert primed["options"]["num_predict"] == 1 and "format" not in primed and primed["think"] is False
 
 
 def test_not_running():
@@ -142,7 +143,7 @@ def test_a_call_that_found_the_model_unloaded_says_so(server, caplog):
 def test_where_the_model_is_loaded(server):
     backend = OllamaBackend(base_url=server["url"])
     assert backend.placement() is None
-    server["ps"] = [{"name": "llama3.2:3b", "size": 2_550_000_000, "size_vram": 2_550_000_000, "context_length": 4096}]
+    server["ps"] = [{"name": "qwen3:1.7b", "size": 2_550_000_000, "size_vram": 2_550_000_000, "context_length": 4096}]
     assert "all on the graphics card" in backend.placement().describe()
     server["ps"][0]["size_vram"] = 0
     assert backend.placement().describe().endswith("on the CPU")
@@ -157,7 +158,7 @@ def test_kept_warm_through_the_flight_then_left_as_the_pilot_says(server):
     backend.stop_keeping("0")
     pings = [b for p, b in server["requests"] if p == "/api/generate" and "prompt" not in b and b["keep_alive"] == "30m"]
     assert pings and pings[0]["options"]["num_gpu"] == 0  # loads it where it belongs, if it had gone
-    assert server["requests"][-1] == ("/api/generate", {"model": "llama3.2:3b", "keep_alive": 0})  # "0": unloaded now
+    assert server["requests"][-1] == ("/api/generate", {"model": "qwen3:1.7b", "keep_alive": 0})  # "0": unloaded now
     count = len(server["requests"])
     time.sleep(0.15)
     assert len(server["requests"]) == count  # stopped
@@ -168,3 +169,52 @@ def test_in_a_flight_the_model_stays_loaded_whatever_the_setting(setting, in_fli
     from localtc.app import _in_flight_keep_alive
 
     assert _in_flight_keep_alive(setting) == in_flight
+
+
+def test_the_sim_first_reads_prompts_in_small_pieces_and_lowers_ollama(server, monkeypatch):
+    from localtc.llm import priority
+
+    lowered = []
+    monkeypatch.setattr(priority, "yield_to_sim", lambda *, cpu=True: lowered.append(cpu) or 0)
+    OllamaBackend(base_url=server["url"], sim_first=True).complete(request(), timeout_s=5)
+    OllamaBackend(base_url=server["url"], sim_first=True, cpu_only=True).complete(request(), timeout_s=5)
+    OllamaBackend(base_url=server["url"]).complete(request(), timeout_s=5)
+    (_, first), (_, cpu), (_, plain) = server["requests"]
+    assert first["options"]["num_batch"] == 128 and cpu["options"]["num_batch"] == 128
+    assert "num_batch" not in plain["options"]  # Ollama's own 512
+    # Below the sim on the card each time; on the CPU too, unless the model's whole work is there.
+    assert lowered == [True, False]
+
+
+def test_the_sim_first_leaves_an_ollama_elsewhere_alone(server, monkeypatch):
+    from localtc.llm import priority
+
+    lowered = []
+    monkeypatch.setattr(priority, "yield_to_sim", lambda *, cpu=True: lowered.append(cpu) or 0)
+    OllamaBackend(base_url="http://192.0.2.7:1", sim_first=True).yield_to_sim()
+    assert lowered == []
+
+
+def test_a_call_that_loaded_the_model_lowers_its_new_runner(server, monkeypatch):
+    from localtc.llm import priority
+
+    lowered = []
+    monkeypatch.setattr(priority, "yield_to_sim", lambda *, cpu=True: lowered.append(cpu) or 0)
+    server["load_ns"] = 3_000_000_000
+    backend = OllamaBackend(base_url=server["url"], sim_first=True)
+    backend.loading = True
+    backend.complete(request(), timeout_s=5)
+    assert len(lowered) == 2  # before, and after it loaded
+
+
+def test_priority_finds_processes_by_name_and_never_fails():
+    import sys
+
+    from localtc.llm import priority
+
+    if sys.platform != "win32":
+        assert priority.processes() == [] and priority.yield_to_sim() == 0
+        return
+    me = priority.processes(("python.exe", "pythonw.exe"))
+    assert me  # this test's own
+    assert priority.processes(("no such program.exe",)) == []

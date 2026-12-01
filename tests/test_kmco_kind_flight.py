@@ -238,6 +238,14 @@ def test_chatter_is_the_aircraft_in_the_sim():
     assert len(heard_from) > 10
     assert heard_from <= in_the_sim, heard_from - in_the_sim  # "Breeze 1909" is the sim's MXY1909, and so on
     assert not heard_from & {"Jazz 43", "Air Transat 393", "Flair 1082"}  # made up, on the flight as flown
+    # A busy controller's two calls back to back, as on a real frequency: "break, break" between them, and only the
+    # second read back (the first's readback is what the break didn't wait for: BBA 35 answering after it sounded wrong).
+    chatter = [o for o in result.outputs if isinstance(o, RadioChatter)]
+    broken = [i for i, o in enumerate(chatter) if o.text.startswith("Break, break. ")]
+    assert broken and all(chatter[i].speaker == "atc" and chatter[i - 1].speaker == "atc" for i in broken)
+    for i in broken:
+        after = [o for o in chatter[i + 1:i + 3] if o.speaker == "pilot"]
+        assert after and all(o.callsign == chatter[i].callsign for o in after[:1]), (chatter[i - 1:i + 3])
 
 
 # --- readbacks: less pesky, and heard through speech-to-text -------------------------------------------------------
@@ -272,7 +280,7 @@ def test_ils_32r_is_the_ils_32_where_there_is_only_a_32():
 
 def test_an_rnav_sid_is_rnav_to_its_first_fix(recorded):
     takeoff = next(line for line in atc(recorded.lines) if "cleared for takeoff" in line)
-    assert "RNAV to FACTS, runway 36R, cleared for takeoff" in takeoff and "heading" not in takeoff
+    assert "RNAV to FACTS" in takeoff and "runway 36R" in takeoff and "cleared for takeoff" in takeoff and "heading" not in takeoff
 
 
 # --- the arrival: fly the STAR, no vectors off it; the go-around handed to tower again -----------------------------
@@ -328,10 +336,12 @@ def test_a_sliver_of_video_memory_is_still_the_cpu():
     assert Placement(size=2_600_000_000, size_vram=2_600_000_000).gpu
 
 
-def test_the_model_is_on_the_cpu_by_default():
+def test_the_model_takes_the_graphics_card_by_default():
+    """Once the CPU by default (the card left to the sim): with Qwen3 1.7B, 1.6 GB on the card answers in half a second,
+    where a CPU the sim was using took 4 to 12 s a call, two or three calls to each thing the pilot said."""
     from localtc.config import LlmConfig
 
-    assert LlmConfig().cpu_only
+    assert not LlmConfig().cpu_only
 
 
 def test_no_alerts_but_the_ones_that_happened(recorded):

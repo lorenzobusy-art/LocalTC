@@ -75,6 +75,7 @@ def engine_config(flight: FlightConfig, atc: AtcConfig):
         strict_callsign=atc.strict_callsign,
         callsign_check=atc.callsign_check,
         personalities=atc.personalities,
+        regional_wording=atc.regional_wording,
         humanize=atc.humanize,
         shift=atc.shift,
         radio_range=atc.radio_range,
@@ -111,7 +112,8 @@ def ollama_backend(llm: LlmConfig):
     from localtc.llm import OllamaBackend
 
     return OllamaBackend(model=llm.model, base_url=llm.base_url, keep_alive=_in_flight_keep_alive(llm.keep_alive),
-                         num_ctx=llm.num_ctx, cpu_only=llm.cpu_only, cpu_threads=llm.cpu_threads)
+                         num_ctx=llm.num_ctx, cpu_only=llm.cpu_only, cpu_threads=llm.cpu_threads,
+                         sim_first=llm.sim_first, num_batch=llm.num_batch)
 
 
 def _in_flight_keep_alive(setting: str) -> str:
@@ -161,6 +163,12 @@ async def cloud_model(cfg: Config, source: SimSource):
         return local
     services = list(dict.fromkeys(r.provider.name for r in found))
     log.info("Cloud language models: %s%s", ", ".join(services), ", then the local model" if local is not None else "")
+    if services == ["Pollinations"]:
+        # The one needing no key answers once every 45 s: about every other call fell to the local model (or to
+        # nothing), and the call waited for Pollinations first.
+        log.warning("The cloud has only Pollinations, which answers once every 45 seconds: most calls in a busy moment "
+                    "go to the %s. A free Mistral key (Settings > Cloud, no card needed) answers every call.",
+                    "local model instead, on this PC" if local is not None else "script instead", extra=CONSOLE)
     return CloudBackend(found, fallback=local)
 
 
@@ -200,6 +208,14 @@ def traffic_atc(engine) -> "AtcLink":
                 return icao, a.departure_runway, "takeoff"
         return None
 
+    def user_arrival() -> tuple[str, str] | None:
+        """In the air for the destination with a runway given: (airport, runway end)."""
+        st = engine.state
+        own, dest, runway = st.aircraft, st.flight.destination, st.assignments.arrival_runway
+        if own is None or own.on_ground or not dest or not runway or engine.geometry(dest) is None:
+            return None
+        return dest, runway
+
     def reserved() -> list[tuple[float, float]]:
         out = []
         if (gate := engine.assigned_gate_position()) is not None:
@@ -217,6 +233,9 @@ def traffic_atc(engine) -> "AtcLink":
         own = engine.state.aircraft
         return engine.traffic_call(callsign, kind, icao, runway, own.t if own is not None else 0.0, **more)
 
+    def hears(kind: str, icao: str) -> bool:
+        return engine.traffic_heard(kind, icao)
+
     def managed(ids: set[int]) -> None:
         engine.managed_traffic = ids
 
@@ -232,9 +251,10 @@ def traffic_atc(engine) -> "AtcLink":
         return engine.closed_taxiways(icao)
 
     return AtcLink(user_runway=user_runway, reserved=reserved, say=say,
-                   destination=lambda: engine.state.flight.destination or "", call=call, managed=managed,
+                   destination=lambda: engine.state.flight.destination or "", call=call, hears=hears, managed=managed,
                    runway_in_use=runway_in_use, runway_for=runway_for, closed=closed,
-                   user_callsign=lambda: str(engine.state.flight.callsign.ident) if engine.state.flight.callsign else "")
+                   user_callsign=lambda: str(engine.state.flight.callsign.ident) if engine.state.flight.callsign else "",
+                   user_arrival=user_arrival)
 
 
 _OPS = None
@@ -287,7 +307,8 @@ def start_traffic(cfg: Config, engine, source: SimSource, bus):
     t = cfg.traffic
     settings = TrafficSettings(radius_nm=t.radius_nm, max_live=t.max_live, parked=t.parked, max_parked=t.max_parked,
                                parked_fill=t.parked_fill,
-                               atc_control=t.atc_control and engine is not None, fill_gates=t.fill_gates,
+                               atc_control=t.atc_control and engine is not None, gates=t.gates, max_gates=t.max_gates,
+                               ai_jetways=t.ai_jetways, ground_vehicles=t.ground_vehicles,
                                live_delay_s=t.live_delay_s)
     manager = TrafficManager(settings, traffic_atc(engine) if engine is not None else AtcLink(), seed=cfg.atc.seed)
     log.info("Traffic: LocalTC's own (live flights within %.0f nm, parked aircraft %s, ATC %s)",
@@ -375,7 +396,10 @@ def start_ground(cfg: Config, engine, source, bus, backend, get_cabin):
                     airline=lambda: _airline_name(engine),
                     request_gate=lambda label: engine.request_gate(engine.state.flight.destination, label),
                     locale=lambda airport: accent(airport or engine.state.flight.origin), relay=relay)
-    talked = crew_language(cfg.crew.language)  # the pilot's language: theirs too
+    from localtc.languages import radio_language
+
+    # The pilot's language: theirs too (the copilot's, else the radio's: the ramp talks with you in it).
+    talked = crew_language(cfg.crew.language) or crew_language(radio_language(cfg))
     crew = RampCrew(link, verbosity=g.verbosity, wait_for_clearance=g.wait_for_clearance, seed=int(time.time()) % 100000,
                     language=talked.code if talked is not None else "")
     model = None
@@ -430,18 +454,25 @@ async def local_model(cfg: Config, source: SimSource, *, behind_cloud: bool = Fa
     if not status.has(llm.model):
         say("Ollama has no model %r: using the grammar only. Run: ollama pull %s", llm.model, llm.model)
         return None
-    if behind_cloud:
-        # Only a last resort behind the cloud: not loaded (a minute of the CPU and 2.4 GB) until a call needs it.
-        log.info("Local language model %s behind the cloud: loaded only if every cloud service fails", llm.model)
-        return backend
-    # Loaded somewhere else than asked (CPU only switched on or off since): out, so it loads again where it should.
     placed = await asyncio.to_thread(backend.placement)
-    if placed is not None and placed.gpu == llm.cpu_only and not _WARMING.locked():
+    if behind_cloud:
+        # Only a last resort behind the cloud: not loaded (a minute of the CPU and 2.4 GB) until a call needs it,
+        # and then on the CPU: loaded onto the graphics card mid-flight, it took the memory the sim was using (the sim
+        # froze within a second and closed a minute later). Already on the card, it stays there.
+        backend.cpu_only = llm.cpu_only or placed is None or not placed.gpu
+        log.info("Local language model %s behind the cloud: loaded only if every cloud service fails%s", llm.model,
+                 ", on the CPU" if backend.cpu_only and placed is None else "")
+        return backend
+    backend.cpu_only = await asyncio.to_thread(_on_the_cpu, llm, placed, status.sizes.get(llm.model)
+                                               or status.sizes.get(f"{llm.model}:latest") or 0)
+    # Loaded somewhere else than it should be (CPU only switched on or off since, the card's room changed): out, so it
+    # loads again where it should.
+    if placed is not None and placed.gpu == backend.cpu_only and not _WARMING.locked():
         log.info("Language model is loaded %s; reloading it %s", "on the graphics card" if placed.gpu else "on the CPU",
-                 "on the CPU only" if llm.cpu_only else "where Ollama puts it")
+                 "on the CPU only" if backend.cpu_only else "where Ollama puts it")
         await asyncio.to_thread(backend.unload)
     # A daemon thread, not the default executor: exit mustn't wait for a slow first load.
-    wait_s = llm.timeout_s * (2.0 if llm.cpu_only else 1.0)  # as build_engine sets it
+    wait_s = llm.timeout_s * (2.0 if backend.cpu_only else 1.0)  # as build_engine sets it
     threading.Thread(target=warm_up, args=(backend, status), kwargs={"wait_s": wait_s, "patience_s": llm.patience_s,
                                                                   "beyond_facts": llm.beyond_facts},
                      name="llm-warm-up", daemon=True).start()
@@ -450,6 +481,31 @@ async def local_model(cfg: Config, source: SimSource, *, behind_cloud: bool = Fa
 
 
 _WARMING = threading.Lock()  # held while a warm-up loads the model
+
+
+def _on_the_cpu(llm: LlmConfig, placed, model_bytes: int) -> bool:
+    """Where the model should load: on the CPU when asked to, or when the graphics card hasn't the room for it and the
+    sim's reserve (``[llm] vram_check``: a model loaded into the memory the sim was about to need froze the sim, and a
+    warm-up on a full card held it at 7 fps). Already on the card: it stays (no new load). Can't tell: the card."""
+    if llm.cpu_only:
+        return True
+    if placed is not None and placed.gpu or not llm.vram_check or not _local_ollama(llm.base_url):
+        return False
+    from localtc.llm import vram
+
+    found = vram.card()
+    room = vram.room_for(model_bytes, found)
+    if room is False and found is not None:
+        log.warning("The language model goes on the CPU: the graphics card has %.1f GB free of %.1f GB, and the model "
+                    "needs %.1f GB with %.1f GB left for the sim. Answers take longer. Frees up when the sim uses less "
+                    "(lower texture and terrain settings), or keep it on the card anyway: [llm] vram_check = false.",
+                    found.free / vram.GB, found.total / vram.GB, vram.need(model_bytes) / vram.GB,
+                    vram.reserve(found.total) / vram.GB, extra=CONSOLE)
+        return True
+    if found is not None:
+        log.info("Graphics card %s: %.1f GB free of %.1f GB, room for the language model", found.name,
+                 found.free / vram.GB, found.total / vram.GB)
+    return False
 
 
 def warm_up(backend, status=None, timeout_s: float = 180.0, *, wait_s: float | None = None,
@@ -524,7 +580,8 @@ def build_engine(cfg: Config, backend=None):  # noqa: C901
 
     llm = cfg.llm
     interpreter = phraser = None
-    slower = 2.0 if llm.cpu_only and getattr(backend, "cpu_only", False) else 1.0  # a CPU answers in about twice the time
+    # A CPU answers in about twice the time (the model put there by the setting or for want of room on the card).
+    slower = 2.0 if not getattr(backend, "rich", False) and getattr(backend, "cpu_only", False) is True else 1.0
     timeout_s = llm.timeout_s * slower
     budget_s = max(llm.budget_s, llm.timeout_s) * slower  # (a budget shorter than one call would cut every call short)
     if getattr(backend, "rich", False):  # the cloud: the call's time is shared out among its services
@@ -538,6 +595,9 @@ def build_engine(cfg: Config, backend=None):  # noqa: C901
                              beyond_facts=llm.beyond_facts,
                              patience_s=llm.patience_s)
     engine = AtcEngine(engine_config(cfg.flight, cfg.atc), interpreter=interpreter, phraser=phraser)
+    from localtc.languages import radio_language
+
+    engine.cfg.radio_language = radio_language(cfg)  # called in your language, ATC answers in it
     engine.cfg.await_transcripts = cfg.voice.enabled  # ATC waits for each spoken transmission's transcript
     engine.cfg.gate_radius_m = cfg.session.gate_radius_m
     # The airports' real gate names, from OpenStreetMap (cached; fetched in the background). LOCALTC_REAL_GATES=""
@@ -708,7 +768,8 @@ async def run_session(
                 from localtc.crew.personalities import get as copilot_personality
 
                 crew_backend = copilot_model(cfg, backend)
-                crew_wait = max(cfg.crew.timeout_s * (2.0 if cfg.llm.cpu_only else 1.0),
+                on_cpu = not getattr(crew_backend, "rich", False) and getattr(crew_backend, "cpu_only", False) is True
+                crew_wait = max(cfg.crew.timeout_s * (2.0 if on_cpu else 1.0),
                                 cfg.cloud.timeout_s if getattr(crew_backend, "rich", False) else 0.0)
                 crew_model = (CrewModel(crew_backend, mode="off" if cfg.crew.llm == "off" else cfg.crew.mode,
                                         timeout_s=crew_wait,
@@ -1161,17 +1222,22 @@ def voice_chain(cfg: Config, piper: object | None):
 
 
 def _warm_language(chain, code: str, sex: str) -> None:
-    """The voice of the copilot's language loaded at the start, not at its first line: loading took 8 s, the line ran
-    out of time for it, and Piper was rested for 30 s. Not where the voice library speaks it: Piper's pack is only
-    its stand-in there."""
-    if any(p.id == "kokoro" and p.speaks(code) and not p.ready() for p in chain.providers):
+    """The Piper voices of the language spoken loaded at the start, not at their first line: loading took 8 s, the line
+    ran out of time for it, and Piper was rested for 30 s. The copilot's first."""
+    from localtc.languages import language
+
+    if (lang := language(code)) is None:
         return
+    want = "F" if sex == "female" else "M"
     for p in chain.providers:
-        if p.id == "piper":
+        if p.id != "piper":
+            continue
+        for voice in dict.fromkeys((lang.voice_for(want)[0], *lang.voices)):
             try:
-                p.voice_of(code, "F" if sex == "female" else "M")
+                p.voice_of(code, want, voice)
             except Exception as exc:  # noqa: BLE001 - downloading, or none for the language: as at the line itself
-                log.info("The %s copilot voice isn't loaded yet (%s)", code, exc)
+                log.info("The %s voices aren't loaded yet (%s)", code, exc)
+                return
 
 
 def _warm_kokoro(chain) -> None:
@@ -1229,8 +1295,11 @@ async def start_tts(cfg: Config, bus: EventBus) -> VoiceOutput | None:
 
     who = copilot_personality(cfg.crew.personality)  # the copilot's voice: its personality's, or the setting's
     voice_sex, voice_pick = who.voice_sex(cfg.crew.voice_sex), who.voice_pick(cfg.crew.voice_pick)
-    if cfg.crew.language not in ("", "en"):
-        threading.Thread(target=_warm_language, args=(chain, cfg.crew.language, voice_sex), daemon=True,
+    from localtc.languages import language, radio_language
+
+    spoken = language(cfg.crew.language) or language(radio_language(cfg))
+    if spoken is not None:
+        threading.Thread(target=_warm_language, args=(chain, spoken.code, voice_sex), daemon=True,
                          name="piper-language").start()
     copilot_voice = crew_speaker(voice_sex, voice_pick, synth.speakers, t.voice) if synth else None
     sex = {"female": "F", "male": "M"}.get(voice_sex, "")
@@ -1258,33 +1327,96 @@ class VoiceInput:
         self.capture.close()
 
 
+WHISPER_CARD_WAIT_S = 90.0  # the graphics card's first words (loading included): longer than this, the CPU
+
+
+async def warm_whisper(transcriber, wait_s: float | None = None) -> float:
+    """Whisper loaded and run once, on a thread of its own that can't keep the app from closing. On the graphics card
+    it has ``WHISPER_CARD_WAIT_S``: a flight restarted to apply a setting hung at "Loading Whisper" there (the card's
+    first words never came back), and only closing the app and waiting got it going. Past that, the CPU for the rest of
+    this run, and the flight starts."""
+    wait_s = WHISPER_CARD_WAIT_S if wait_s is None else wait_s
+    loop = asyncio.get_running_loop()
+
+    def run(step=None) -> "asyncio.Future[float]":
+        done: asyncio.Future[float] = loop.create_future()
+
+        def work() -> None:
+            try:
+                seconds = (step or transcriber.warm_up)()
+                result = lambda: done.done() or done.set_result(seconds)  # noqa: E731
+            except BaseException as exc:  # noqa: BLE001 - handed to the flight's start
+                result = lambda: done.done() or done.set_exception(exc)  # noqa: E731
+            try:
+                loop.call_soon_threadsafe(result)
+            except RuntimeError:
+                pass  # the flight gave up on it long ago (the CPU took over) and has ended: nobody is waiting
+
+        threading.Thread(target=work, name="localtc-whisper-warm-up", daemon=True).start()
+        return done
+
+    if transcriber.choice.device != "cuda":
+        return await run()
+    # The model downloaded and loaded first, however long that takes: only the card's first words are timed. A first
+    # start that downloaded the model, or a slow card loading it, was over the 90 s and put on the CPU every time
+    # ("the startup always says Whisper isn't on the graphics card, and it settles on the CPU").
+    loaded_in = 0.0
+    if hasattr(transcriber, "load"):
+        def load() -> float:
+            started = time.monotonic()
+            transcriber.load()
+            return time.monotonic() - started
+
+        loaded_in = await run(load)
+        if transcriber.choice.device != "cuda":
+            return loaded_in + await run()  # (the card failed loading it: the CPU's own already)
+    try:
+        return loaded_in + await asyncio.wait_for(asyncio.shield(run()), wait_s)
+    except asyncio.TimeoutError:
+        transcriber.to_cpu(f"no words from it in {wait_s:.0f} s")
+        log.warning("Whisper on the graphics card didn't answer in %.0f s: the CPU for this flight (restart the app to "
+                    "try the card again)", wait_s, extra=CONSOLE)
+        return loaded_in + await run()
+
+
 async def start_voice(cfg: Config, bus: EventBus, source: SimSource, recorder, engine) -> VoiceInput:
     """Microphone, Whisper and the push-to-talk switch for a session."""
     from localtc.stt.audio import AudioCapture
     from localtc.stt.service import VoiceService
     from localtc.stt.whisper import WhisperTranscriber
 
-    from localtc.languages import language
+    from localtc.languages import language, radio_language
     from localtc.models import radio_model, whisper_model
 
     v = cfg.voice
     talked = language(cfg.crew.language) if cfg.crew.enabled else None  # the copilot talked to in another language
-    transcriber = WhisperTranscriber(radio_model(cfg) if talked is not None else v.model, device=v.device,
+    on_radio = radio_language(cfg)  # ATC called in your language answers in it
+    multilingual = talked is not None or bool(on_radio)
+    transcriber = WhisperTranscriber(radio_model(cfg) if multilingual else v.model, device=v.device,
                                      compute_type=v.compute_type, models_dir=v.models_dir or None, beam_size=v.beam_size)
     talked_to = transcriber
-    if talked is not None and whisper_model(cfg) != radio_model(cfg):  # the copilot's language: a model of its own
+    if multilingual and whisper_model(cfg) != radio_model(cfg):  # your language: a model of its own
         talked_to = WhisperTranscriber(whisper_model(cfg), device=v.device, compute_type=v.compute_type,
                                        models_dir=v.models_dir or None, beam_size=v.beam_size)
         log.info("Loading %s ...", talked_to.description, extra=CONSOLE)
-        await asyncio.to_thread(talked_to.warm_up)
+        await warm_whisper(talked_to)
     log.info("Loading %s ...", transcriber.description, extra=CONSOLE)
-    seconds = await asyncio.to_thread(transcriber.warm_up)
+    seconds = await warm_whisper(transcriber)
     log.info("%s ready (%.1f s)", transcriber.description, seconds, extra=CONSOLE)
+    if v.device == "cuda" and transcriber.choice.device != "cuda":
+        # The graphics card picked, and Whisper on the CPU: said why, where the pilot reads it ("the settings say the
+        # card, and it settles on the CPU" was all a pilot could tell).
+        from localtc.stt.whisper import card_failed, cuda_libraries
+
+        why = "its graphics card part isn't installed (Quick Settings, AI & models, Models: \"Whisper on your " \
+            "graphics card\", Download)" \
+            if not cuda_libraries() else f"the graphics card failed it ({card_failed() or 'no NVIDIA card found'})"
+        log.warning("Whisper is on the CPU, not the graphics card: %s", why, extra=CONSOLE)
     if transcriber.stand_in_for:
         log.warning("Whisper %s couldn't be downloaded (no connection to Hugging Face or its mirror): using Whisper "
                     "%s, already on this PC, for this flight", transcriber.stand_in_for, transcriber.choice.model,
                     extra=CONSOLE)
-    capture =AudioCapture(v.input_device or None, pre_roll_s=v.pre_roll_ms / 1000, gain=cfg.mixer.mic_gain)
+    capture = AudioCapture(v.input_device or None, pre_roll_s=v.pre_roll_ms / 1000, gain=cfg.mixer.mic_gain)
     capture.start()
     log.info("Microphone: %s%s", capture.name, "" if v.input_device else " (the system default input)", extra=CONSOLE)
     hints = None
@@ -1298,7 +1430,9 @@ async def start_voice(cfg: Config, bus: EventBus, source: SimSource, recorder, e
         hints = lambda: ramp if on_ramp(engine.state.comms.tuned_mhz, engine.ramp_mhz or 0.0) else flight_hints(engine)  # noqa: E731
     service = VoiceService(bus, source.clock.now, transcriber, capture, recorder=recorder, hints=hints,
                            vocabulary=v.vocabulary, tail_s=v.tail_ms / 1000,
-                           intercom_language=talked.code if talked is not None else "", intercom_transcriber=talked_to)
+                           intercom_language=talked.code if talked is not None else "", intercom_transcriber=talked_to,
+                           radio_language=on_radio,
+                           radio_language_chosen=(cfg.atc.language or "").lower() not in ("", "auto", "en", "off", "english"))
     if engine is not None:
         # On a VATSIM/IVAO controller's frequency the pilot talks to them through the network's client: not transcribed.
         service.skip_radio = lambda: getattr(engine, "online_muted", False)

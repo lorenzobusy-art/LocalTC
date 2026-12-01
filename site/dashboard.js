@@ -28,13 +28,14 @@ function show(which) {
 
 // --- the sections: the sidebar picks one; the address bar's #hash remembers it --------------------------------
 
-const PAGES = ["tracker", "logbook", "stats", "replay", "wrapped", "download", "support", "account"];
+const PAGES = ["tracker", "logbook", "stats", "replay", "wrapped", "download", "support", "account", "admin"];
 let page = null;
+let isAdmin = false;  // the server's ADMINS: the Admin page (admin.js); the server checks every call again
 
 function go(name, { push = false } = {}) {
   const [base, id] = (name || "").split("/");  // "replay/<flight id>": a flight to rewatch
   const hash = (base === "replay" || base === "wrapped") && id ? `${base}/${id}` : base;
-  name = PAGES.includes(base) && (base !== "replay" || id) ? base : "tracker";
+  name = PAGES.includes(base) && (base !== "replay" || id) && (base !== "admin" || isAdmin) ? base : "tracker";
   if (push && `#${hash}` !== location.hash) history.pushState(null, "", `#${name === base ? hash : name}`);
   page = name;
   for (const p of PAGES) $(`#${p}`).hidden = p !== name;
@@ -47,6 +48,7 @@ function go(name, { push = false } = {}) {
   if (name === "wrapped") Wrapped.open(id);
   if (name === "stats") Stats.open();
   if (name === "download") Download.open();
+  if (name === "admin") Admin.open();
   document.title = `${$(`#${name}-h`).textContent} | LocalTC`;
   // The tracker's connection is only open while it's on screen: the app sends the position for no one otherwise.
   if (name === "tracker") Tracker.start(); else Tracker.stop();
@@ -136,6 +138,9 @@ async function load() {
   } catch { /* storage off */ }
   document.querySelectorAll(".who-email").forEach((el) => { el.textContent = me.email; });
   $("#display-name").value = me.display_name || "";
+  isAdmin = !!me.admin;
+  $("#side-admin").hidden = !isAdmin;
+  liveChoices(me);
   $("#s-from").textContent = me.email;
   devices(me.sessions);
   go(location.hash.slice(1));
@@ -251,6 +256,44 @@ $("#name-form").onsubmit = async (e) => {
     status.classList.add("error");
   }
 };
+
+// Live Flights (localtc.tech/live): the same choices as the app's Settings, Account. The server decides, and turning
+// it off takes the flight off the map at once.
+function liveChoices(me) {
+  const mode = me.live_share || "off";
+  const radio = document.querySelector(`input[name="live-share"][value="${mode}"]`);
+  if (radio) radio.checked = true;
+  $("#live-hide-route").checked = !!me.live_hide_route;
+  $("#live-hide-name").checked = !!me.live_hide_name;
+  $("#live-delay").value = String(me.live_delay_min || 0);
+  $("#live-stop").hidden = mode === "off";
+  const status = $("#live-status");
+  status.classList.toggle("error", !!me.live_blocked);
+  status.textContent = me.live_blocked ? "Sharing on Live Flights has been turned off for this account."
+    : me.live_paused ? "Live Flights is paused for everyone right now."
+    : mode === "off" ? "Not sharing." : mode === "flight" ? "Sharing the next or current flight, then off again." : "Sharing every flight.";
+  document.querySelectorAll("#live-form input, #live-form select, #live-form button").forEach((el) => { el.disabled = !!me.live_blocked; });
+}
+
+async function saveLive(body) {
+  const status = $("#live-status");
+  try {
+    liveChoices(await api("PATCH", "/v1/me", body));
+  } catch (err) {
+    status.textContent = err.message;
+    status.classList.add("error");
+  }
+}
+
+$("#live-form").onsubmit = (e) => {
+  e.preventDefault();
+  saveLive({
+    live_share: document.querySelector('input[name="live-share"]:checked')?.value || "off",
+    live_hide_route: $("#live-hide-route").checked, live_hide_name: $("#live-hide-name").checked,
+    live_delay_min: Number($("#live-delay").value),
+  });
+};
+$("#live-stop").onclick = () => saveLive({ live_share: "off" });
 
 $("#del-form").onsubmit = async (e) => {
   e.preventDefault();

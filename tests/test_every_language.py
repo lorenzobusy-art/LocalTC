@@ -322,7 +322,7 @@ def test_every_ramp_line_is_there_and_fills_in(code):
         assert "{" not in table.line(key, **values)
         assert table.in_language(key)
     assert not table.in_language("set_brake")  # the headset's calls stay as they are
-    assert set(words.NAMES[code]) == set(lines.SPOKEN) and code in words.TERMS and set(words.WHY[code]) == {"never_opened", "missing", "disabled", "no_change", "ambiguous"}
+    assert set(words.NAMES[code]) == set(lines.SPOKEN) and code in words.TERMS and set(words.WHY[code]) == set(__import__("localtc.ground.crew", fromlist=["WHY"]).WHY)
 
 
 @pytest.mark.parametrize("code", sorted(foreign.WORDS))
@@ -462,9 +462,10 @@ def test_the_copilot_works_in_every_language_with_no_model(code):
 
 
 def test_polish_is_spoken_by_its_own_pack():
-    from localtc.tts.library import NATIVE
+    from localtc.languages import LANGUAGES
 
-    assert "pl" not in NATIVE
+    pl = LANGUAGES["pl"]  # the copilot's voices: Polish ones (the library's Spanish voices read it worse)
+    assert not pl.pool("F")[0].startswith("kokoro:") and not pl.pool("M")[0].startswith("kokoro:")
 
 
 

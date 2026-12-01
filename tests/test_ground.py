@@ -562,7 +562,12 @@ def test_stop_the_push():
     c.heard("pushback", 1.0)
     c.tick(1.0)
     out = c.heard("stop the push", 2.0)
-    assert any("Set parking brake" in s for s in said(out))
+    # "Stopping the push" only once GSX has stopped it: said first, it came with "the tug won't stand down" when GSX had
+    # no way to stop it yet, and the push went on.
+    assert not any("parking brake" in s for s in said(out))
+    c.state = state_with(c, services=c.state.services, menu=Menu("Activate Services at LSZH", ("Request Boarding",)))
+    out = c.tick(3.0)
+    assert said(out) and "tug" in said(out)[0].lower() and not any("parking brake" in s for s in said(out))
 
 
 # --- gates -----------------------------------------------------------------------------------------------------------
@@ -1146,8 +1151,13 @@ def test_every_english_call_opens_ground_to_cockpit():
     from localtc.ground.service import _on_the_air
     from localtc.sim_api import RampSpeech
 
+    from localtc.ground.service import _OPENERS
+
     line = _on_the_air(RampSpeech(t=0.0, text="Ground power's on.", speaker="Ramp", channel="radio"))
-    assert line.text == "Ground to cockpit. Ground power's on."
+    assert any(line.text == f"{o}. Ground power's on." for o in _OPENERS)
+    openers = {_on_the_air(RampSpeech(t=0.0, text=f"Line {i}.", speaker="Ramp", channel="radio")).text.split(".")[0]
+               for i in range(40)}
+    assert "Ground to cockpit" in openers and len(openers) > 1  # mostly that, not always
     assert _on_the_air(line).text == line.text
     assert _on_the_air(RampSpeech(t=0.0, text="Strom ist da.", speaker="Ramp", channel="radio", language="de")).text == "Strom ist da."
 
@@ -1647,3 +1657,32 @@ def test_boarding_asked_for_ahead_of_the_plan_starts_with_the_reason_for_the_cab
                                   "waive": staticmethod(waived.append)})()
     said = c.called_by_cabin("Boarding", 0.0)
     assert said == "Boarding has to wait for catering." and c._queue == ["Boarding"] and waived == ["Boarding"]
+
+
+def test_two_asks_joined_by_and_lets_are_two():
+    """"Let's get jetway disconnected and let's get some icing": the jetway went, and the de-icing was never asked for
+    (the "disconnect" taken for both, and "icing" no word for it)."""
+    from localtc.ground.grammar import parse
+
+    asks = parse("Let's get jetway disconnected and let's get some icing.")
+    assert [(a.action, a.services) for a in asks] == [("off", ("OperateJetways",)), ("request", ("DeIce",))]
+    assert [(a.action, a.services) for a in parse("disconnect the GPU and get the stairs")] == \
+        [("off", ("GPU",)), ("request", ("OperateStairs",))]
+    assert [(a.action, a.services) for a in parse("cancel catering and fuel")] == [("cancel", ("Catering", "Refueling"))]
+    assert parse("any icing conditions expected?") == ()
+
+
+def test_a_brake_message_while_rolling_back_isnt_the_push_over():
+    """Three seconds into the push, rolling back at 1.3 kt: "Cleared to start engines" and, in the same breath,
+    "Pushback complete. Set parking brake" (GSX's words then were about the brake). Over only once it's stopped."""
+    crew = _push_crew()
+    crew.observe(_own(brake=True))
+    crew.update(_gsx_state(message="Release parking brake"), 1.0)
+    crew.observe(_own(brake=False))
+    crew.update(_gsx_state(message="Release parking brake"), 2.0)
+    crew.observe(_own(brake=False, gs=1.3))
+    said = " ".join(s.text for s in crew.update(_gsx_state(message="Do not set the parking brake"), 3.0) if hasattr(s, "text"))
+    assert "start" in said and "complete" not in said
+    crew.observe(_own(brake=False, gs=0.0))
+    said = " ".join(s.text for s in crew.update(_gsx_state(message="Set parking brake"), 30.0) if hasattr(s, "text"))
+    assert "parking brake" in said

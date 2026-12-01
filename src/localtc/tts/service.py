@@ -24,7 +24,7 @@ import numpy as np
 
 from localtc.bus import EventBus
 from localtc.dsp.cabin import boarding_music, chime, in_person_effect, interphone_effect, pa_effect
-from localtc.dsp.clips import CLIPS, clip_id
+from localtc.dsp.clips import CLIPS, LONG_S, clip_id
 from localtc.dsp.radio import clean, intercom_effect, key_sound, radio_effect
 from localtc.sim_api import (
     AtcTransmission,
@@ -152,7 +152,7 @@ class VoiceOut:
             return persona_for(PILOT_SPEAKER_SALT, "copilot", sex=self.crew_sex, pick=self.crew_pick,
                                piper_speaker=self.crew_speaker, pace=self.crew_pace, expressive=self.crew_expressive,
                                locale=self.crew_locale if self.regional else "", language=language)
-        return persona_for(key, role, manner=manner, locale=locale if self.regional else "")
+        return persona_for(key, role, manner=manner, locale=locale if self.regional or language else "", language=language)
 
     async def _watch_radio(self) -> None:
         async for ev in self._radio:
@@ -222,7 +222,7 @@ class VoiceOut:
         locale = getattr(ev, "locale", "")
         if isinstance(ev, AtcTransmission):
             await self.say(ev.spoken or ev.text, self.persona(shift_key(ev.station, self.shift), "atc",
-                           manner=ev.manner or ev.controller or "atc", locale=locale), "atc", keep=clip_id(ev),
+                           manner=ev.manner or ev.controller or "atc", locale=locale, language=ev.language), "atc", keep=clip_id(ev),
                            station=ev.station)
         elif isinstance(ev, RadioChatter):  # somebody else on the frequency: the station's voice, or the other crew's
             if ev.radio == 2:
@@ -236,7 +236,7 @@ class VoiceOut:
                                station=ev.station, channel="chatter", strength=_spread(ev.callsign, SIGNAL, "signal"),
                                cabin=_spread(ev.callsign, CABIN, "cabin"))
         elif isinstance(ev, Transcript) and ev.source == "copilot" and self.copilot and ev.text:
-            await self.say(ev.text, self.persona("", "copilot"), "pilot", keep=clip_id(ev))
+            await self.say(ev.text, self.persona("", "copilot", language=ev.language), "pilot", keep=clip_id(ev))
         elif isinstance(ev, CrewSpeech) and (ev.spoken or ev.text):
             # The copilot is one person: talking with you in another language, its English callouts are in that voice too.
             await self.say(ev.spoken or ev.text, self.persona("", "copilot", language=ev.language or self.crew_language),
@@ -380,16 +380,22 @@ class VoiceOut:
         if ev.chime:
             self.player.play(Clip(chime(rate, ev.chime), rate, "chime"))
         kind = {"pa": "pa", "interphone": "interphone"}.get(ev.channel, "deck")
+        kept: list[Any] = []
         for sentence in sentences(ev.spoken or ev.text):
             async with self._lock:
                 speech = await asyncio.to_thread(self.voices.speak, sentence, who, local=True)
             if speech is None:
-                return  # nobody could say it: text only
+                break  # nobody could say it: text only
             effect = {"pa": pa_effect, "interphone": interphone_effect}.get(kind, in_person_effect)
             audio = effect(speech.audio, speech.rate)
             self.player.play(Clip(audio, speech.rate, kind))
             log.info("Cabin %s as %s (%s %s, %.1f s)", kind, who.key, speech.provider, speech.voice,
                      len(speech.audio) / speech.rate)
+            if not kept or rate == speech.rate:  # (one rate: a voice changing its rate mid-way is left out)
+                kept.append(audio)
+                rate = speech.rate
+        if kept and CLIPS.enabled:  # (to play again from the radio log, the whole announcement)
+            await asyncio.to_thread(CLIPS.put, clip_id(ev), np.concatenate(kept), rate, LONG_S)
 
     def _cabin_sound(self, ev: CabinSound) -> None:
         rate = 22050
@@ -428,6 +434,9 @@ class VoiceOut:
             if index not in clips:
                 who = self.persona(f"{ev.station} ATIS", "atis", locale=ev.locale)
                 clips[index] = await asyncio.to_thread(self.render, texts[index], who, "atis")
+                first = clips[index]
+                if index == 0 and first is not None and CLIPS.enabled:  # (to play again from the radio log)
+                    await asyncio.to_thread(CLIPS.put, clip_id(ev), first.audio, first.rate, LONG_S)
             clip = clips[index]
             turn += 1
             if clip is None:

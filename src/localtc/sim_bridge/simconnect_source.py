@@ -46,6 +46,7 @@ from localtc.sim_api import (
     SetAiVar,
     NudgeVar,
     SpawnAiAircraft,
+    SpawnVehicle,
     RemoveAiAircraft,
     EnumerateModels,
     AiObjectAssigned,
@@ -153,6 +154,9 @@ MSFS_2024 = 12
 
 OPEN_TIMEOUT_S = 10.0
 POLL_INTERVAL_S = 0.005
+# A pause shorter than this is no pause: the Bluebird 757's EFB (an MSFS 2020 aircraft in 2024) pauses the sim for a
+# tenth of a second at every touch, and each one was "sim paused, sim unpaused" in the log and held ATC's calls.
+PAUSE_SETTLE_S = 1.0
 
 _STOP = object()
 
@@ -199,6 +203,8 @@ class SimConnectSource:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._queue: asyncio.Queue | None = None
         self._frames, self._frames_fps, self._frames_t = 0, 0.0, -1e9
+        self._pause_held: SimLifecycle | None = None  # a pause not yet long enough to be one (PAUSE_SETTLE_S)
+        self._pause_out = False  # a pause was passed on, and its unpause is still to come
         self._ready: asyncio.Future[SessionInfo] | None = None
         # Owned by the bridge thread:
         self._open: OpenInfo | None = None
@@ -322,6 +328,7 @@ class SimConnectSource:
         self._simvar_definitions: dict[str, int] = {}
         self._nudges: dict[int, list[float]] = {}  # an encoder's definition -> the amounts still to add (NudgeVar)
         self._nudge_at: dict[int, tuple[float, float]] = {}  # ... -> its value as read and added to, the next write
+        self._nudge_wait: dict[int, float] = {}  # ... -> when the next amount goes, once the counter's read again
         # The copilot's hands do one thing at a time: knobs turned and clickspots clicked in turn (TurnKnob,
         # ClickSequence), the one in hand with its variable's definition (a knob) or its clicks still to send.
         self._hands: deque[SimCommand] = deque()
@@ -464,7 +471,27 @@ class SimConnectSource:
                     self._request_airport(dll, handle, self._nearest_to_fetch)
                     self._nearest_to_fetch = None
                 self._expire_assemblers()
+                self._settle_pause()
             self._stop.wait(POLL_INTERVAL_S)
+
+    def _on_lifecycle(self, event: SimLifecycle) -> None:
+        """Pauses wait PAUSE_SETTLE_S before they're passed on; one undone sooner never happened."""
+        if event.kind == "paused":
+            if not self._pause_out and self._pause_held is None:
+                self._pause_held = event
+            return  # (already paused: another flag of the same pause)
+        if event.kind == "unpaused":
+            if self._pause_held is not None:
+                self._pause_held = None  # a blink: neither half goes out
+                return
+            self._pause_out = False
+        self._emit(event)
+
+    def _settle_pause(self) -> None:
+        held, now = self._pause_held, self._clock.now()
+        if held is not None and now - held.t >= PAUSE_SETTLE_S:
+            self._pause_held, self._pause_out = None, True
+            self._emit(replace(held, t=now))  # (in time with what's gone out since)
 
     def _handle(self, buf: bytes) -> bool:
         """Handle one message; returns False when the sim has quit."""
@@ -490,7 +517,7 @@ class SimConnectSource:
                 self._frames, self._frames_fps, self._frames_t = 0, 0.0, t
         elif isinstance(msg, EventInfo):
             if (event := _lifecycle_event(msg, t)) is not None:
-                self._emit(event)
+                self._on_lifecycle(event)
         elif isinstance(msg, ObjectData):
             self._on_data(msg, t)
         elif isinstance(msg, FacilityData):
@@ -583,6 +610,8 @@ class SimConnectSource:
             elif isinstance(command, SetAiVar):
                 self._set_ai_var(dll, handle, command)
             elif isinstance(command, SpawnAiAircraft):
+                if command.kind == "parked_atc" and (self._sim_major < MSFS_2024 or not command.airport):
+                    command = replace(command, kind="parked")  # (MSFS 2020: placed where it was meant to be)
                 if command.kind == "parked":
                     self._ai_spawned[command.request_id] = command
                     if len(self._ai_spawned) > 200:  # never answered: forgotten
@@ -593,9 +622,15 @@ class SimConnectSource:
                                   flight_number=command.flight_number, lat=command.lat, lon=command.lon,
                                   alt_ft=command.alt_ft, heading=command.heading, on_ground=command.on_ground,
                                   airspeed_kt=command.airspeed_kt, plan=command.plan, plan_position=command.plan_position,
-                                  **extra)
+                                  airport=command.airport, **extra)
                 except (SimConnectError, AttributeError) as exc:
                     log.warning("Traffic control couldn't create %s: %s", command.tail or command.title, exc)
+            elif isinstance(command, SpawnVehicle):
+                try:
+                    dll.ai_create_object(handle, command.request_id, command.title, lat=command.lat, lon=command.lon,
+                                         heading=command.heading)
+                except (SimConnectError, AttributeError) as exc:
+                    log.info("Traffic: couldn't create the vehicle %s: %s", command.title, exc)
             elif isinstance(command, AiTrack):
                 self._track_ai(dll, handle, command)
             elif isinstance(command, AiLights):
@@ -909,7 +944,7 @@ class SimConnectSource:
             log.warning("Copilot couldn't turn %s: %s", command.name, exc)
 
     def _on_nudge(self, define_id: int, value: float) -> None:
-        self._nudge_at[define_id] = (value, 0.0)
+        self._nudge_at[define_id] = (value, self._nudge_wait.pop(define_id, 0.0))
 
     def _nudge(self, dll: SimConnectApi, handle: int) -> None:
         """The counters read: add the next amount, each its own write a little apart (the add-on sees the counter
@@ -924,12 +959,21 @@ class SimConnectSource:
             if now < next_t:
                 continue
             value += deltas.pop(0)
-            self._nudge_at[define_id] = (value, now + NUDGE_GAP_S)
             try:
                 dll.set_data_on_sim_object(handle, define_id, OBJECT_ID_USER, struct.pack("<d", value))
+                if deltas:
+                    # The next amount from the counter as it is then, read again: the Fenix takes a turn and puts its
+                    # counter back, and "-600 then +17" written as one running total turned it down twice (FCU 0100).
+                    del self._nudge_at[define_id]
+                    self._nudge_wait[define_id] = now + NUDGE_GAP_S
+                    dll.request_data_on_sim_object(handle, KNOB_READ_REQUEST + define_id, define_id, OBJECT_ID_USER,
+                                                   Period.ONCE)
+                else:
+                    self._nudge_at[define_id] = (value, now + NUDGE_GAP_S)
             except SimConnectError as exc:
                 log.warning("Copilot couldn't turn an encoder: %s", exc)
                 self._nudges.pop(define_id, None)
+                self._nudge_at.pop(define_id, None)
 
     def _on_input_events(self, msg: InputEventList) -> None:
         for name, hash_, _kind in msg.events:

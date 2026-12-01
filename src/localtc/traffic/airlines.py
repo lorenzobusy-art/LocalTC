@@ -8,7 +8,7 @@ just off counts one. The hubs and the countries are a small list of the big ones
 
 from collections import Counter
 
-# The airlines based at the big airports (ICAO codes), the main one first.
+# Airline hubs
 HUBS: dict[str, tuple[str, ...]] = {
     "KATL": ("DAL",), "KDFW": ("AAL",), "KORD": ("UAL", "AAL"), "KDEN": ("UAL", "SWA", "FFT"), "KLAX": ("UAL", "AAL", "DAL", "SWA", "ASA"),
     "KJFK": ("JBU", "DAL", "AAL"), "KEWR": ("UAL",), "KSFO": ("UAL", "ASA"), "KSEA": ("ASA", "DAL"), "KIAH": ("UAL",),
@@ -24,21 +24,29 @@ HUBS: dict[str, tuple[str, ...]] = {
     "LPPT": ("TAP",), "LPPR": ("TAP", "RYR"), "LTFM": ("THY",), "LTFJ": ("PGT",), "EPWA": ("LOT",), "LKPR": ("CSA",),
     "OMDB": ("UAE", "FDB"), "OTHH": ("QTR",), "OMAA": ("ETD",), "OERK": ("SVA",), "OEJN": ("SVA",), "LLBG": ("ELY",),
     "HECA": ("MSR",), "FAOR": ("SAA",), "VHHH": ("CPA",), "RJTT": ("JAL", "ANA"), "RJAA": ("ANA", "JAL"),
-    "RKSI": ("KAL", "AAR"), "RCTP": ("EVA", "CAL"), "WSSS": ("SIA",), "VTBS": ("THA",), "ZBAA": ("CCA",),
+    "RKSI": ("KAL", "AAR", "JJA", "JNA", "TWB"), "RKSS": ("KAL", "AAR", "JJA", "JNA"),
+    "RKPK": ("ABL", "JJA", "JNA"), "RKPC": ("JJA", "KAL", "JNA", "TWB"), "RCTP": ("EVA", "CAL"), "WSSS": ("SIA",), "VTBS": ("THA",), "ZBAA": ("CCA",),
     "ZSPD": ("CES",), "ZGGG": ("CSN",), "VIDP": ("AIC", "IGO"), "VABB": ("AIC", "IGO"), "YSSY": ("QFA", "VOZ"),
     "YMML": ("QFA", "VOZ"), "NZAA": ("ANZ",), "SBGR": ("TAM", "GLO"), "SCEL": ("LAN",), "SKBO": ("AVA",),
     "SAEZ": ("ARG",), "MPTO": ("CMP",),
+    "KLGA": ("AAL",), "KSTL": ("SWA",), "KCVG": ("UAL",), "KIND": ("UAL",), "KSMF": ("UAL",), "KONT": ("UAL",),
+    "YBBN": ("QFA", "VOZ"), "YBCS": ("QFA", "VOZ"), "YBHM": ("QFA", "VOZ"), "YBNA": ("QFA", "VOZ"), "YBAS": ("QFA", "VOZ"),
+    "WIII": ("GIA", "BTK", "LNI", "CTV", "SJV", "SJY"), "WARR": ("LNI", "CTV", "BTK", "GIA", "SJV"),
+    "WADD": ("GIA", "BTK", "LNI", "CTV", "AWQ", "SJV"), "WIMM": ("LNI", "GIA", "BTK", "CTV", "SJV", "AWQ"),
+    "WAAA": ("LNI", "GIA", "BTK", "WON", "SJV"), "WIDD": ("LNI", "BTK", "CTV", "SJV"), "WAHI": ("BTK", "CTV", "LNI", "GIA"),
+    "SPJC": ("TAM", "GLO"), "SPIM": ("LAN",), "SPZO": ("AVA",), "SPQU": ("ARG",), "SPHI": ("CMP",),
 }
-# A country's own airlines, by the first letters of its airports' codes (the longest that fits).
+# country's own airlines
 COUNTRY: dict[str, tuple[str, ...]] = {
     "K": ("AAL", "DAL", "UAL", "SWA"), "PH": ("HAL",), "PA": ("ASA",), "C": ("ACA", "WJA"), "MM": ("AMX", "VOI"),
     "EG": ("BAW", "EZY"), "LF": ("AFR",), "EH": ("KLM",), "ED": ("DLH",), "LE": ("IBE", "VLG"), "LI": ("ITY",),
     "LS": ("SWR",), "LO": ("AUA",), "EB": ("BEL",), "EK": ("SAS",), "ES": ("SAS",), "EN": ("SAS", "NOZ"), "EF": ("FIN",),
     "EI": ("EIN", "RYR"), "LP": ("TAP",), "LT": ("THY", "PGT"), "EP": ("LOT",), "LK": ("CSA",), "OM": ("UAE", "ETD"),
     "OT": ("QTR",), "OE": ("SVA",), "LL": ("ELY",), "HE": ("MSR",), "FA": ("SAA",), "VH": ("CPA",), "RJ": ("JAL", "ANA"),
-    "RK": ("KAL",), "RC": ("EVA", "CAL"), "WS": ("SIA",), "VT": ("THA",), "Z": ("CCA", "CES", "CSN"), "VI": ("AIC", "IGO"),
+    "RK": ("KAL", "AAR", "JJA", "JNA", "TWB"), "RC": ("EVA", "CAL"), "WS": ("SIA",), "VT": ("THA",), "Z": ("CCA", "CES", "CSN"), "VI": ("AIC", "IGO"),
     "VA": ("AIC", "IGO"), "Y": ("QFA", "VOZ"), "NZ": ("ANZ",), "SB": ("TAM", "GLO"), "SC": ("LAN",), "SK": ("AVA",),
     "SA": ("ARG",), "MP": ("CMP",),
+    "WI": ("GIA", "LNI", "BTK", "CTV", "SJV", "SJY", "WON"), "WA": ("LNI", "GIA", "WON", "BTK", "SJV", "TGN"),
 }
 ROUTE_WEIGHT = 3.0  # a flight to or from here (its route known)
 NEAR_WEIGHT = 1.0  # one close by, its route not known

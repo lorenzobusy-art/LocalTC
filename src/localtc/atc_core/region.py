@@ -10,7 +10,7 @@ some vary with the day's pressure. They're close enough for how ATC words things
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 Style = Literal["faa", "icao"]
@@ -20,6 +20,9 @@ Style = Literal["faa", "icao"]
 class Region:
     style: Style
     transition_ft: int
+    # How English is said there, beyond FAA or ICAO (templates/dialect/<dialect>.toml): "uk", "au", "in", ... ""
+    # the style's own. Not part of what makes two regions the same: it changes the words, never what they mean.
+    dialect: str = field(default="", compare=False)
 
     @property
     def icao(self) -> bool:
@@ -27,7 +30,7 @@ class Region:
 
 
 FAA = Region("faa", 18000)
-CANADA = Region("faa", 18000)  # NAV CANADA's wording is close to the FAA's: altimeter in inches, "hold short"
+CANADA = Region("faa", 18000, "ca")  # NAV CANADA's wording is close to the FAA's: altimeter in inches, "hold short"
 ICAO_DEFAULT = Region("icao", 6000)
 
 # Location-indicator prefixes -> transition altitude (ICAO regions). Longest prefix wins.
@@ -38,7 +41,7 @@ TRANSITION_FT: dict[str, int] = {
     "LT": 10000, "LL": 15000, "OM": 13000, "OE": 13000, "OT": 13000, "OB": 13000, "OK": 13000,
     "Y": 10000, "NZ": 13000, "RJ": 14000, "RK": 14000, "RC": 11000, "VH": 9000, "WS": 11000, "VT": 11000,
     "Z": 9800, "V": 4000, "FA": 18000, "SB": 7000, "SC": 10000, "SA": 3000, "SK": 18000, "MM": 18500,
-    "MP": 18000, "TJ": 18000, "BI": 7000, "BG": 6000,
+    "MP": 18000, "TJ": 18000, "BI": 7000, "BG": 6000, "MD": 18000,  # (the Dominican Republic: as Puerto Rico's)
 }
 
 
@@ -53,8 +56,40 @@ def region_for(code: str | None) -> Region:
         return CANADA
     for size in (2, 1):
         if code[:size] in TRANSITION_FT:
-            return Region("icao", TRANSITION_FT[code[:size]])
-    return ICAO_DEFAULT
+            return Region("icao", TRANSITION_FT[code[:size]], dialect_for(code))
+    return Region("icao", ICAO_DEFAULT.transition_ft, dialect_for(code))
+
+
+# Location-indicator prefixes -> how the controllers there say things in English (templates/dialect/<code>.toml).
+# Longest prefix wins. The words change, the meaning and what's read back never do.
+DIALECTS: dict[str, str] = {
+    "C": "ca",
+    "EG": "uk", "EI": "uk", "LX": "uk", "FH": "uk", "SF": "uk", "TX": "uk",
+    "Y": "au", "NZ": "au", "AY": "au", "NF": "au",
+    "VA": "in", "VE": "in", "VI": "in", "VO": "in", "OP": "in", "VC": "in", "VG": "in", "VN": "in", "VR": "in",
+    "OM": "me", "OT": "me", "OB": "me", "OE": "me", "OK": "me", "OO": "me", "OJ": "me", "OL": "me", "OI": "me",
+    "OR": "me", "HE": "me", "LL": "me",
+    "Z": "cn", "VH": "cn", "VM": "cn", "RC": "cn",
+    "W": "asia", "VT": "asia", "VV": "asia", "VD": "asia", "VL": "asia", "VY": "asia", "RP": "asia", "RJ": "asia",
+    "RO": "asia", "RK": "asia",
+    "E": "eu", "L": "eu", "B": "eu",
+    "U": "ru",
+    "M": "latam", "S": "latam", "T": "latam",
+    "F": "africa", "H": "africa", "D": "africa", "G": "africa",
+}
+
+
+def dialect_for(code: str | None) -> str:
+    """The English the controllers at an airport or FIR speak: "uk" for EGLL, "au" for YSSY; "" the FAA's or ICAO's
+    own (the US, or nowhere in particular)."""
+    code = (code or "").upper()
+    code = CENTER_IDS.get(code.split("-")[0], code)
+    if not code or code[0] == "K" or code[:2] in ("PA", "PH", "PG", "PF", "PO", "PP", "TJ"):
+        return ""
+    for size in (2, 1):
+        if code[:size] in DIALECTS:
+            return DIALECTS[code[:size]]
+    return ""
 
 
 # Where English is spoken as a first language (or is the language of the radio there), the voice's English: a
@@ -86,11 +121,16 @@ ACCENTS: dict[str, str] = {
 }
 
 
+# The centres not named by their FIR (airspace/centers.json.gz): Tehran's sectors ("TEH-1N"), Ezeiza, Adria.
+CENTER_IDS = {"TEH": "OIIX", "BAIRES": "SAEF", "ADR": "LDZO"}
+
+
 def accent(code: str | None) -> str:
     """The voice ATC speaks English with at an airport or FIR: its English ("en-GB" for EGLL), or where English
     isn't the first language the region's own language ("de-DE" for EDDF: a German voice speaking English); "" not
     known (a voice of no region in particular)."""
     code = (code or "").upper()
+    code = CENTER_IDS.get(code.split("-")[0], code)
     for size in (2, 1):
         if code[:size] in ACCENTS:
             return ACCENTS[code[:size]]

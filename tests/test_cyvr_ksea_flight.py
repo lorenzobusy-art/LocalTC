@@ -11,6 +11,7 @@
   no go-around. And the gate was "B251".
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -69,7 +70,7 @@ def pending(instruction: str, **slots) -> PendingReadback:
 
 def test_a_taxi_for_the_departure_is_a_taxi(recorded):
     assert heard("Air Canada 8272. We'd like to get a taxi for the departure.", phase="PARKED").intent == "ready_to_taxi"
-    assert "taxi to runway 31" in answer_to(recorded, "get a taxi for the departure")
+    assert re.search(r"taxi (?:to )?runway 31", answer_to(recorded, "get a taxi for the departure"))
 
 
 def test_ground_never_sends_the_flight_to_tower_while_it_taxis(recorded):
@@ -101,7 +102,7 @@ def test_a_crossing_asked_for_is_a_crossing(recorded):
 ])
 def test_needing_more_time_gets_advise_when_ready(text, recorded):
     assert heard(text).intent == "need_time"
-    assert "advise when ready" in answer_to(recorded, text[:40])
+    assert re.search(r"advise when ready|call me when you're ready", answer_to(recorded, text[:40]))
 
 
 def test_no_takeoff_clearance_before_the_runway(recorded):
@@ -113,7 +114,8 @@ def test_no_takeoff_clearance_before_the_runway(recorded):
 
 def test_good_weather_in_the_us_is_the_visual(recorded):
     expected = [line for line in atc(recorded) if "expect" in line and "approach" in line]
-    assert expected and all("expect visual approach runway 34R" in line for line in expected), expected
+    # (either of ATC's wordings: "expect visual approach", "expect the visual approach")
+    assert expected and all(re.search(r"expect (the )?visual approach runway 34R", line) for line in expected), expected
     assert not [line for line in atc(recorded) if "visual" in line and "localizer" in line]
 
 

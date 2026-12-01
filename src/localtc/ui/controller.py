@@ -6,13 +6,16 @@ goes to threads, and model downloads report progress to the page as they go.
 """
 
 import asyncio
+import threading
 from contextlib import suppress
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 import zipfile
 from collections import deque
 from collections.abc import Callable
@@ -52,11 +55,14 @@ from localtc.sim_api import (
     AtcOperations,
     AtcThinking,
     AtcTransmission,
+    AtisBroadcast,
     BusEvent,
+    CabinSpeech,
     CrewSpeech,
     IntercomHeard,
     OwnshipState,
     RadioChatter,
+    RampSpeech,
     Transcript,
     PhaseChanged,
     IntercomPressed,
@@ -79,6 +85,9 @@ log = logging.getLogger(__name__)
 NETWORK_TRAFFIC_NM = 250.0  # the online network's pilots drawn on the Live Map this far around the flight
 RADIO_HISTORY = 400
 PANEL_LINES = 60  # the radio log's lines the sim's panel shows
+# The views that pop out into a window of their own, and the window's name for each.
+POPOUT_VIEWS = {"atc": "ATC", "map": "Live Map", "efb": "EFB", "lookup": "Airport Lookup", "logbook": "Logbook",
+                "settings": "Quick Settings"}
 COMPONENTS = ("ollama", "gpu", "webview2")  # installed from the app (localtc.components), as the models are
 OWN_EVERY_S = 0.25
 FLIGHT_EVERY_S = 1.0
@@ -93,6 +102,10 @@ FREQ_ORDER = list(FREQ_LABELS)
 def freq_label(kind: str) -> str:
     """A frequency's kind on the airport box: "GND", "PRE-TAXI" (never the sim's "CLEARANCE_PRETAXI")."""
     return FREQ_LABELS.get(kind, kind.upper().replace("_", " "))
+# Live Flights' phases (server/src/sky.ts PHASES) for the engine's.
+SKY_PHASES = {"PARKED": "parked", "PUSHBACK": "taxi", "TAXI_OUT": "taxi", "RUNWAY_HOLD": "taxi", "TAKEOFF": "takeoff",
+              "DEPARTURE": "climb", "CRUISE": "cruise", "ARRIVAL": "descent", "APPROACH": "approach", "LANDING": "landing",
+              "TAXI_IN": "landed"}
 DEPARTING = {"PARKED", "PUSHBACK", "TAXI_OUT", "RUNWAY_HOLD", "TAKEOFF", "DEPARTURE", "CRUISE"}
 STATUS_FROM_NM = 40.0  # the flight's status in the airport box this far from the departure ...
 STATUS_UNTIL_NM = 150.0  # ... until this close to the destination (then its frequencies and ATIS)
@@ -126,6 +139,10 @@ class AppController:
         self.live: LiveSession | None = None
         self.status, self.status_detail = "idle", ""
         self.radio: deque[dict] = deque(maxlen=RADIO_HISTORY)
+        # The sim's panel: the radio log's lines by number. Their times go back to 0 with each flight (and the app's
+        # own lines before it have none), so "newer than this time" lost lines.
+        self._radio_seq = 0
+        self._panel_radio: deque[tuple[int, dict]] = deque(maxlen=PANEL_LINES)
         self.own: dict | None = None
         self.traffic: list[dict] = []
         self.airports: dict[str, Any] = {}  # icao -> Airport seen this session
@@ -135,6 +152,8 @@ class AppController:
         self.online_view: dict = {}  # the online network's controllers, for the ATC tab (``_online``)
         self._network_shown = False  # the network's pilots are on the Live Map (``_network_traffic``)
         self.account_prompt = False
+        self.model_move: dict | None = None  # the new language model to ask about, once (models.model_move)
+        self.voice_update: dict | None = None  # new voices to ask about at the start (models.voice_update)
         self._notes: str | None = None  # this version's CHANGELOG section, read once for "what's new"
         self.traffic_control: dict | None = None  # EXPERIMENTAL traffic control's last status  # show the one-time account suggestion (after the third flight)
         self._task: asyncio.Task | None = None
@@ -150,6 +169,8 @@ class AppController:
         self.companion.set_route(route_view(self.plan))
         self.window_on_top: Callable[[bool], None] | None = None  # set by the app window (ui/__init__.py)
         self.window_show: Callable[[], None] | None = None  # the same: brings it to the front
+        # A view in a window of its own (ui/__init__.py, the app's window): (view, its name) -> opened
+        self.window_popout: Callable[[str, str], bool] | None = None
         self.companion_server: CompanionServer | None = None
         self.pilot = PilotRoutes(lambda: self.cfg, self.publish, hub=self.companion,
                                  on_signed_in=self._companion_on, on_signed_out=self._companion_off)
@@ -175,6 +196,7 @@ class AppController:
             (get, "panel"): self.api_panel,
             (post, "flight/start"): self.api_start,
             (post, "window/show"): self.api_window_show,
+            (post, "window/popout"): self.api_window_popout,
             (post, "flight/stop"): self.api_stop,
             (post, "flight/plan"): self.api_plan,
             (post, "flight/simbrief"): self.api_simbrief,
@@ -192,6 +214,8 @@ class AppController:
             (post, "radio/copilot"): self.api_copilot,
             (post, "radio/mute"): self.api_mute,
             (post, "account/prompt"): self.api_account_prompt,
+            (post, "models/move"): self.api_model_move,
+            (post, "voices/update"): self.api_voice_update,
             (get, "settings"): self.api_settings,
             (post, "settings"): self.api_save_settings,
             (get, "models"): self.api_models,
@@ -211,6 +235,8 @@ class AppController:
             (get, "zones"): self.api_zones,
             (get, "airport/layout"): self.api_layout,
             (get, "clip"): self.api_clip,
+            (post, "clip/play"): self.api_clip_play,
+            (post, "clip/stop"): self.api_clip_stop,
             (get, "logo"): self.api_logo,
             (get, "airports/search"): self.api_search,
             (get, "airports/around"): self.api_airports_around,
@@ -232,6 +258,9 @@ class AppController:
         logging.getLogger().addHandler(self._log_handler)
         loop.create_task(self._companion_on())
         loop.call_later(3.0, lambda: asyncio.ensure_future(self.pilot.recover(self._recording_now())))
+        loop.call_later(4.0, lambda: asyncio.ensure_future(self.pilot.refresh_sharing()))  # Live Flights' choices
+        loop.call_later(2.0, lambda: asyncio.ensure_future(self._ask_model_move()))
+        loop.call_later(2.5, lambda: asyncio.ensure_future(self._ask_voice_update()))
         self._discord_task = loop.create_task(self._discord_loop())
         if self.cfg.ui.updates != "off":
             loop.call_later(5.0, lambda: asyncio.ensure_future(self.updates.check()))  # after the window is up
@@ -396,6 +425,7 @@ class AppController:
             "version": __version__, "update": self.updates.view(), "update_skipped": self.cfg.ui.update_skipped,
             "coffee_clicked": self.cfg.ui.coffee_clicked,
             "account_prompt": self.account_prompt, "traffic_control": self.traffic_control,
+            "model_move": self.model_move, "voice_update": self.voice_update,
             "welcome": not self.cfg.ui.welcome_seen,
             # A new install: the setup guide (in place of the welcome notes, which it holds). Never on an install
             # that has seen the welcome already.
@@ -436,6 +466,77 @@ class AppController:
         except Exception as exc:  # noqa: BLE001 - a count not saved never spoils the end of a flight
             log.info("Couldn't save the flight count: %s", exc)
 
+    async def _ask_model_move(self) -> None:
+        """LocalTC's language model is Qwen3 1.7B now: a pilot who has Llama 3.2 3B (the one before) is asked, once,
+        whether to download the new one and whether to keep the old (models.model_move)."""
+        try:
+            state = await asyncio.to_thread(lambda: models._ollama(self.cfg).status())
+            self.model_move = models.model_move(self.cfg, state)
+        except Exception as exc:  # noqa: BLE001 - a question not asked spoils nothing
+            log.info("Couldn't check the language models: %s", exc)
+            return
+        if self.model_move is not None:
+            self._push_state()
+
+    async def api_model_move(self, args: dict) -> dict:
+        """The answer to ``model_move``: "remove" (Qwen3 1.7B, and Llama 3.2 3B removed once Qwen is in), "keep"
+        (Qwen3 1.7B, Llama 3.2 3B kept and still in the list) or "old" (staying with Llama 3.2 3B). Asked once,
+        whatever the answer."""
+        choice = str(args.get("choice") or "")
+        if choice not in ("remove", "keep", "old"):
+            raise HttpError(400, f"unknown choice {choice!r}")
+        move, self.model_move = self.model_move or models.model_move(self.cfg, await asyncio.to_thread(
+            lambda: models._ollama(self.cfg).status())), None
+        self.cfg.ui.model_moved = True
+        if choice == "old":
+            self.cfg.llm.model = models.FORMER_LLM
+        await asyncio.to_thread(save_settings, self.cfg, base=load_config(self.config_path, settings=None))
+        if choice != "old" and move is not None:
+            asyncio.create_task(self._move_model(move, remove=choice == "remove"))
+        self._push_state()
+        return {"model": self.cfg.llm.model}
+
+    async def _ask_voice_update(self) -> None:
+        """New voices LocalTC has for what's on this PC (models.voice_update): asked at the start until they're in."""
+        try:
+            self.voice_update = await asyncio.to_thread(models.voice_update, self.cfg)
+        except Exception as exc:  # noqa: BLE001 - a question not asked spoils nothing
+            log.info("Couldn't check for new voices: %s", exc)
+            return
+        if self.voice_update is not None:
+            self._push_state()
+
+    async def api_voice_update(self, args: dict) -> dict:
+        """The answer to ``voice_update``: "install" (downloaded now, Quick Settings shows them coming) or "later"
+        (asked again at the next start)."""
+        choice = str(args.get("choice") or "")
+        if choice not in ("install", "later"):
+            raise HttpError(400, f"unknown choice {choice!r}")
+        update, self.voice_update = self.voice_update, None
+        if choice == "install" and update is not None:
+            await self.api_install({"kinds": update["kinds"]})
+        self._push_state()
+        return {"jobs": self.jobs}
+
+    async def _move_model(self, move: dict, *, remove: bool) -> None:
+        """The new model downloaded if it isn't there, then the old one removed if asked: never before the new one is
+        in, so a failed download leaves the pilot a model to fly with."""
+        if move.get("download"):
+            if self.jobs.get("llm", {}).get("state") != "running":
+                self.jobs["llm"] = {"state": "running", "message": "Starting ...", "fraction": None}
+                self.publish("jobs", self.jobs)
+                await self._install("llm")
+            if self.jobs.get("llm", {}).get("state") != "done":
+                self.system(f"{move['new_label']} didn't download: Quick Settings > Models has it to try again"
+                            + (f", and {move['old_label']} is still there" if remove else ""), "warn")
+                return
+        if remove:
+            from localtc.llm import OllamaBackend
+
+            gone = await asyncio.to_thread(OllamaBackend(base_url=self.cfg.llm.base_url).delete, move["old"])
+            self.system(f"{move['old_label']} removed ({move['old_gb']} GB freed)" if gone
+                        else f"Couldn't remove {move['old_label']}: Ollama still has it", "info" if gone else "warn")
+
     async def api_account_prompt(self, args: dict) -> dict:
         """The account suggestion answered (either way): not shown again."""
         self.account_prompt = False
@@ -465,6 +566,8 @@ class AppController:
 
     def _radio(self, line: dict) -> None:
         self.radio.append(line)
+        self._radio_seq += 1
+        self._panel_radio.append((self._radio_seq, line))
         self.publish("radio", line)
 
     # --- a flight ---------------------------------------------------------------------------------------------
@@ -563,6 +666,7 @@ class AppController:
             self.live = None
             if self._ticker:
                 self._ticker.cancel()
+            asyncio.create_task(self.pilot.sky_stop(ended=True))  # off Live Flights' map, if it was on
 
     def _clear_soon(self) -> None:
         """The flight over: its plan is no longer kept for the next time the app opens (it opens clean), and in
@@ -623,6 +727,8 @@ class AppController:
                     await asyncio.wait_for(self._task, timeout=10)
 
     async def shutdown(self) -> None:
+        with suppress(asyncio.TimeoutError, TimeoutError):
+            await asyncio.wait_for(self.pilot.sky_stop(ended=True), timeout=3)  # off Live Flights' map now
         await self.stop()
         await self._companion_off()
         self.detach()
@@ -634,6 +740,7 @@ class AppController:
                 self.publish("flight", self.flight)
                 self._network_traffic()
                 await self.pilot.live(self.companion_view())
+                await self.pilot.sky(self.sky_view())  # Live Flights, only if the pilot chose to share
             except Exception:
                 log.exception("Flight view failed")
             await asyncio.sleep(FLIGHT_EVERY_S)
@@ -648,6 +755,30 @@ class AppController:
         return {"callsign_ident": own.ident, "callsign_said": speech.callsign(own),
                 "callsign_words": self.cfg.atc.spoken_callsigns.get(own.ident, ""),
                 "callsign_radio": speech.callsign_display(own)}  # as typed on the radio: "Itarrow 1128"
+    def sky_view(self) -> dict:
+        """Live Flights: only what the public map is sent of a shared flight (account.SKY_KEYS), nothing else."""
+        own, f = self.own or {}, self.flight or {}
+        if own.get("lat") is None or not f.get("callsign"):
+            return {}
+        tuned = f.get("tuned") or {}
+        engine = self.live.engine if self.live else None
+
+        def where(icao: str | None) -> list[float] | None:  # an airport's own position, for the map's line
+            geo = engine.geometry(icao) if engine is not None and icao else None
+            return [round(geo.airport.lat, 3), round(geo.airport.lon, 3)] if geo is not None else None
+
+        route = route_view(self.plan) or {}
+        fixes = [{"ident": x["ident"], "lat": round(x["lat"], 4), "lon": round(x["lon"], 4), "kind": x.get("kind") or "fix"}
+                 for x in route.get("fixes") or [] if x.get("lat") is not None and x.get("lon") is not None][:150]
+        return {
+            "callsign": f.get("callsign"), "type": f.get("aircraft"), "airline": airline_iata(f.get("callsign")),
+            "from": f.get("origin"), "to": f.get("destination"), "fixes": fixes or None,
+            "from_ll": where(f.get("origin")), "to_ll": where(f.get("destination")),
+            "route": self.plan.route if self.plan is not None else None, "rules": f.get("rules") or "IFR",
+            "phase": SKY_PHASES.get(f.get("phase") or ""), "lat": own["lat"], "lon": own["lon"], "alt": own.get("alt"),
+            "gs": own.get("gs"), "hdg": own.get("hdg"), "ground": bool(own.get("ground")),
+            "station": tuned.get("station"), "mhz": tuned.get("mhz"),
+        }
 
     def flight_view(self) -> dict:
         """What the ATC tab shows above the radio log."""
@@ -710,9 +841,9 @@ class AppController:
     def _en_route(self, engine, snap) -> dict | None:
         """Between the departure's area and the destination's, the flight's status where the airport box is: the
         destination's frequencies came up at cruise, hours before they were any use. None near either airport."""
-        from localtc.atc_core.airlines import TELEPHONY
+        from localtc.atc_core.airlines import TELEPHONY, known
         from localtc.atc_core.phraseology import speech
-        from localtc.ops.airline_codes import IATA_TO_ICAO
+        from localtc.ops.airline_codes import iata_for
         from localtc.sim_api.geo import haversine_nm
 
         own = engine.state.aircraft
@@ -727,7 +858,7 @@ class AppController:
             if origin is not None else to_go
         callsign = snap.callsign or ""
         code = callsign[:3].upper() if len(callsign) > 3 and callsign[:3].isalpha() and callsign[3:4].isdigit() else ""
-        iata = next((k for k, v in IATA_TO_ICAO.items() if v == code), "") if code else ""
+        iata = iata_for(code) if code else ""
         number = callsign[3:] if code else ""
         kind = getattr(engine.state.flight, "aircraft_type", None) or ""
         gs = max(own.gs_kt, 1.0)
@@ -738,7 +869,8 @@ class AppController:
         name = lambda g: (self.airports.get(g.airport.icao).name if self.airports.get(g.airport.icao) else g.airport.name)  # noqa: E731
         return {
             "airline": TELEPHONY.get(code, "") if code else "", "airline_icao": code, "iata": iata,
-            "logo": f"/api/logo?iata={iata}" if iata else "",  # (through the app: the page clears its white)
+            # (Through the app, so the page can clear its white; a defunct airline's from Wikimedia Commons.)
+            "logo": f"/api/logo?icao={code}" if code and (iata or getattr(known(code), "logo", "")) else "",
             "flight": f"{iata or code} {number}".strip() if code else callsign, "callsign": callsign,
             "aircraft": speech.aircraft_type(kind)[0] or kind, "type": kind,
             "origin": snap.origin, "origin_name": name(origin) if origin is not None else "",
@@ -820,7 +952,8 @@ class AppController:
             if isinstance(ev, AtcTransmission):
                 self._last_atc = ev
                 self.companion.on_event(ev)
-            if isinstance(ev, RadioTuned) and ev.controller is None and not self.cfg.ground.enabled                     and not self._told_ramp_off and on_ramp(ev.frequency_mhz):
+            if isinstance(ev, RadioTuned) and ev.controller is None and not self.cfg.ground.enabled \
+                and not self._told_ramp_off and on_ramp(ev.frequency_mhz):
                 self._told_ramp_off = True
                 self.system("That's the ramp frequency, but the ground crew are off. Turn them on in Settings, Ground crew: "
                             "they start with the next flight.")
@@ -830,10 +963,13 @@ class AppController:
                 asyncio.create_task(self.pilot.live(self.companion_view(), force=not isinstance(ev, AtcTransmission)))
 
     def _has_audio(self, ev: BusEvent) -> bool:
-        """Whether a radio log line's audio will be kept: what was spoken aloud, or said into the microphone."""
+        """Whether a radio log line's audio will be kept: what was spoken aloud (by anyone: ATC, the ATIS, the copilot,
+        the cabin crew, the ramp), or said into the microphone."""
         speaking = self.live is not None and self.live.speaker is not None
-        if isinstance(ev, AtcTransmission | RadioChatter | CrewSpeech):
+        if isinstance(ev, AtcTransmission | RadioChatter | CrewSpeech | CabinSpeech | RampSpeech):
             return speaking
+        if isinstance(ev, AtisBroadcast):
+            return speaking and self.cfg.tts.atis
         if isinstance(ev, Transcript):
             return bool(ev.text) and (ev.source == "voice" or (ev.source == "copilot" and speaking and self.cfg.tts.copilot))
         if isinstance(ev, IntercomHeard):
@@ -841,25 +977,48 @@ class AppController:
         return False
 
     async def api_logo(self, args: dict) -> Raw:
-        """An airline's logo (pics.avs.io's PNG by its IATA code), passed through, so the page can clear the white round
-        it (a picture from another site can't be read). Kept for the session."""
+        """An airline's logo, passed through, so the page can clear the white round it (a picture from another site
+        can't be read): by its ICAO code (``icao``), pics.avs.io's PNG by the two letters it flies under today, else
+        its logo on Wikimedia Commons (a defunct airline's: its two letters are another's now); by ``iata``, pics.avs.io's.
+        Kept for the session."""
         import re
+        import urllib.parse
         import urllib.request
 
-        iata = str(args.get("iata", "")).upper()
-        if not re.fullmatch(r"[A-Z0-9]{2}", iata):
-            raise HttpError(404, "No such airline code.")
+        from localtc.atc_core.airlines import known
+        from localtc.ops.airline_codes import iata_for
+
+        icao = str(args.get("icao", "")).upper()
+        iata = str(args.get("iata", "")).upper() if not icao else iata_for(icao) if re.fullmatch(r"[A-Z]{3}", icao) else ""
+        airline = known(icao) if re.fullmatch(r"[A-Z]{3}", icao) else None
+        commons = airline.logo if airline is not None else ""
+        if not re.fullmatch(r"[A-Z0-9]{2}", iata) and not commons:
+            raise HttpError(404, "No logo for that airline.")
+        key = icao or iata
         cache = self.__dict__.setdefault("_logos", {})
-        if iata not in cache:
-            def fetch() -> bytes:
-                req = urllib.request.Request(f"https://pics.avs.io/200/60/{iata}.png", headers={"User-Agent": "LocalTC"})
-                with urllib.request.urlopen(req, timeout=10) as r:  # noqa: S310 - a fixed https host
-                    return r.read(500_000)
-            try:
-                cache[iata] = await asyncio.to_thread(fetch)
-            except Exception as exc:  # noqa: BLE001 - no logo, no harm: the badge shows instead
-                raise HttpError(404, f"No logo: {exc}") from exc
-        return Raw("image/png", cache[iata])
+        if key not in cache:
+            def fetch(url: str) -> tuple[str, bytes]:
+                req = urllib.request.Request(url, headers={"User-Agent": "LocalTC (flight simulator ATC; airline logos)"})
+                with urllib.request.urlopen(req, timeout=10) as r:  # noqa: S310 - fixed https hosts
+                    return r.headers.get_content_type(), r.read(800_000)
+
+            urls = [f"https://pics.avs.io/200/60/{iata}.png"] if re.fullmatch(r"[A-Z0-9]{2}", iata) else []
+            if commons:
+                urls.append(f"https://commons.wikimedia.org/wiki/Special:FilePath/{urllib.parse.quote(commons)}?width=240")
+            error: Exception | None = None
+            for url in urls:
+                try:
+                    kind, body = await asyncio.to_thread(fetch, url)
+                except Exception as exc:  # noqa: BLE001 - the next, or no logo: the badge shows instead
+                    error = exc
+                    continue
+                if kind.startswith("image/"):
+                    cache[key] = (kind, body)
+                    break
+            if key not in cache:
+                raise HttpError(404, f"No logo: {error}")
+        kind, body = cache[key]
+        return Raw(kind, body)
 
     async def api_clip(self, args: dict) -> Raw:
         """A kept transmission's audio (8 kHz WAV), by its radio line's ``audio`` id."""
@@ -869,6 +1028,22 @@ class AppController:
         if wav is None:
             raise HttpError(404, "That transmission isn't kept (Quick Settings → Voice → Play buttons).")
         return Raw("audio/wav", wav)
+
+    async def api_clip_play(self, args: dict) -> dict:
+        """A kept transmission played again on the radio's own speakers or headset (``[tts] output_device``), not the
+        browser's: "playback of previous transmissions isn't using my selected audio device"."""
+        from localtc.ui.companion import clip_when_ready
+
+        wav = await clip_when_ready(str(args.get("id", "")))
+        if wav is None:
+            raise HttpError(404, "That transmission isn't kept (Quick Settings → Voice → Play buttons).")
+        audio, rate = _wav_audio(wav)
+        await asyncio.to_thread(_play_clip, self.cfg, audio, rate, CLIP_CHANNEL.get(str(args.get("kind", "")), "atc"))
+        return {"seconds": round(len(audio) / rate, 2)}
+
+    async def api_clip_stop(self, args: dict) -> dict:
+        _stop_clip()
+        return {"ok": True}
 
     def _gate(self) -> str | None:
         engine = self.live.engine if self.live else None
@@ -989,15 +1164,37 @@ class AppController:
 
     async def api_panel(self, args: dict) -> dict:
         """What the sim's toolbar panel shows (``static/panel.html``, for VR): the radio log's last lines and the radios.
-        ``after``: only the lines newer than this time."""
-        after = float(args.get("after") or -1e18)
-        lines = [line for line in list(self.radio)[-PANEL_LINES:] if float(line.get("t") or 0.0) > after]
+        ``after``: only the lines after this one (``seq`` in the answer: the last line's number; none or anything else:
+        all of them). It asked "after=-1e+18" first, the "+" read as a space, and every answer was an error: the panel
+        said "LocalTC isn't running" with LocalTC flying."""
+        try:
+            after = int(float(args.get("after") or -1))
+        except (TypeError, ValueError):
+            after = -1
+        lines = [line for seq, line in list(self._panel_radio) if seq > after]
         own = self.own or {}
-        out = {"radio": lines, "com1": own.get("com1"), "com2": own.get("com2"), "squawk": own.get("squawk"),
-               "flying": self.live is not None}
-        if after < -1e17:
+        out = {"radio": lines, "seq": self._radio_seq, "com1": own.get("com1"), "com2": own.get("com2"),
+               "squawk": own.get("squawk"), "flying": self.live is not None}
+        if after < 0:
             out["language"] = self.state().get("language") or "en"  # (the first call: the page's words in it)
         return out
+
+    async def api_window_popout(self, args: dict) -> dict:
+        """One of the window's views in a window of its own (``view``: atc, map, efb, ...), to see ATC and the Live Map
+        side by side on the taxi without going from tab to tab. ``{"opened": true}`` when the app opened it; in the
+        browser, ``{"url": ...}`` for the page to open itself."""
+        view = str(args.get("view") or "")
+        if view not in POPOUT_VIEWS:
+            raise HttpError(400, "No such view.")
+        # Where the main window's map is (centre, zoom, IFR or VFR, following): the pop-out opens on the same.
+        at = args.get("at") if isinstance(args.get("at"), dict) else {}
+        kept = {k: str(at[k]) for k in ("lat", "lon", "z", "mode", "follow") if k in at
+                and re.fullmatch(r"-?\d{1,3}(?:\.\d{1,6})?|ifr|vfr", str(at[k]))}
+        query = urllib.parse.urlencode({"view": view, **kept})
+        path = f"/?{query}"
+        if self.window_popout is not None and await asyncio.to_thread(self.window_popout, query, POPOUT_VIEWS[view]):
+            return {"opened": True}
+        return {"url": path}
 
     async def api_window_show(self, args: dict) -> dict:
         """LocalTC started again while it's running: this one's window comes up instead (ui/instance.py)."""
@@ -1252,6 +1449,15 @@ class AppController:
             if await asyncio.to_thread(simpkg.install):
                 self.system("Taxi guidance: its arrows are in the sim's Community folder. Restart the sim to see them",
                             "warn")
+        if cfg.ui.sim_panel != self.cfg.ui.sim_panel:
+            from localtc import simpkg
+
+            if cfg.ui.sim_panel and await asyncio.to_thread(simpkg.install_panel):
+                self.system("The LocalTC button is in the sim's Community folder: restart the sim to see it on its toolbar",
+                            "warn")
+            elif not cfg.ui.sim_panel and await asyncio.to_thread(simpkg.uninstall_panel):
+                self.system("The LocalTC button is out of the sim's Community folder: gone from its toolbar from the "
+                            "sim's next start", "warn")
         if (guide := getattr(self.live, "guide", None) if self.live is not None else None) is not None:
             await guide.set_enabled(cfg.atc.taxi_guide)
         if self.live is not None and cfg.atc.spoken_callsigns != self.cfg.atc.spoken_callsigns:
@@ -1265,12 +1471,16 @@ class AppController:
         CLIPS.enabled = cfg.ui.replay_audio
         if not CLIPS.enabled:
             CLIPS.clear()
+        discord_changed = cfg.ui.discord != self.cfg.ui.discord
+        await self._apply_devices(cfg)
         self.cfg = cfg
+        if discord_changed and cfg.account.sync:
+            asyncio.create_task(self.pilot.sync())  # the account's admin panel says whether Discord Rich Presence is on
         self.companion.remote_map = cfg.account.companion_remote_map
         self.apply_on_top()
         self._apply_mixer(cfg)
         self._push_state()
-        return {"saved": str(path), "restart": live_now}
+        return {"saved": str(path), "restart": live_now and not applied_live(changes)}
 
     def _copilot_voice(self, cfg: Config) -> None:
         """The copilot's voice for its personality, on the flight's voice from its next line."""
@@ -1288,6 +1498,25 @@ class AppController:
         piper = next((p.synth for p in getattr(speaker.voices, "providers", ()) if p.id == "piper"), None)
         if piper is not None:
             speaker.crew_speaker = crew_speaker(sex, speaker.crew_pick, piper.speakers, cfg.tts.voice)
+
+    async def _apply_devices(self, cfg: Config) -> None:
+        """Another microphone or output picked in flight: used at once (they waited for the flight to be restarted)."""
+        live = self.live
+        if live is None:
+            return
+        if cfg.tts.output_device != self.cfg.tts.output_device and live.speaker is not None:
+            name = await asyncio.to_thread(live.speaker.player.set_output, cfg.tts.output_device or None)
+            self.system(f"Voices now on {name}")
+        if cfg.voice.input_device != self.cfg.voice.input_device and live.voice is not None:
+            capture = live.voice.capture
+            capture.spec = cfg.voice.input_device or None
+            try:
+                name = await asyncio.to_thread(capture.refresh)
+            except Exception as exc:  # noqa: BLE001 - the old microphone's gone too: said, and tried again at the next press
+                log.warning("Microphone not reopened: %s", exc)
+                self.system(f"The microphone didn't open: {exc}", "warn")
+            else:
+                self.system(f"Microphone now {name}")
 
     def _apply_mixer(self, cfg: Config) -> None:
         """The mixer's volumes and the microphone's gain on the flight's voice and microphone, at once."""
@@ -1384,15 +1613,12 @@ class AppController:
         if lang is not None and lang.voices:
             pack = {"code": lang.code, "native": lang.native, "english": lang.english,
                     "installed": all(installed(v, voices_dir) for v in lang.voices),
-                    "size_mb": sum(VOICE_MB.get(v.rsplit("-", 1)[-1], 63) for v in lang.voices),
-                    "voices": [{"sex": sex, "name": who.partition("#")[0].split("-")[1].capitalize()}
-                               for sex, who in (("F", lang.woman), ("M", lang.man))
-                               if who and (sex == "F" or who != lang.woman)]}  # (one voice for both: once)
+                    "size_mb": lang.size_mb, "count": len(lang.voices),
+                    "voices": [{"sex": sex, "name": lang.voice_for(sex)[0].split("-")[1].capitalize()}
+                               for sex in ("F", "M")
+                               if sex == "F" or lang.voice_for("M") != lang.voice_for("F")],  # (one voice for both: once)
+                    "kokoro": lang.kokoro}  # the voice library speaks it: the pack is only its stand-in
         from localtc.tts.accents import ACCENTS
-        from localtc.tts.library import NATIVE
-
-        if pack is not None:
-            pack["kokoro"] = lang.code in NATIVE  # the voice library speaks it: no pack needed
         library = {"package": kokoro.available(), "installed": kokoro.installed(voices_dir or default_voices_dir(),
                                                                                 t.kokoro_model),
                    "model": t.kokoro_model,
@@ -1655,6 +1881,17 @@ def online_network(cfg: Config) -> str:
     return atc.online_network if atc.online_integration and atc.online_network in ("vatsim", "ivao") else ""
 
 
+def airline_iata(callsign: str | None) -> str | None:
+    """The airline's IATA code from an ICAO callsign ("FFT38" -> "F9"), for its logo; None for anything else (a defunct
+    airline's two letters are another's now)."""
+    from localtc.ops.airline_codes import iata_for
+
+    cs = (callsign or "").upper()
+    if len(cs) < 4 or not cs[:3].isalpha() or not cs[3].isdigit():
+        return None
+    return iata_for(cs[:3]) or None
+
+
 def own_view(ev: OwnshipState) -> dict:
     return {"t": round(ev.t, 1), "lat": ev.lat, "lon": ev.lon, "alt": round(ev.alt_indicated_ft), "agl": round(ev.alt_agl_ft),
             "hdg": round(ev.hdg_true), "hdg_mag": round(ev.hdg_mag), "gs": round(ev.gs_kt), "vs": round(ev.vs_fpm),
@@ -1791,6 +2028,40 @@ def _ollama_models(cfg) -> dict:
             "error": status.error, "loaded": f"Now loaded: {where.describe()}." if where else ""}
 
 
+# What a flight takes up as it's changed: the rest waits for the flight to be restarted ("Restart flight to apply" showed
+# after every change, a volume or the microphone too, and the restart never got past Whisper).
+LIVE_SETTINGS = {"mixer": None, "ui": None, "account": None, "tts": {"volume", "output_device"},
+                 "voice": {"input_device"}, "crew": {"verbosity", "hands", "repeat_atc", "personality", "beyond_facts"},
+                 "llm": {"beyond_facts"}, "traffic": {"enabled"},
+                 "atc": {"taxi_guide", "online_integration", "online_network"}}
+
+
+def applied_live(changes: dict) -> bool:
+    """Every setting in ``changes`` ({section: {name: value}}) is taken up by the flight as it is."""
+    for section, names in changes.items():
+        if section not in LIVE_SETTINGS:
+            return False
+        live = LIVE_SETTINGS[section]
+        if live is not None and (not isinstance(names, dict) or set(names) - live):
+            return False
+    return True
+
+
+MME_NAME = 31  # the most letters of a device's name in Windows's oldest list
+
+
+def once_each(devices: list[tuple[int, str, int]], listed, hostapi: int) -> list[tuple[int, str, str]]:
+    """(index, name, label) of each device once: Windows lists every one four times (MME, DirectSound, WASAPI, WDM-KS),
+    so only the default host API's are shown, the one a name picks first. Its names are cut at 31 letters (MME): the
+    label is the whole name from another of the lists."""
+    mine = [(i, n) for i, n, _ in devices if listed[i]["hostapi"] == hostapi]
+    if not mine:
+        return [(i, n, n) for i, n, _ in devices]
+    names = [n for _, n, _ in devices]
+    return [(i, n, max((other for other in names if other.startswith(n)), key=len) if len(n) >= MME_NAME else n)
+            for i, n in mine]
+
+
 def _devices() -> dict:
     try:
         import sounddevice as sd
@@ -1799,8 +2070,11 @@ def _devices() -> dict:
         from localtc.tts.player import output_devices
 
         default_in, default_out = sd.default.device
-        return {"inputs": [{"index": i, "name": n, "default": i == default_in} for i, n, _ in input_devices()],
-                "outputs": [{"index": i, "name": n, "default": i == default_out} for i, n, _ in output_devices()]}
+        listed = sd.query_devices()
+        return {"inputs": [{"index": i, "name": n, "label": label, "default": i == default_in}
+                           for i, n, label in once_each(input_devices(), listed, sd.default.hostapi)],
+                "outputs": [{"index": i, "name": n, "label": label, "default": i == default_out}
+                            for i, n, label in once_each(output_devices(), listed, sd.default.hostapi)]}
     except Exception as exc:
         return {"inputs": [], "outputs": [], "error": str(exc)}
 
@@ -1820,6 +2094,56 @@ def _preview(cfg: Config, voice: str, station: str, text: str) -> float:
     player.play(Clip(audio, speech.rate)).done.wait(timeout=30)
     player.close()
     return round(speech.seconds, 1)
+
+
+_CLIP_PLAYER = None  # the one playing a kept transmission again (stopped by the next, or the stop button)
+
+
+def _wav_audio(wav: bytes):
+    """A WAV's samples as floats from -1 to 1, and its rate."""
+    import io
+    import wave
+
+    import numpy as np
+
+    with wave.open(io.BytesIO(wav)) as f:
+        rate, width, channels, frames = f.getframerate(), f.getsampwidth(), f.getnchannels(), f.readframes(f.getnframes())
+    kind = {1: np.uint8, 2: np.int16, 4: np.int32}[width]
+    audio = np.frombuffer(frames, dtype=kind).astype(np.float32)
+    audio = (audio - 128.0) / 128.0 if width == 1 else audio / float(2 ** (8 * width - 1))
+    if channels > 1:
+        audio = audio.reshape(-1, channels).mean(axis=1)
+    return audio, rate
+
+
+# A radio log line's kind -> the mixer's channel it's played again on (its volume as it was heard).
+CLIP_CHANNEL = {"atc": "atc", "atis": "atis", "chatter": "chatter", "copilot": "copilot_radio", "crew": "copilot",
+                "intercom": "copilot", "cabin": "cabin", "ramp": "copilot", "pilot": "atc"}
+
+
+def _play_clip(cfg: Config, audio, rate: int, channel: str = "atc") -> None:
+    """Started, not waited for: the last one played again stops when another starts."""
+    global _CLIP_PLAYER
+    from localtc.tts.player import AudioPlayer, Clip
+
+    _stop_clip()
+    player = AudioPlayer(cfg.tts.output_device or None, volume=cfg.tts.volume, mix=cfg.mixer.gains())
+    _CLIP_PLAYER = player
+    clip = player.play(Clip(audio, rate, "effect", channel=channel))
+
+    def close_after() -> None:
+        clip.done.wait(timeout=len(audio) / rate + 10)
+        player.close()
+
+    threading.Thread(target=close_after, name="clip-replay", daemon=True).start()
+
+
+def _stop_clip() -> None:
+    global _CLIP_PLAYER
+    if _CLIP_PLAYER is not None:
+        _CLIP_PLAYER.cut("effect")
+        _CLIP_PLAYER.close()
+        _CLIP_PLAYER = None
 
 
 def _play(cfg: Config, audio, rate: int, channel: str = "atc") -> None:
@@ -1874,6 +2198,7 @@ def _language_preview(cfg: Config, lang, sex: str) -> float:
     """The copilot's voice of ``sex`` in ``lang`` saying its line: the voice library's where it speaks the language
     (and is downloaded), else the language's Piper pack (downloaded first, when it isn't yet)."""
     from localtc.dsp.radio import intercom_effect
+    from localtc.languages import KOKORO
     from localtc.tts.kokoro import KokoroVoices
     from localtc.tts.persona import persona_for
     from localtc.tts.synth import PiperSynth
@@ -1882,7 +2207,7 @@ def _language_preview(cfg: Config, lang, sex: str) -> float:
     t = cfg.tts
     voices = KokoroVoices(Path(t.voices_dir) if t.voices_dir else default_voices_dir(), model=t.kokoro_model,
                           rate=1.0, threads=t.kokoro_threads)
-    if voices.speaks(lang.code) and not voices.ready():
+    if lang.pool(sex)[0].startswith(KOKORO) and not voices.ready():
         speech = voices.synthesize(lang.sample, persona_for("pilot", "copilot", sex=sex, language=lang.code))
     else:
         name, speaker = lang.voice_for(sex)
@@ -1922,7 +2247,6 @@ def _cabin_preview(cfg: Config, who) -> float:
     return round(speech.seconds, 1)
 
 
-VOICE_MB = {"x_low": 25, "low": 60, "medium": 63}  # a Piper voice's download by its quality, about
 
 
 class _PiperStandIn:

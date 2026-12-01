@@ -16,11 +16,11 @@ Two machines work on it:
 - Never commit `.DS_Store`, `ios/Info.plist`, `ios/*.xcodeproj/project.pbxproj`, `docs/roadmap.md` or
   `.claude/launch.json` unless asked (the one exception: the Xcode project's `MARKETING_VERSION`, which follows
   LocalTC's version). No git repack, gc or alternates without asking.
-- Commit messages and the CHANGELOG say what changed, never which test flight it came from.
+- Commit messages and the CHANGELOG say what changed, never which test flight it came from, and don't add a Co-Authored-By line to commit messages
 - Three changelogs, one version: `CHANGELOG.md` (the Main App), `CHANGELOG-companion.md` and `CHANGELOG-website.md`;
   the website's changelog page has a tab for each (`tools/release.py check` wants the version in all three and in the
   companion's `MARKETING_VERSION`).
-- New work goes in the CHANGELOG's top section, `## [0.5.9] - Upcoming` (replacing its "Nothing yet" line), until the
+- New work goes in the CHANGELOG's top section, `## [0.6.1] - Upcoming` (replacing its "Nothing yet" line), until the
   user names the next release. Don't bump `pyproject.toml` / `__version__` and don't build the installer (the exe)
   unless asked. The installer (`python tools/build_installer.py --release`, needs `makensis` and `uv`) carries the
   committed source, its own Python and every wheel, and builds into `dist/` (never committed: it's ~140 MB); Ollama,

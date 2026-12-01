@@ -19,7 +19,17 @@ from typing import Any
 from localtc.bus import EventBus
 from localtc.dsp.clips import CLIPS, clip_id
 from localtc.stt.audio import SAMPLE_RATE, rms, to_pcm16, trim_silence
-from localtc.stt.vocabulary import CREW_STYLE_IN, VocabularyHints, build_prompt, fixup, hotwords, match_names, without_prompt
+from localtc.stt.vocabulary import (
+    CREW_STYLE_IN,
+    RADIO_STYLE_IN,
+    VocabularyHints,
+    build_prompt,
+    echoes_prompt,
+    fixup,
+    hotwords,
+    match_names,
+    without_prompt,
+)
 from localtc.sim_api import IntercomHeard, IntercomPressed, IntercomReleased, PttPressed, PttReleased, Transcript
 
 log = logging.getLogger(__name__)
@@ -36,6 +46,9 @@ NO_SPEECH = 0.8  # Whisper's no-speech probability above which the clip is ignor
 # key pressed for a shortcut, at 0.17-0.34): heard as nothing.
 GUESSED_CONFIDENCE, GUESSED_MAX_S = 0.35, 3.0
 WORDS_PER_S = 6.0  # more words a second than this: made up
+# A word, or two or three, said this many times in a row: Whisper in a loop. (One word needs more: "squawk two two two
+# two" is a real call.)
+LOOP_TIMES = {1: 6, 2: 4, 3: 4}
 INTERCOM = 0  # the "radio" of the intercom key: the copilot, not a COM radio
 CABIN = -1  # ... and of the cabin's key: the cabin crew
 # What Whisper is primed with on the intercom: the words a pilot says to the copilot.
@@ -71,6 +84,9 @@ def made_up(text: str, audio_s: float, confidence: float | None = None) -> bool:
     if confidence is not None and confidence < DOUBTFUL_CONFIDENCE and audio_s <= SHORT_CLIP_S \
             and len(words) > QUICK_WORDS_PER_S * audio_s:
         return True
+    if any(words[i:i + n] * times == words[i:i + n * times] for n, times in LOOP_TIMES.items()
+           for i in range(len(words) - n * times + 1)):
+        return True  # "Tabriz Ground, Tabriz Ground, ..." seven times from half a second of speech
     return len(words) >= 16 and len(set(words)) < len(words) / 4
 
 
@@ -85,6 +101,8 @@ def _radio_of(event: Any) -> int:
 
 
 OWN_LANGUAGE_SURE = 0.95  # French, Spanish, Italian, Portuguese, Mandarin on the radio read 0.99 and up; English in a French accent up to 0.90
+KEPT_LANGUAGE_SURE = 0.8  # ... the pilot's language chosen in the settings, or their last call in it: this sure is enough
+ENGLISH_SURE = 0.8  # a call this surely English puts the radio back in English
 
 
 class VoiceService:
@@ -101,11 +119,17 @@ class VoiceService:
         tail_s: float = 0.25,
         intercom_language: str = "",  # the copilot talked to in this language ("de"); "" English
         intercom_transcriber: Any = None,  # the model that knows it (None: ``transcriber``); the radio keeps its own
+        radio_language: str = "",  # ATC answers in this language when called in it ("fr"); "" English only
+        radio_language_chosen: bool = False,  # picked in the settings ("French"), not "auto"
     ) -> None:
         self.bus, self.now, self.transcriber, self.capture = bus, now, transcriber, capture
         self.recorder, self.hints, self.vocabulary, self.tail_s = recorder, hints, vocabulary, tail_s
         self.intercom_language = intercom_language
         self.intercom_transcriber = intercom_transcriber or transcriber
+        self.radio_language = radio_language
+        self.radio_language_chosen = radio_language_chosen
+        self._radio_last = ""  # the language the last radio call was heard in ("en", "fr"; "" none yet)
+        self._said_in = ""  # the language of the words being heard ("": English)
         self._inputs = bus.subscribe(PttPressed, PttReleased, IntercomPressed, IntercomReleased)
         self._loop: asyncio.AbstractEventLoop | None = None
         self._radio = 1
@@ -186,7 +210,7 @@ class VoiceService:
             return IntercomHeard(t=self.now(), text=text, confidence=confidence, audio_ref=ref, stt_ms=stt_ms,
                                  to=_to(self._radio))
         return Transcript(t=self.now(), text=text, radio=self._radio, confidence=confidence, audio_ref=ref, stt_ms=stt_ms,
-                          source="voice")
+                          source="voice", language=self._said_in or ("en" if self.radio_language else ""))
 
     async def _check_at_start(self) -> None:
         """The microphone sending nothing from the start: found out then, not at the first press 48 minutes into the
@@ -251,6 +275,15 @@ class VoiceService:
             log.warning("Still using %s. Check that it's the right input in your sound settings, or pick one "
                         "with --mic (see: localtc voice devices)", after)
 
+    def _radio_sure(self) -> float:
+        """How sure the language heard must be to take a radio call as in the pilot's own: less sure once they chose it
+        in the settings, or their last call was in it. French on the ramp, mixed with aviation's English words ("demande
+        clearance pour LFPZ"), was read under the bar, heard as English ("Demand clearance to LFPZ", "Charge the wall
+        battery") and every call was "say again", round and round."""
+        if self._radio_last == self.radio_language or (self.radio_language_chosen and self._radio_last != "en"):
+            return KEPT_LANGUAGE_SURE
+        return OWN_LANGUAGE_SURE
+
     async def _transcribe(self, audio) -> Transcript | IntercomHeard:
         audio_s = len(audio) / SAMPLE_RATE
         if audio_s < MIN_CLIP_S:
@@ -270,7 +303,23 @@ class VoiceService:
         kwargs = {}
         transcriber = self.transcriber
         in_language = self._radio <= INTERCOM
-        if self.intercom_language and not in_language and (tell := getattr(self.intercom_transcriber, "language_of", None)):
+        self._said_in = ""
+        if self.radio_language and not in_language and (tell := getattr(self.intercom_transcriber, "language_of", None)):
+            # ATC in the pilot's own language: a call in it is heard as it was said, and ATC answers in it.
+            code, sure = await asyncio.to_thread(tell, speech)
+            if code == "en" and sure >= ENGLISH_SURE:
+                self._radio_last = "en"
+            if code == self.radio_language and sure >= self._radio_sure():
+                log.info("The radio call was in %s (%.2f): ATC answers in it", code, sure)
+                self._said_in = self._radio_last = code
+                radio = VocabularyHints(callsign=hints.callsign, callsign_spoken="", stations=hints.stations,
+                                        airports=hints.airports, runways=hints.runways, taxiways=hints.taxiways,
+                                        procedures=hints.procedures, fixes=hints.fixes,
+                                        style=RADIO_STYLE_IN.get(code, " "))
+                hints = radio
+                prompt, words, kwargs = (build_prompt(radio).strip() if self.vocabulary else ""), "", {"language": code}
+                transcriber = self.intercom_transcriber
+        elif self.intercom_language and not in_language and (tell := getattr(self.intercom_transcriber, "language_of", None)):
             # The pilot's own language on the radio: heard as English it was English of a sort ("Remove the brake of the
             # steering wheel"), so ATC only said "say again" and nobody could tell them why. Heard as it was said.
             code, sure = await asyncio.to_thread(tell, speech)
@@ -285,6 +334,9 @@ class VoiceService:
         result = await asyncio.to_thread(transcriber.transcribe, speech, prompt=prompt, hotwords=words, **kwargs)
         text = fixup(result.text) if result.no_speech < NO_SPEECH else ""
         text = match_names(without_prompt(text, hints) if prompt else text, hints)
+        if text and prompt and echoes_prompt(text, hints):
+            log.info("Dropped %r: only the prompt's own words, read back from a press without speech", text[:80])
+            text = ""
         if text and made_up(text, audio_s) and (prompt or words):
             # Caught in a loop on the airport's names it was given ("United 318, A15, A15, A15, ..." for a 22 s
             # clearance readback, dropped, and ATC asked "how do you read?"): heard again without them.

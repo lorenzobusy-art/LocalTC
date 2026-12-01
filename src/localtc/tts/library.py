@@ -6,8 +6,9 @@ the nearest voices carry the accent's sounds: a blend of two ("a+b", 60 % a) is 
 regions more people than Kokoro has speakers. Every voice here was heard through the radio by Whisper
 (``localtc tts accents``).
 
-The copilot talking with you in your language (``languages.py``) speaks it with Kokoro where Kokoro speaks it well
-(``NATIVE``: measured by Whisper small reading it back) and with that language's Piper voices elsewhere.
+Someone talking in another language (the copilot in yours, ATC in it, the cabin crew) speaks it with the voices
+``languages.py`` gives it: Kokoro's where Kokoro speaks it well (measured by Whisper small reading it back), else
+that language's Piper voices.
 """
 
 from localtc.tts.accents import Accent
@@ -41,8 +42,9 @@ EAST_ASIAN = {"F": ("zf_xiaoni+bf_emma", "jf_nezumi+af_kore", "zf_xiaoxiao+af_ko
               "M": ("jm_kumo+zm_yunjian", "zm_yunyang+jm_kumo", "zm_yunjian+jm_kumo")}
 SOUTHEAST_ASIAN = {"F": ("hf_beta+zf_xiaoni", "hf_alpha+zf_xiaobei", "zf_xiaoni+bf_emma"),
                    "M": ("zm_yunjian+hm_psi", "hm_omega+zm_yunyang", "zm_yunjian+em_alex")}
-MIDDLE_EAST = {"F": ("hf_beta+ef_dora", "hf_alpha+if_sara", "ef_dora+hf_beta"),
-               "M": ("hm_omega+em_alex", "hm_psi+im_nicola", "em_alex+hm_omega")}
+# (No Hindi voice in them: a controller at Tabriz or Tehran sounded Indian. The accent rules give the region's English.)
+MIDDLE_EAST = {"F": ("ef_dora+if_sara", "if_sara+bf_isabella", "ef_dora+bf_emma"),
+               "M": ("em_alex+im_nicola", "im_nicola+bm_george", "em_santa+bm_lewis")}
 AFRICAN = {"F": ("af_kore+hf_beta", "af_aoede+pf_dora", "bf_alice+hf_alpha"),
            "M": ("am_onyx+hm_omega", "am_echo+pm_alex", "bm_lewis+am_onyx")}
 
@@ -70,16 +72,6 @@ VOICES: dict[str, dict[str, tuple[str, ...]]] = {
               "M": ("em_alex", "em_santa+am_michael", "em_alex+pm_santa", "em_santa", "em_alex+am_eric",
                     "pm_santa+am_puck", "em_alex+am_onyx")},
 }
-
-# The copilot in your language, by Kokoro: its voices for that language and espeak's name for it (others: Piper).
-NATIVE: dict[str, tuple[str, dict[str, str]]] = {
-    "de": ("de", {"F": "ff_siwis+if_sara", "M": "bm_george"}),
-    "fr": ("fr-fr", {"F": "ff_siwis", "M": "em_alex"}),
-    "es": ("es", {"F": "ef_dora", "M": "em_alex"}),
-    "it": ("it", {"F": "if_sara", "M": "im_nicola"}),
-    "pt": ("pt", {"F": "pf_dora", "M": "pm_alex"}),
-}
-
 
 def voices_for(accent: Accent | None, sex: str) -> tuple[str, ...]:
     """The voices a person of ``accent`` and ``sex`` ("F"/"M") is cast from; None: Kokoro's American English."""

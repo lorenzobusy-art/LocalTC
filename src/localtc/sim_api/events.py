@@ -141,6 +141,7 @@ class AircraftSystems(Event, tag="aircraft_systems"):
     autobrake_active: bool = False
     reverser_pct: float = 0.0  # the most deployed reverser
     jet: bool = False  # turbine engines (ENGINE TYPE 1): reversers expected
+    piston: bool = False  # piston engines (ENGINE TYPE 0): a light aircraft, none of an airliner's routine
     seatbelt: bool = False  # the seatbelt sign's switch
     apu_pct: float = 0.0  # the APU's speed, 0-1 (running: about 1)
 
@@ -442,6 +443,8 @@ class Transcript(Event, tag="transcript"):
     audio_ref: str | None = None
     stt_ms: float = 0.0  # speech-to-text time
     source: str = ""  # voice, typed, copilot, or "" (older recordings, scripts)
+    # The language it was said in, as speech-to-text heard it ("en", "fr"); "": not told (typed, older recordings).
+    language: str = ""
 
 
 # --- The intercom: the pilot and the copilot (produced by localtc.crew and the voice input) ---------------
@@ -595,6 +598,7 @@ class AtcTransmission(Event, tag="atc_transmission"):
     # The controller's manner, for the voice ("tower:hurried", ":busy" on a busy frequency): atc_core.personality.
     manner: str = ""
     locale: str = ""  # the region's English, for the voice ("en-GB", "en-AU"); "": none in particular (region.accent)
+    language: str = ""  # said in the pilot's own language ("fr"), not English: a voice of that language speaks it
 
 
 # --- ATC core events (produced by localtc.atc_core) -------------------------
@@ -611,6 +615,7 @@ class ReadbackEvaluated(Event, tag="readback_evaluated"):
     status: str  # correct, incorrect, incomplete, no_match
     missing: tuple[str, ...] = ()
     mismatched: dict[str, str] = {}  # element -> what the pilot said
+    heard: str = ""  # the pilot's words with the frequency ATC took in them as it's written ("Tower on 118.775"), if changed
 
 
 class RadioTuned(Event, tag="radio_tuned"):

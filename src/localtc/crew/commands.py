@@ -80,6 +80,18 @@ AUTOBRAKE_LEVELS = {"off": "off", "disarm": "off", "low": "low", "lo": "low", "m
                     "armed": "", "set": "", "one": "1", "two": "2", "three": "3", "four": "4"}
 
 
+LOOSELY = tuple((re.compile(pattern, re.IGNORECASE), plainly) for pattern, plainly in (
+    (r"\b(?:drop|lower|extend|throw down|put down)(?: the)?(?: landing)? gear\b", "gear down"),
+    (r"\b(?:raise|retract|bring up|suck up|pull up)(?: the)?(?: landing)? gear\b", "gear up"),
+    (r"\b(?:slow|slow down|slow us|reduce|accelerate|speed up)(?: speed)? to (?=\d|one|two|three)", "speed "),
+    (r"\bput (\d{3}[.,]\d{1,3}) (?:in|into|on) (?:the )?stand ?by\b", r"standby \1"),
+    (r"\bA ?/? ?T\b(?= (?:on|off|arm|disarm|disconnect))", "autothrottle"),
+    (r"\bcall (ground|tower|clearance|delivery|them) for\b", r"ask \1 for"),
+    (r"^(?:the )?brakes? (?:off|released?)$", "parking brake release"),
+    (r"^(?:set )?(?:the )?brakes?(?: on| set)?$", "parking brake set"),
+))
+
+
 KNOB_TARGETS = {"speed": "speed", "altitude": "altitude", "descent": "altitude", "climb": "altitude", "des": "altitude",
                 "clb": "altitude", "heading": "heading", "nav": "heading"}
 
@@ -132,6 +144,9 @@ def parse(text: str) -> list[Command]:
     text = re.sub(r"\b(?:sea\s?pots?|sea\s?pelts?|seat\s?pelts?|seat\s?bolts?)(?:\s+signs?)?\b", "seatbelt", text,
                   flags=re.IGNORECASE)
     text = re.sub(r"\bparking (?:bakes?|breaks?|brakes|break)\b", "parking brake", text, flags=re.IGNORECASE)
+    # Said loosely: "drop the gear", "raise the landing gear", "slow to 180 knots", "put 118.7 in the standby".
+    for pattern, plainly in LOOSELY:
+        text = pattern.sub(plainly, text)
     lowered = " ".join(text.lower().replace("/", " ").split())
     if (asked := ASK_ATC.search(lowered)) is not None and asked.group("what").strip(" ?.!,"):
         # "Can you ask clearance for a radio check?": the copilot asks on the radio (not an intercom check). One of
@@ -298,7 +313,16 @@ def _at(tokens: list[Token], i: int) -> tuple[Command | None, int]:  # noqa: C90
     if w == "apu":  # "start the APU", "APU bleed on", "APU off"
         if nxt == "bleed":
             return Command("apu_bleed", _on_off(tokens, i - 3, i + 4) or "on"), i + 2
-        stop = {_word(tokens, j) for j in range(max(0, i - 3), min(len(tokens), i + 3))} & {"stop", "shut", "shutdown", "off"}
+        near = {_word(tokens, j) for j in range(max(0, i - 3), min(len(tokens), i + 3))}
+        stop = near & {"stop", "shut", "shutdown", "off"}
+        # Said to be started, or the APU alone ("APU", "APU please"): "it doesn't seem it works without the APU, so I'll
+        # wait for the startup" started it, and the pilot had to stop it again.
+        start = near & {"start", "starting", "startup", "on", "fire", "light", "bring", "turn", "run", "get"}
+        if _word(tokens, i - 1) in ("without", "the") and _word(tokens, i - 2) in ("without", "works", "work") \
+                or not (stop or start or len(tokens) <= 3):
+            return None, i + 1
+        if start and not stop and near & {"wait", "until", "after"}:
+            return None, i + 1  # "I'll wait for the APU start": talk about it, not the word to start it
         return Command("apu", "stop" if stop else "start"), i + 1
     if w == "seatbelt":  # "seatbelt sign on", "turn on the seatbelts" (no on or off: on)
         return Command("seatbelt", _on_off(tokens, i - 3, i + 3) or "on"), i + 1
