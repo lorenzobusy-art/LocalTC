@@ -399,7 +399,7 @@ class Copilot(CallWords):
         if any(key[0] == pending.instruction_id for key in self._answered):
             return  # already answered this one; ATC is waiting on a correction, not on silence
         self._answered.add((pending.instruction_id, pending.issued_t))
-        readback = self._push("say", t, text=self.engine.library.pilot_readback(pending.instruction_id, issued.slots),
+        readback = self._push("say", t, text=self.engine.pilot_words(pending.instruction_id, issued.slots),
                               answers=pending.instruction_id, heard_on=issued.facility)
         self._follow_handoff(pending.instruction_id, issued, readback, t)
 
@@ -443,7 +443,7 @@ class Copilot(CallWords):
         self._answered.add((pending.instruction_id, tx.t))
         words = self._correction(pending.instruction_id, issued.slots) if tx.instruction_id in CORRECTING else None
         start = max(tx.t, self.engine.radio_busy_until)  # once ATC has finished saying it
-        readback = self._push("say", start, text=words or self.engine.library.pilot_readback(pending.instruction_id, issued.slots),
+        readback = self._push("say", start, text=words or self.engine.pilot_words(pending.instruction_id, issued.slots),
                               answers=pending.instruction_id, heard_on=issued.facility)
         handoff = st.comms.expected
         if handoff is not None and "frequency" in issued.slots and handoff.matches(float(issued.slots["frequency"])):

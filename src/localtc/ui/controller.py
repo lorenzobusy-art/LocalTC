@@ -1747,7 +1747,16 @@ class AppController:
         if airport is None:
             hint = "" if self.live else " Start a flight to look it up in the sim."
             raise HttpError(404, f"No data for {icao} yet.{hint}")
-        return airport_detail(airport)
+        detail = airport_detail(airport)
+        if os.environ.get("LOCALTC_REAL_FREQUENCIES", "1"):
+            from localtc.ops import openaip_airports
+
+            store = openaip_airports.shared()
+            detail["real"] = openaip_airports.card(await asyncio.to_thread(store.get, icao))
+            if detail["real"] is None:
+                detail["real_note"] = ("No openAIP key: Settings > Real-world data." if not store.key()
+                                       else "openAIP: on its way, or not listed there.")
+        return detail
 
     async def api_layout(self, args: dict) -> dict:
         """An airport's ground for the Live Map close in (ui/airport_layout.py): runways, taxiways and their names,

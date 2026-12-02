@@ -7,6 +7,14 @@ a new minor version adds features, a patch fixes them.
 ## [0.6.1] - Upcoming
 
 ### Added
+- **The airports' real frequencies, from openAIP:** with your openAIP key (Settings > Real-world data, free), ATC works
+  each airport's real tower, ground, delivery, approach, departure and ATIS frequencies in place of the sim's, which
+  are often old or rounded ("Malpensa Planning Tower 120.9" and Fiumicino's 118.705, where the charts, ChartFox and
+  VATSIM have 128.35 / 123.6 and 118.7). Where an airport has a tower for each runway, the runway in use has its own:
+  35R at Malpensa is 123.6. A kind openAIP doesn't list keeps the sim's. Fetched once and kept for an AIRAC cycle;
+  without a key, the sim's as before.
+- **The real runways on the Airport Lookup:** with the openAIP key, a "Real world (openAIP)" part with each runway's
+  length, width and surface, and the frequencies ATC uses there (a click tunes one in flight).
 - **Ground vehicles** (off unless turned on: Settings, Traffic): the sim's own ops cars, follow-me, maintenance
   trucks, tugs, catering, buses and a fire truck drive between the stands on the taxiways of the airport you're on
   the ground at, as many as it's big (two to ten). One whose way crosses a runway stops short of it and asks the
@@ -199,6 +207,15 @@ a new minor version adds features, a patch fixes them.
   of your call contradicts your words and the script has one that fits, the script's is used, not a second try.
 
 ### Fixed
+- **The copilot reads back what ATC said:** "descend FL140" over Europe was read back "descend to one four thousand",
+  the readback (and the silent readback's words) worded as in the US; the flight went below FL140. Now worded where
+  the controller is.
+- **No level lost when the network gives the flight back:** cleared to 5,000 ft, handed to a VATSIM controller and
+  taken back 40 seconds later on the way down, the flight had no level at all, and approach's first call "descended"
+  it to FL140. LocalTC's own level stands while the flight is still on its way to it.
+- **Taxi routes keep to a taxiway:** the shortest way by a few metres zigzagged over ten taxiways ("A, B, C, D, NW, E,
+  N1, T9, NE, T11"); going onto another taxiway now costs some taxiing, and the routes are a few taxiways, each
+  followed (Istanbul's to G8: "A, A3, B, C5A, C, N1, T11").
 - **The top of descent is where the FMS has it:** the copilot's "top of descent" and ATC's "start your descent now" go
   by the miles still to fly along the way in (the route's fixes ahead, the arrival ATC gave, round to the final of the
   runway expected), against the miles the descent takes; as the crow flies, a flight coming in past the field to land

@@ -73,3 +73,57 @@ def test_the_miles_to_go_follow_the_way_in_round_to_the_final():
     own = _own(engine, 100.0, lat=final[0], lon=final[1], hdg_true=end.heading_true, on_ground=False, alt=3000.0)
     assert abs(engine.track_to_go(own) - geo.distance_nm(own.lat, own.lon)) < 2.0
     assert engine.descent_needed_nm(19000, apt.elev_ft) > 60
+
+
+def test_a_taxi_route_keeps_to_a_taxiway_rather_than_zigzag_for_a_few_metres():
+    """The shortest way by a few metres went over ten taxiways ("A, B, C, D, NW, E, N1, T9, NE, T11") where a
+    controller gives a few, each followed: going onto another taxiway costs some taxiing."""
+    from localtc.atc_core.airport.taxi_route import TaxiGraph, _Edge
+
+    graph = TaxiGraph.__new__(TaxiGraph)
+    # A straight line along A (0 to 4, 100 m apart), and a zigzag through B and C that's 10 m shorter overall.
+    graph.positions = {("point", i): (i * 100.0, 0.0) for i in range(5)}
+    graph.positions.update({("point", 10): (100.0, 30.0), ("point", 11): (300.0, 30.0)})
+    edges = {n: [] for n in graph.positions}
+
+    def link(a, b, name, length):
+        edges[("point", a)].append(_Edge(("point", b), length, length, name, ""))
+        edges[("point", b)].append(_Edge(("point", a), length, length, name, ""))
+
+    for i in range(4):
+        link(i, i + 1, "A", 100.0)
+    link(1, 10, "B", 25.0)
+    link(10, 11, "C", 140.0)
+    link(11, 3, "B", 25.0)
+    graph.edges = edges
+    steps = graph.shortest_path(("point", 0), {("point", 4)})
+    names = [edge.name for _, edge in steps if edge is not None]
+    assert set(names) == {"A"}, names
+
+
+def test_the_copilots_readback_is_worded_where_the_controller_is():
+    """ "Descend FL140" over Europe was read back "descend to one four thousand" (the US's words, outside a step of the
+    engine's): the flight went below FL140."""
+    from localtc.atc_core.engine import AtcEngine, EngineConfig
+
+    engine = AtcEngine(EngineConfig(callsign="ITY1128", destination="LTFM", seed=3, phraseology="icao", transition_ft=10000))
+    said = engine.pilot_words("common.descend", {"altitude": 14000, "callsign": engine._callsign()})
+    assert "flight level one four zero" in said.lower() or "fl140" in said.lower(), said
+
+
+def test_back_from_the_network_mid_descent_the_level_it_was_cleared_to_stands():
+    """Cleared to 5,000, handed to a VATSIM controller and taken back 40 s later while descending: no level at all,
+    and approach's first call "descended" the flight to FL140."""
+    from localtc.sim_api import OnlineController
+
+    engine = engine_at_kbfi("icao")
+    engine.state.assignments.altitude_ft = 5000
+    engine._online_quiet()
+    assert engine.state.assignments.altitude_ft is None
+    own = _own(engine, 100.0, on_ground=False, alt=23000.0)
+    own = own.__class__(**{**{f: getattr(own, f) for f in own.__struct_fields__}, "vs_fpm": -2000.0})
+    engine.state.aircraft = own
+    engine.state.phase = "ARRIVAL"
+    left = OnlineController(callsign="IST_W_APP", frequency_mhz=120.5, kind="APP", lat=41.2, lon=28.7)
+    engine._online_back(own, left, "VATSIM")
+    assert engine.state.assignments.altitude_ft == 5000

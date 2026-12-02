@@ -604,6 +604,12 @@ def build_engine(cfg: Config, backend=None):  # noqa: C901
     # turns it off whatever the settings say (the tests: no network, the same gates on every machine).
     if cfg.atc.real_gates and os.environ.get("LOCALTC_REAL_GATES", "1"):
         engine.gate_source = GateStore(data_dir() / "gates").get
+    # The airports' real frequencies and runways, from openAIP with the pilot's key (Settings > Real-world data; none:
+    # the sim's). LOCALTC_REAL_FREQUENCIES="" turns it off (the tests: no network, the sim's frequencies everywhere).
+    if os.environ.get("LOCALTC_REAL_FREQUENCIES", "1"):
+        from localtc.ops import openaip_airports
+
+        engine.frequency_source = openaip_airports.shared().frequencies
     if cfg.tts.enabled:
         engine.cfg.speech_s_per_char = PIPER_S_PER_CHAR / cfg.tts.rate  # ATC waits for its own words to finish
     return engine

@@ -41,7 +41,16 @@ def flight() -> list[str]:
     # crossing is what these tests are about, so the plan here is the runway it flew).
     flight = msgspec.structs.replace(cfg.flight, dep_runway="01R")
     scenario = Scenario(scenario=ScenarioMeta(recording=str(FLIGHT)), flight=flight, atc=cfg.atc)
-    return run(scenario, FLIGHT, recording=FLIGHT, recorded_pilot=True).lines
+    # The shortest way, across 01L, as the controller gave it then: kept to one taxiway, the route now goes round the
+    # end of 01L on A ("A, A1"), with no crossing to name or time.
+    from localtc.atc_core.airport import taxi_route
+
+    change = taxi_route.TAXIWAY_CHANGE_M
+    taxi_route.TAXIWAY_CHANGE_M = 0.0
+    try:
+        return run(scenario, FLIGHT, recording=FLIGHT, recorded_pilot=True).lines
+    finally:
+        taxi_route.TAXIWAY_CHANGE_M = change
 
 
 def at(line: str) -> float:

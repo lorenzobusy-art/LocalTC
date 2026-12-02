@@ -1708,5 +1708,11 @@
 ", CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.": ", CC BY-NC-SA 4.0), загружаются на этот ПК раз в неделю и используются как есть; где секторов нет, граница каждого РПИ.",
 "Request a direct to a fix": "Запросить прямой на точку",
 "Read back the last instruction without saying it: written on the radio, as if typed": "Повторить последнее указание, не произнося: написано в эфире, как набранное",
-"Request direct to the fix typed": "Запросить прямой на введённую точку"
+"Request direct to the fix typed": "Запросить прямой на введённую точку",
+"(CC BY-NC 4.0).": "(CC BY-NC 4.0).",
+"Real world (openAIP)": "Реальный мир (openAIP)",
+"Surface": "Покрытие",
+"These are the frequencies LocalTC's ATC uses here. Data:": "Эти частоты здесь использует УВД LocalTC. Данные:",
+"openAIP": "openAIP",
+"{0} m ({1} ft)": "{0} м ({1} фт)"
 }

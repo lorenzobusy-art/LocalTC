@@ -42,6 +42,7 @@ class _Edge:
 TURN_AROUND_M = 1500.0  # what starting behind the aircraft costs: a long way round is better than a U-turn
 CLOSED_PENALTY = 100.0  # a closed taxiway (the ATIS's notice) is used only where there's no other way
 OFF_VIA_PENALTY = 25.0  # a route given by name (an online controller's "via M, C, H, GE"): other taxiways only to join it
+TAXIWAY_CHANGE_M = 150.0  # going onto another taxiway costs this much more taxiing: a few taxiways, each followed
 
 
 class TaxiGraph:
@@ -90,33 +91,43 @@ class TaxiGraph:
                       via: frozenset[str] = frozenset()) -> list[tuple[Node, _Edge | None]] | None:
         """``heading``: the way the aircraft faces at ``start``; the first stretch taken back the other way costs a
         turn-around (Haneda's taxi in began on T9, behind the aircraft: a U-turn on a taxiway)."""
-        dist: dict[Node, float] = {start: 0.0}
-        prev: dict[Node, tuple[Node, _Edge]] = {}
-        queue: list[tuple[float, int, Node]] = [(0.0, 0, start)]
+        # The search's state is the node and the taxiway it was reached on: going onto another named taxiway costs
+        # ``TAXIWAY_CHANGE_M`` more (an unnamed lane carries the name before it on). The shortest way by a few metres
+        # zigzagged over ten taxiways ("A, B, C, D, NW, E, N1, T9, NE, T11") where a controller gives a few, followed.
+        State = tuple[Node, str]
+        first: State = (start, "")
+        dist: dict[State, float] = {first: 0.0}
+        prev: dict[State, tuple[State, _Edge]] = {}
+        queue: list[tuple[float, int, State]] = [(0.0, 0, first)]
         counter = 0
         while queue:
-            d, _, node = heapq.heappop(queue)
+            d, _, state = heapq.heappop(queue)
+            node, on = state
             if node in goals:
                 steps: list[tuple[Node, _Edge | None]] = [(node, None)]
-                while node in prev:
-                    node, edge = prev[node]
-                    steps.append((node, edge))
+                while state in prev:
+                    state, edge = prev[state]
+                    steps.append((state[0], edge))
                 steps.reverse()  # each step carries the edge used to leave it
                 return steps
-            if d > dist.get(node, math.inf):
+            if d > dist.get(state, math.inf):
                 continue
             for edge in self.edges.get(node, ()):
-                nd = d + edge.cost * (OFF_VIA_PENALTY if via and edge.name.upper() not in via else 1.0)
+                name = edge.name.upper() if edge.name else ""
+                nd = d + edge.cost * (OFF_VIA_PENALTY if via and name not in via else 1.0)
+                if name and on and name != on:
+                    nd += TAXIWAY_CHANGE_M
                 if heading is not None and node == start:
                     (ax, ay), (bx, by) = self.positions[node], self.positions[edge.to]
                     bearing = math.degrees(math.atan2(bx - ax, by - ay)) % 360
                     if abs((bearing - heading + 180) % 360 - 180) > 100:
                         nd += TURN_AROUND_M
-                if nd < dist.get(edge.to, math.inf):
-                    dist[edge.to] = nd
-                    prev[edge.to] = (node, edge)
+                after: State = (edge.to, name or on)
+                if nd < dist.get(after, math.inf):
+                    dist[after] = nd
+                    prev[after] = (state, edge)
                     counter += 1
-                    heapq.heappush(queue, (nd, counter, edge.to))
+                    heapq.heappush(queue, (nd, counter, after))
         return None
 
     def _along(self, path: list) -> list[tuple[float, float]]:

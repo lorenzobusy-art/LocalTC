@@ -446,6 +446,7 @@ SPEED_GATES = ((30.0, 250, "speed250"), (25.0, 210, "speed210"), (12.0, 180, "sp
 SPEED_LIMIT_BELOW_FT = 10000.0
 DESCENT_LEAD_MIN = 5.0  # the descent is cleared this long before the top of descent, at the current groundspeed
 DECELERATION_NM = 10.0  # the miles an airliner takes to slow down on the way down, on top of 3 nm a thousand feet
+REAL_FREQUENCIES_EVERY_S = 10.0  # how often airports waiting for their real frequencies are looked at again
 TRACK_FINAL_NM = 10.0  # the miles to go count the final from this far out (where an arrival off it is turned onto it)
 TRACK_ON_FINAL_NM = 2.0  # an arrival ending this close to the extended centreline ends on the final
 # Joining the final: within this of the extended centreline, this far out or less, pointing no further off
@@ -677,6 +678,11 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         self._origin_asked_t = 0.0  # when the plan's origin was asked for
         # The real gates of an airport (``localtc.gate_data``), or None while unknown; None: the scenery's names only.
         self.gate_source: Callable[[str], real_gates.GateData | None] | None = None
+        # The real frequencies of an airport (openAIP, ``localtc.ops.openaip_airports``), or None while unknown; None:
+        # the sim's only. They replace the sim's of the same kinds, and the controllers are built from them.
+        self.frequency_source: Callable[[str], list[Any] | None] | None = None
+        self._frequencies_waiting: dict[str, AirportData] = {}  # airports whose real frequencies are on their way
+        self._frequencies_checked_t = -math.inf
         self._taxiways_named: set[str] = set()  # airports whose unnamed taxiways were named from the real ones
         self._taxi_in_route: tuple[str, ...] | None = None  # the route to the gate ground gave, said again if asked
         self._gates_taken: set[int] = set()  # gates the pilot said (or the traffic showed) are taken: not given again
@@ -977,7 +983,14 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             return ""
         if not template.pilot_readback:
             return ""
-        return self.library.pilot_readback(pending.instruction_id, issued.slots)
+        return self.pilot_words(pending.instruction_id, issued.slots)
+
+    def pilot_words(self, instruction_id: str, slots: dict[str, Any]) -> str:
+        """The pilot's readback of an instruction, worded where the controller sits: "descend flight level one four
+        zero" over Europe. Outside a step of the engine's the words fell back to the US's, where FL140 is "one four
+        thousand": the copilot read back an altitude the controller hadn't given, and the flight went below FL140."""
+        with regions.speaking(self._region()), tongues.speaking(self.radio_language or "en"):
+            return self.library.pilot_readback(instruction_id, slots)
 
     def direct_choices(self, limit: int = 40) -> dict[str, Any]:
         """The ATC tab's direct buttons: the flight plan's fixes still ahead (nearer the destination than the aircraft
@@ -1155,6 +1168,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         self._t = max(self._t, event.t)
         out: list[BusEvent] = []
         if isinstance(event, AirportData):
+            event = self._with_real_frequencies(event)
             self.tracker.handle(event)
             self._rebuild_facilities()
             self._named_arrives(event.airport.icao)
@@ -1822,6 +1836,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         return msgspec.structs.replace(own, alt_indicated_ft=round(pressure))
 
     def _on_ownship(self, raw: OwnshipState) -> list[BusEvent]:
+        self._real_frequencies_in(raw.t)
         if menu_position(raw):
             # The sim's own placeholder while it loads or sits in its menu (0 N 0 E at 53,820 ft, 0 N 90 E): no aircraft
             # anywhere. Taken as real, a flight parked at Pisa was "joined in flight, cruise: call Accra Oceanic", given
@@ -2173,6 +2188,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         self.state.pending = None
         self._joining = None
         a = self.state.assignments
+        self._level_before_online = a.altitude_ft  # LocalTC's own, for when it takes the flight back on the way to it
         a.altitude_ft = a.heading = a.speed_kt = a.squawk = None
 
     def _online_switch(self, network: str) -> list[BusEvent]:
@@ -2201,6 +2217,15 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             self._join_in_progress(own, phase)
         elif phase is not P.PARKED:
             st.clearances.setdefault("ifr", Clearance("ifr", "clearance.ifr", "clearance", t, readback="correct"))
+        level = getattr(self, "_level_before_online", None)
+        if level is not None and st.assignments.altitude_ft is None and not own.on_ground \
+                and ((own.vs_fpm < -300 and own.alt_indicated_ft > level + 300)
+                     or (own.vs_fpm > 300 and own.alt_indicated_ft < level - 300)):
+            # Back from the network mid-descent: the level the flight is going to is taken as given (LocalTC's own,
+            # before the network had it). With none, approach's first call "descended" it to FL140 after 5,000.
+            self._assign(altitude_ft=level)
+            self.taken_alt = level
+        self._level_before_online = None
         # Where the pilot goes now (the network's "contact unicom 122.8" isn't it): LocalTC's controller for here.
         self.online_back_to = self._after_online(left) or self._local_for(online_atc.need(st.phase or P.PARKED.value,
                                                                                            own), own)
@@ -7736,6 +7761,39 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                                          sum(1 for p in renamed.taxi_paths if p.name))
         return named
 
+    def _with_real_frequencies(self, event: AirportData) -> AirportData:
+        """The airport with its real frequencies (``frequency_source``) in place of the sim's of the same kinds (tower,
+        ground, delivery, approach, departure, ATIS); the sim's of a kind the real ones lack are kept. Not known yet:
+        as it is, and taken again once they're in (``_real_frequencies_in``)."""
+        icao = event.airport.icao.upper()
+        if self.frequency_source is None:
+            return event
+        try:
+            real = self.frequency_source(icao)
+        except Exception:  # noqa: BLE001 - a broken cache never stops ATC
+            logging.getLogger(__name__).exception("real frequencies for %s", icao)
+            return event
+        if real is None:
+            self._frequencies_waiting[icao] = event
+            return event
+        self._frequencies_waiting.pop(icao, None)
+        kinds = {f.kind for f in real}
+        kept = [f for f in event.airport.frequencies if f.kind not in kinds]
+        logging.getLogger(__name__).info("ATC: %s's frequencies from openAIP (%s)", icao, ", ".join(sorted(kinds)))
+        airport = msgspec.structs.replace(event.airport, frequencies=tuple(real) + tuple(kept))
+        return msgspec.structs.replace(event, airport=airport)
+
+    def _real_frequencies_in(self, t: float) -> None:
+        """Airports whose real frequencies were on their way: taken again with them, once they're in."""
+        if not self._frequencies_waiting or t - self._frequencies_checked_t < REAL_FREQUENCIES_EVERY_S:
+            return
+        self._frequencies_checked_t = t
+        for icao, event in list(self._frequencies_waiting.items()):
+            again = self._with_real_frequencies(event)
+            if again is not event:
+                self.tracker.handle(again)
+                self._rebuild_facilities()
+
     def _real_gates(self, icao: str | None) -> "real_gates.GateData | None":
         """The airport's real gates (``gate_source``: the app's OpenStreetMap cache), or None: the scenery's names."""
         if not icao or self.gate_source is None:
@@ -8056,10 +8114,13 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         airports = self.tracker.context_builder.airports
         facilities: list[Facility] = []
         origin, dest = self.state.flight.origin, self.state.flight.destination
+        a = self.state.assignments
         if origin and origin in airports:
-            facilities += airport_facilities(airports[origin].airport, role="departure")
+            facilities += airport_facilities(airports[origin].airport, role="departure",
+                                             runway=a.departure_runway or self.cfg.dep_runway)
         if dest and dest in airports and dest != origin:
-            facilities += airport_facilities(airports[dest].airport, role="arrival")
+            facilities += airport_facilities(airports[dest].airport, role="arrival",
+                                             runway=a.arrival_runway or self.cfg.arr_runway)
         elif dest and dest == origin and dest in airports:  # returning: the departure airport's approach controller
             facilities += [f for f in airport_facilities(airports[dest].airport, role="arrival") if f.controller == "approach"]
         ends = [airports[icao].airport for icao in (origin, dest) if icao and icao in airports]
@@ -8654,7 +8715,10 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                 self.state.flags.discard(f"reached:{value}")
                 self._altitude_given_t = self._t
                 self._deviation_since = None
+            changed = key in ("departure_runway", "arrival_runway") and value and value != getattr(self.state.assignments, key)
             setattr(self.state.assignments, key, value)
+            if changed:
+                self._rebuild_facilities()  # the runway's own tower, where the airport has one for each
 
     def _alert(self, t: float, kind: str, detail: str) -> AtcAlert:
         alert = AtcAlert(t=t, kind=kind, detail=detail)

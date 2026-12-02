@@ -120,11 +120,30 @@ def _named_first(freqs: list[Frequency], airport: Airport) -> list[Frequency]:
     return sorted(freqs, key=rank)
 
 
-def _facility(airport: Airport, controller: str, kinds: tuple[str, ...], *, apron: bool | None = None) -> Facility | None:
-    """``apron``: for ground, only the apron's frequencies (True) or only the others (False); None all of them."""
+def for_runway(freqs: list[Frequency], runway: str | None) -> list[Frequency]:
+    """The one that works ``runway`` first, where a frequency's name says which runways it works ("MALPENSA TOWER
+    EAST (17L/35R)": 35R's tower is 123.6, not the primary 128.35); the order otherwise as it was."""
+    if not runway or not (m := re.fullmatch(r"0?(\d{1,2})([LRC]?)", runway.upper())):
+        return freqs
+    number, side = int(m.group(1)), m.group(2)
+    ends = {f"{number}{side}", f"{(number + 17) % 36 + 1}{ {'L': 'R', 'R': 'L'}.get(side, side) }"}  # 35R and 17L
+
+    def works(f: Frequency) -> int:
+        """How many of the runway's two ends the name lists: both beats one (openAIP lists Malpensa's west tower as
+        "17R/35R", the east one "17L/35R")."""
+        listed = set(re.findall(r"\b0?(\d{1,2}[LRC]?)\b", " ".join(re.findall(r"\(([^)]*)\)", f.name.upper()))))
+        return len(ends & listed)
+
+    return sorted(freqs, key=lambda f: -works(f))
+
+
+def _facility(airport: Airport, controller: str, kinds: tuple[str, ...], *, apron: bool | None = None,
+              runway: str | None = None) -> Facility | None:
+    """``apron``: for ground, only the apron's frequencies (True) or only the others (False); None all of them.
+    ``runway``: the runway in use, its own frequency first where the names say which works it."""
     for kind in kinds:  # first kind that exists wins; all its frequencies belong to the facility
-        freqs = _named_first([f for f in airport.frequencies if f.kind == kind and _airband(f.mhz)
-                              and (apron is None or bool(apron_word(f, airport)) == apron)], airport)
+        freqs = for_runway(_named_first([f for f in airport.frequencies if f.kind == kind and _airband(f.mhz)
+                                         and (apron is None or bool(apron_word(f, airport)) == apron)], airport), runway)
         if freqs:
             return Facility(
                 controller=controller,
@@ -137,8 +156,9 @@ def _facility(airport: Airport, controller: str, kinds: tuple[str, ...], *, apro
     return None
 
 
-def airport_facilities(airport: Airport, *, role: str) -> list[Facility]:
-    """Facilities at an origin ("departure" role) or destination ("arrival" role) airport."""
+def airport_facilities(airport: Airport, *, role: str, runway: str | None = None) -> list[Facility]:
+    """Facilities at an origin ("departure" role) or destination ("arrival" role) airport; ``runway``: the one in
+    use there, whose tower is the one worked where the airport has one for each."""
     specs = [
         ("clearance", ("clearance", "clearance_pretaxi", "remote_clearance")),
         ("ground", ("ground",)),
@@ -146,7 +166,8 @@ def airport_facilities(airport: Airport, *, role: str) -> list[Facility]:
         ("departure", ("departure", "approach")) if role == "departure" else ("approach", ("approach", "departure")),
     ]
     facilities = [f for controller, kinds in specs
-                  if (f := _facility(airport, controller, kinds, apron=False if controller == "ground" else None)) is not None]
+                  if (f := _facility(airport, controller, kinds, apron=False if controller == "ground" else None,
+                                     runway=runway if controller == "tower" else None)) is not None]
     apron = _facility(airport, "ground", ("ground",), apron=True)
     if apron is not None and not any(f.controller == "ground" for f in facilities):
         facilities.append(replace(apron, apron=False))  # (only an apron frequency: it's the ground controller)
