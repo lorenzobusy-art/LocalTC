@@ -1238,9 +1238,16 @@ class Monitor(WatchMixin):
         geo = self.engine.geometry(st.flight.destination)
         if geo is None or own.gs_kt < 100:
             return
-        to_go = haversine_nm(own.lat, own.lon, geo.airport.lat, geo.airport.lon)
         level = st.flight.cruise_ft or int(own.alt_indicated_ft)
-        tod_nm = self.engine.route.descent_distance_nm(geo.airport.lat, geo.airport.lon, level, geo.airport.elev_ft)
+        # The miles along the way in (the arrival ATC gave, round to the final of the runway expected) against the miles
+        # the descent takes: the top of descent where the FMS has it. As the crow flies, it was called minutes early
+        # for a flight going round the field to land the other way.
+        track = self.engine.track_to_go(own) if hasattr(self.engine, "track_to_go") else None
+        if track is not None:
+            to_go, tod_nm = track, self.engine.descent_needed_nm(level, geo.airport.elev_ft)
+        else:
+            to_go = haversine_nm(own.lat, own.lon, geo.airport.lat, geo.airport.lon)
+            tod_nm = self.engine.route.descent_distance_nm(geo.airport.lat, geo.airport.lon, level, geo.airport.elev_ft)
         minutes = (to_go - tod_nm) / own.gs_kt * 60
         descending = st.assignments.altitude_ft is not None and st.assignments.altitude_ft < level - 500
         if self.phase == "CRUISE" and 0 < minutes <= TOD_WARN_MIN:

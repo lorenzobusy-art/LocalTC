@@ -383,7 +383,9 @@ REAL_ATIS_WAIT_S = 120.0  # [atc] atis_source "real": this long for the real ATI
 CALLED_EARLY_S = 30.0
 HELD_GAP_S = 180.0  # held short this long for landing traffic, LocalTC's arrivals leave the departure a gap
 # A request to go up, whatever number is in it ("request altitude increase", "request higher").
-ASKS_HIGHER = re.compile(r"\b(?:increase|higher|climb)\b", re.IGNORECASE)
+# ("Climb 4,000 feet" with a number after it is that level, said back: at 5,600 ft it got "climb to FL190".)
+ASKS_HIGHER = re.compile(r"\b(?:increase|higher|climb(?!\s+(?:to\s+|and\s+maintain\s+)?(?:flight\s+level\s+)?\d))\b",
+                         re.IGNORECASE)
 LEFT_BEHIND_S = 300.0  # a controller handed off from this long ago is still the one hearing its readback and reminders
 BREAK_CHAIN_SHARE = 0.3  # on a busy frequency, this share of the other flights' calls come two at once: "break, break"
 BREAK_S = 20.0  # an urgent call this soon after ATC's last words to the pilot: "break break", and no readback waited for
@@ -444,6 +446,8 @@ SPEED_GATES = ((30.0, 250, "speed250"), (25.0, 210, "speed210"), (12.0, 180, "sp
 SPEED_LIMIT_BELOW_FT = 10000.0
 DESCENT_LEAD_MIN = 5.0  # the descent is cleared this long before the top of descent, at the current groundspeed
 DECELERATION_NM = 10.0  # the miles an airliner takes to slow down on the way down, on top of 3 nm a thousand feet
+TRACK_FINAL_NM = 10.0  # the miles to go count the final from this far out (where an arrival off it is turned onto it)
+TRACK_ON_FINAL_NM = 2.0  # an arrival ending this close to the extended centreline ends on the final
 # Joining the final: within this of the extended centreline, this far out or less, pointing no further off
 # the final course than this (so a base leg counts and a downwind doesn't).
 JOIN_LATERAL_NM, JOIN_FINAL_NM, JOIN_HEADING_DEG = 3.0, 20.0, 100.0
@@ -5364,8 +5368,22 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             # the nearest one that doesn't, else up to the minimum first and the vectors after.
             safe = self._safe_heading(own, leg.heading_true, level)
             if safe is None or abs(((safe - leg.heading_true + 540) % 360) - 180) > SAFE_DETOUR_DEG:
-                climb = int(math.ceil(floor / 1000.0) * 1000)
-                self._schedule(t, "common.climb", {"altitude": climb}, facility, on_issue=lambda: self._assign(altitude_ft=climb))
+                lowest = int(math.ceil(floor / 1000.0) * 1000)
+                if own.alt_indicated_ft < lowest - 200:
+                    self._schedule(t, "common.climb", {"altitude": lowest}, facility,
+                                   on_issue=lambda: self._assign(altitude_ft=lowest))
+                    return
+                # Above it already, on the way down to a level under it: the heading, and down only as far as the
+                # terrain allows ("climb to 4,000 feet" was said at 5,700 ft, and no heading came with it).
+                turn = self._turn_towards(own.hdg_mag, heading) or ("right" if ((heading - own.hdg_mag) % 360) < 180 else "left")
+                self._vector_leg, self._vector_t = leg.leg, t
+                self._vectors_named = True
+                if leg.leg in ("join", "downwind", "base"):
+                    self._vector_side = leg.side
+                self._schedule(t, "approach.turn_descend", {"turn": turn, "heading": heading, "altitude": lowest}, facility,
+                               on_issue=lambda: self._assign(heading=heading, altitude_ft=lowest,
+                                                             approach=plan["approach"].display,
+                                                             arrival_runway=plan["approach"].landing_runway))
                 return
             heading = self._magnetic(own, safe)
         self._vector_leg, self._vector_t = leg.leg, t  # the pattern starts here; approach carries on from it
@@ -5533,7 +5551,10 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                     return False
                 climb = int(math.ceil(floor / 1000.0) * 1000)
                 self._vector_t = t
-                self._schedule(t, "common.climb", {"altitude": climb}, tuned, delay=False,
+                # Said as what it is for the aircraft: above it on the way down, the descent stops there ("climb to
+                # 4,000 feet" was said at 6,400 ft).
+                verb = "common.climb" if climb > own.alt_indicated_ft + 200 else                     "common.descend" if climb < own.alt_indicated_ft - 200 else "common.maintain"
+                self._schedule(t, verb, {"altitude": climb}, tuned, delay=False,
                                on_issue=lambda: self._assign(altitude_ft=climb))
                 return True
             magvar = ((own.hdg_true - own.hdg_mag + 180) % 360) - 180
@@ -7274,6 +7295,50 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             return assigned, f"{controller}.descend" if flying > assigned + 500 else f"{controller}.maintain"
         return planned, f"{controller}.maintain"
 
+    def track_to_go(self, own: OwnshipState) -> float | None:
+        """The miles still to fly to the runway, as an FMS counts them: along the route's fixes still ahead (the
+        arrival ATC gave among them), then to the final of the runway expected and down it. None: the destination's
+        layout isn't known.
+
+        As the crow flies, a flight coming in past the field to land the other way (Elba to Fiumicino's 34R, round to
+        the south of it) had the top of descent called and the descent pressed for minutes before the FMS's own."""
+        st = self.state
+        dest = (st.flight.destination or "").upper()
+        geo = self.geometry(dest)
+        if geo is None or own.on_ground:
+            return None
+        points = self._route_points()
+        i = self._next_fix(own, points)
+        ahead = [(lat, lon) for name, lat, lon in (points[i:] if i is not None else [])
+                 if name.upper() not in (dest, "TOC", "TOD")]
+        miles, here = 0.0, (own.lat, own.lon)
+        for lat, lon in ahead:
+            miles += haversine_nm(here[0], here[1], lat, lon)
+            here = (lat, lon)
+        runway = st.assignments.arrival_runway
+        if not runway:
+            plan = self._arrival_plan(own)
+            runway = plan["final"] if plan else None
+        end = geo.end(runway) if runway else None
+        if end is None:
+            return miles + haversine_nm(here[0], here[1], geo.airport.lat, geo.airport.lon)
+        ux, uy = end.threshold[0] - end.runway.center[0], end.threshold[1] - end.runway.center[1]
+        size = math.hypot(ux, uy) or 1.0
+        ux, uy = ux / size, uy / size  # outward from the threshold, along the final
+        hx, hy = geo.xy(here[0], here[1])
+        out = (hx - end.threshold[0]) * ux + (hy - end.threshold[1]) * uy  # metres out along the centreline
+        off = abs((hx - end.threshold[0]) * uy - (hy - end.threshold[1]) * ux)
+        if 0 < out <= TRACK_FINAL_NM * 1852 * 2 and off <= TRACK_ON_FINAL_NM * 1852:
+            return miles + out / 1852  # the arrival ends on the final: down it
+        join = geo.frame.to_latlon(end.threshold[0] + ux * TRACK_FINAL_NM * 1852, end.threshold[1] + uy * TRACK_FINAL_NM * 1852)
+        return miles + haversine_nm(here[0], here[1], join[0], join[1]) + TRACK_FINAL_NM
+
+    @staticmethod
+    def descent_needed_nm(level_ft: float, elev_ft: float) -> float:
+        """The miles a descent from ``level_ft`` to the field takes, as an FMS plans it: 3 a thousand feet and the
+        miles to slow down."""
+        return max(0.0, (level_ft - elev_ft) / 1000 * 3 + DECELERATION_NM)
+
     def _descent_due(self, own: OwnshipState, *, lead_min: float = 0.0) -> bool:
         """Time to clear the descent: DESCENT_LEAD_MIN before the top of descent.
 
@@ -7287,6 +7352,12 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if geo is None:
             return False
         level = st.assignments.altitude_ft or int(own.alt_indicated_ft)
+        lead_nm = own.gs_kt / 60 * max(lead_min, DESCENT_LEAD_MIN)
+        if (track := self.track_to_go(own)) is not None                 and track <= self.descent_needed_nm(level, geo.airport.elev_ft) + lead_nm:
+            # The miles along the way in against the miles the descent takes (where the FMS puts its top of descent),
+            # or as the crow flies below, whichever comes first: the clearance is at the crew's discretion, and early
+            # is no harm (an arrival's long RNAV trombone, which a controller shortens, put the FMS's far later).
+            return True
         start_nm = self.route.descent_distance_nm(geo.airport.lat, geo.airport.lon, level, geo.airport.elev_ft)
         # Never later than three miles a thousand feet and the miles to slow down: the plan's top of descent, as the
         # crow flies from the field, came after the Fenix's own (Rome to Genoa: "ready for descent" at 106 nm was
@@ -7303,6 +7374,8 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if geo is None or target is None or self._descent_told >= DESCENT_TOLD_MOST or own.vs_fpm < -300 \
                 or own.alt_indicated_ft < target + 3000 or own.t - self._descent_told_t < DESCENT_TOLD_EVERY_S:
             return False
+        if (track := self.track_to_go(own)) is not None:
+            return track <= self.descent_needed_nm(own.alt_indicated_ft, geo.airport.elev_ft) - DESCENT_PAST_NM
         needed = self.route.descent_distance_nm(geo.airport.lat, geo.airport.lon, int(own.alt_indicated_ft), geo.airport.elev_ft)
         return geo.distance_nm(own.lat, own.lon) <= needed - DESCENT_PAST_NM
 

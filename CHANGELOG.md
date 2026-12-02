@@ -199,6 +199,18 @@ a new minor version adds features, a patch fixes them.
   of your call contradicts your words and the script has one that fits, the script's is used, not a second try.
 
 ### Fixed
+- **The top of descent is where the FMS has it:** the copilot's "top of descent" and ATC's "start your descent now" go
+  by the miles still to fly along the way in (the route's fixes ahead, the arrival ATC gave, round to the final of the
+  runway expected), against the miles the descent takes; as the crow flies, a flight coming in past the field to land
+  the other way (Elba to Fiumicino's 34R) heard both minutes before its FMS's. ATC's "when ready, descend" still comes
+  early, at the crew's discretion.
+- **A read-back sequence isn't a request for the STAR:** "numbers for arrival" (number 2, said back) was taken for one,
+  and approach sent the flight direct to the arrival's next fix in the middle of its vectors. The STAR is asked for
+  with a word for asking ("request", "can we", "resume", "follow").
+- **Never "climb" from above:** vectors over high ground to a flight on its way down above the minimum there stop the
+  descent at it, with the heading ("turn right heading 114, descend and maintain 4,000"), not "climb to 4,000 feet"
+  at 5,700 ft with no heading. A level said back ("climb 4,000 feet") isn't asking to go higher: it got "climb to
+  FL190".
 - **The copilot in a light aircraft isn't an airline's:** in a piston aircraft (a Cessna 210, VFR) there's no "Ten
   thousand. Seatbelt sign on", no "Seatbelt sign off" at the parking spot and no "Sixty knots" on the rollout. The
   sim's own overspeed warning isn't believed in one either: a Carenado T210's came on at 136 knots at FL210, well in

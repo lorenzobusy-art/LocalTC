@@ -115,6 +115,10 @@ INTENT_CUES: dict[str, tuple[set[str], ...]] = {  # every set needs at least one
     "request_deviation": ({"deviation", "deviate", "deviating", "weather", "left", "right"},),
     "report_back_on_course": ({"course", "route", "track", "rejoining", "navigation"},),
     "request_vectors": ({"vectors", "vector", "heading"},),
+    # Asked for, the arrival: "Numbers for arrival" (number 2 read back) was taken for it, and the flight was sent
+    # direct to the STAR's next fix in the middle of its vectors.
+    "request_star": (REQUEST_WORDS | {"resume", "follow", "fly", "rejoin", "can", "could"},
+                     {"star", "arrival", "navigation", "published"}),
     "request_runway": (REQUEST_WORDS | {"prefer", "instead"}, {"runway", "ils", "rnav", "gps", "visual", "localizer", "approach"}),
     "request_return": ({"return", "returning", "back"},),
     "request_diversion": ({"divert", "diverting", "diversion", "nearest", "closest", "alternate", "vectors", "possible"},),
