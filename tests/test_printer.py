@@ -273,3 +273,73 @@ def test_the_printer_page_checks_the_network_of_the_atc_tab_and_starts_the_live_
 
     asyncio.run(run())
     assert "printer" in c.published
+
+
+def test_the_printer_takes_the_ofp_of_the_flights_plan_only_and_follows_the_flight(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from localtc.config import Config
+    from localtc.ui.printer_api import PrinterRoutes
+
+    class Controller:
+        cfg = Config()
+        plan = None
+
+        def publish(self, kind, data):
+            pass
+
+    c = Controller()
+    c.cfg.printer.auto_print = False
+    page = PrinterRoutes(c)
+    page.ofp = ofp()
+    page.ofp["params"]["static_id"] = "ABC"
+    monkeypatch.setattr(page, "_fetch_feed", lambda network: {})
+    monkeypatch.setattr(PrinterRoutes, "_metar", staticmethod(lambda icao: f"{icao} 031150Z 25010KT CAVOK"))
+    assert "printer/fetch" not in [path for _method, path in page.routes()]  # New Flight imports it, once
+
+    async def run():
+        c.plan = SimpleNamespace(simbrief_id="ABC", origin="LIRF", destination="LDZA")
+        assert page.matches_plan()
+        page.flight_started()  # the live check with the flight
+        await asyncio.sleep(0.05)
+        assert page.monitor is not None
+        c.plan = SimpleNamespace(simbrief_id="", origin="LIMC", destination="EGLL")  # another plan typed in
+        page.plan_changed()
+        assert page.monitor is None and not page.state()["plan_matches"]
+        page.flight_started()
+        await asyncio.sleep(0.05)
+        assert page.monitor is None  # not for another flight's OFP
+
+    asyncio.run(run())
+
+
+def test_new_flights_simbrief_import_gives_the_printer_its_ofp_once_the_plan_is_saved(monkeypatch, tmp_path):
+    import asyncio
+
+    import localtc.flightplan as flightplan
+    import localtc.ui.controller as controller_mod
+    from localtc.config import Config
+    from localtc.ui.controller import AppController
+
+    monkeypatch.setattr(flightplan, "ofp_path", lambda: tmp_path / "simbrief_ofp.json")
+    data = ofp()
+    data["params"]["static_id"] = "ABC"
+    fetched = []
+    monkeypatch.setattr(controller_mod, "fetch_simbrief_data", lambda user: fetched.append(user) or data)
+    cfg = Config()
+    cfg.ui.simbrief_user = "me"
+    cfg.printer.auto_print = False
+    c = AppController(cfg, plan_path=tmp_path / "flightplan.json", cache=None)
+
+    async def run():
+        r = await c.api_simbrief({"user": "me"})
+        assert c.printer.ofp is None  # fetched, not yet the flight's
+        await c.api_plan({"plan": r["plan"]})
+        assert c.printer.ofp is data and c.printer.matches_plan()
+        assert flightplan.load_ofp() == data
+        await c.api_plan({"origin": "LIMC", "destination": "EGLL", "callsign": "AZA1", "route": "DCT"})
+        assert not c.printer.matches_plan()  # a typed plan: the OFP isn't its
+
+    asyncio.run(run())
+    assert fetched == ["me"]  # one SimBrief import

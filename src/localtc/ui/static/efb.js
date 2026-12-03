@@ -331,7 +331,7 @@ const Efb = {
       metar_altn: "Alternate METAR", airac_check: "AIRAC check" };
     body.innerHTML = `<div class="efbgrid">
       <div class="panel efbcard"><h3>OFP</h3><div id="pr-ofp"></div>
-        <div class="row"><button class="btn small primary" id="pr-fetch">Import from SimBrief</button>
+        <div class="row"><button class="btn small" id="pr-newflight">New Flight…</button>
         <button class="btn small" id="pr-print-ofp">Print OFP</button></div>
         <div class="small muted">Sections printed</div>
         ${state.sections.map((k) => `<label class="check-row small"><input type="checkbox" data-psection="${k}" ${c.sections[k] ? "checked" : ""}> ${names[k] || k}</label>`).join("")}</div>
@@ -381,7 +381,7 @@ const Efb = {
       $(id).disabled = true;
       try { this.printerUpdate(await api(path, args)); if (ok) toast(ok); } catch (e) { fail(e); } finally { $(id).disabled = false; }
     });
-    act("#pr-fetch", "printer/fetch", {}, "OFP imported");
+    $("#pr-newflight").onclick = () => $("#btn-newflight")?.click();  // the plan and its OFP: imported there, once
     act("#pr-print-ofp", "printer/print", {}, "Sent to the printer");
     act("#pr-check", "printer/check");
     act("#pr-print-net", "printer/print_network", {}, "Sent to the printer");
@@ -422,7 +422,8 @@ const Efb = {
     const o = s.ofp;
     $("#pr-ofp").innerHTML = o ? `<div translate="no"><b>${esc(o.callsign)}</b> ${esc(o.origin)} → ${esc(o.destination)}${o.alternate ? ` (${esc(o.alternate)})` : ""} · ${esc(o.aircraft)} ${esc(o.registration)}</div>
       <div class="small muted" translate="no">STD ${time(o.std)} · STA ${time(o.sta)} · FIR ${esc((o.firs || []).join(" "))} · AIRAC ${esc(o.airac || "-")}</div>`
-      : `<div class="muted">No OFP yet: import it from SimBrief (the username in Settings).</div>`;
+      : `<div class="muted">No OFP yet: it comes with the SimBrief plan you import with New Flight.</div>`;
+    if (o && !s.plan_matches) $("#pr-ofp").innerHTML += `<div class="small error">The flight plan isn't this OFP's: import its SimBrief plan with New Flight.</div>`;
     const name = { vatsim: "VATSIM", ivao: "IVAO" }[s.network];
     const entries = (s.coverage || []).map((c) => `<div translate="no">[${esc(c.scope || "-")}] <b>${esc(c.callsign)}</b> ${esc(c.frequency || "-")}</div>`).join("");
     const weather = (s.weather || []).map((w) => `<div class="small"><b translate="no">${esc(w.callsign)}</b> · ${esc(w.source)}</div><pre class="raw" translate="no">${esc(w.text)}</pre>`).join("");

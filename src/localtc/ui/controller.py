@@ -182,6 +182,7 @@ class AppController:
         from localtc.ui.printer_api import PrinterRoutes
 
         self.printer = PrinterRoutes(self)  # the EFB's Printer page: the cockpit printer (ui/printer_api.py)
+        self._ofp_pending: tuple[str, dict] | None = None  # (its id, the OFP) fetched for New Flight, not yet saved
         self._last_atc: AtcTransmission | None = None
         self._zones_who: tuple = ()
         self._zones_at = -COMPANION_ZONES_EVERY_S
@@ -653,6 +654,7 @@ class AppController:
             try:
                 latest = await asyncio.to_thread(self.pilot.logbook.flights, 1)
                 self.efb.flight_ended(latest[0] if latest else None)  # the achievements it earned
+                self.printer.stop_monitor("the flight ended")
             except Exception:  # noqa: BLE001
                 log.debug("EFB end of flight failed", exc_info=True)
             self._clear_soon()
@@ -716,6 +718,7 @@ class AppController:
             self.efb.flight_started(live)
         except Exception:  # noqa: BLE001
             log.debug("EFB start failed", exc_info=True)
+        self.printer.flight_started()  # the cockpit printer's live check, with the flight's OFP
 
     async def stop(self) -> None:
         if self._stop is not None:
@@ -1230,6 +1233,11 @@ class AppController:
         self.plan = plan
         self.companion.set_route(route_view(plan))
         await asyncio.to_thread(save_plan, plan, self.plan_path)
+        pending, self._ofp_pending = self._ofp_pending, None
+        if pending is not None and plan.source == "simbrief" and pending[0] == plan.simbrief_id:
+            await self.printer.ofp_imported(pending[1])  # the plan's whole OFP, for the cockpit printer
+        else:
+            self.printer.plan_changed()
         filed = False
         if args.get("file") and self.live is not None and self._task is not None and not self._task.done():
             # Filed with the flight under way ([ui] require_plan off): ATC has it from now on, nothing restarted.
@@ -1249,7 +1257,8 @@ class AppController:
             plan = parse_simbrief(data)
         except FlightPlanError as exc:
             raise HttpError(400, str(exc)) from None
-        await self.printer.ofp_imported(data)  # the whole OFP, for the cockpit printer
+        # The whole OFP, for the cockpit printer: kept once this plan is saved as the flight's (``api_plan``)
+        self._ofp_pending = (plan.simbrief_id, data)
         if user != self.cfg.ui.simbrief_user:
             self.cfg.ui.simbrief_user = user
             await asyncio.to_thread(save_settings, self.cfg, base=load_config(self.config_path, settings=None))
@@ -1438,6 +1447,9 @@ class AppController:
             crew.monitor.verbosity = cfg.crew.verbosity  # what the copilot says by itself, from now
             crew.monitor.hands_setting = cfg.crew.hands == "pm"
             crew.monitor.repeat_atc = cfg.crew.repeat_atc
+            crew.monitor.checklist_setting = cfg.crew.checklists  # offered when due, or never: from the next one
+            if isinstance(getattr(crew, "_settings", None), dict):
+                crew._settings["checklist_setting"] = cfg.crew.checklists  # (and the next leg's copilot the same)
             if cfg.crew.personality != self.cfg.crew.personality:  # who's in the right seat, from their next line
                 from localtc.crew.personalities import get
 
@@ -2052,7 +2064,7 @@ def _ollama_models(cfg) -> dict:
 # What a flight takes up as it's changed: the rest waits for the flight to be restarted ("Restart flight to apply" showed
 # after every change, a volume or the microphone too, and the restart never got past Whisper).
 LIVE_SETTINGS = {"mixer": None, "ui": None, "account": None, "printer": None, "tts": {"volume", "output_device"},
-                 "voice": {"input_device"}, "crew": {"verbosity", "hands", "repeat_atc", "personality", "beyond_facts"},
+                 "voice": {"input_device"}, "crew": {"verbosity", "hands", "repeat_atc", "personality", "beyond_facts", "checklists"},
                  "llm": {"beyond_facts"}, "traffic": {"enabled"},
                  "atc": {"taxi_guide", "online_integration", "online_network"}}
 

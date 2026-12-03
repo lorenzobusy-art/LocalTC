@@ -1734,7 +1734,6 @@
 "Font": "Czcionka",
 "From STA − (minutes)": "Od STA − (minut)",
 "Fuel and weights": "Paliwo i masy",
-"Import from SimBrief": "Importuj z SimBrief",
 "Large": "Duża",
 "Live check in flight": "Sprawdzanie w locie",
 "Live check off": "Sprawdzanie w locie wyłączone",
@@ -1743,7 +1742,6 @@
 "Live check: starts with the first network check": "Sprawdzanie w locie: zaczyna się od pierwszego sprawdzenia sieci",
 "Local times on the OFP": "Czas lokalny w OFP",
 "Network:": "Sieć:",
-"No OFP yet: import it from SimBrief (the username in Settings).": "Brak OFP: zaimportuj go z SimBrief (nazwa użytkownika w Ustawieniach).",
 "No controllers on the route.": "Brak kontrolerów na trasie.",
 "No network on the ATC tab (Only LocalTC): METAR only": "Brak sieci na karcie ATC (Tylko LocalTC): tylko METAR",
 "No printers found on this PC": "Nie znaleziono drukarek na tym komputerze",
@@ -1752,7 +1750,6 @@
 "Nothing found for {0}.": "Nic nie znaleziono dla {0}.",
 "Nothing printed yet.": "Jeszcze nic nie wydrukowano.",
 "OFP": "OFP",
-"OFP imported": "Zaimportowano OFP",
 "Online network": "Sieć online",
 "Preview": "Podgląd",
 "Print": "Drukuj",
@@ -1769,5 +1766,9 @@
 "Test print": "Wydruk testowy",
 "The network is the ATC tab's: VATSIM or IVAO hybrid. With Only LocalTC, METARs only.": "Sieć jest ta z karty ATC: hybryda VATSIM lub IVAO. Z Tylko LocalTC tylko METAR.",
 "Until STD + (minutes, 45 at most)": "Do STD + (minut, najwyżej 45)",
-"Weather and NOTAMs": "Pogoda i NOTAM"
+"Weather and NOTAMs": "Pogoda i NOTAM",
+"Checklists: it offers each one when it's due. Off: never (only when you ask for one); everything else it says stays, the online network's frequencies too": "Listy kontrolne: proponuje każdą, gdy przyjdzie pora. Wyłączone: nigdy (tylko gdy poprosisz); całą resztę mówi dalej, także częstotliwości sieci online",
+"New Flight…": "Nowy lot…",
+"No OFP yet: it comes with the SimBrief plan you import with New Flight.": "Brak OFP: przychodzi z planem SimBrief importowanym w Nowy lot.",
+"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "Plan lotu nie jest planem tego OFP: zaimportuj jego plan SimBrief w Nowy lot."
 }

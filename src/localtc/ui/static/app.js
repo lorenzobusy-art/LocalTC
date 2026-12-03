@@ -2393,6 +2393,7 @@ const Settings = {
           <option value="standard" ${st.crew.verbosity === "standard" ? "selected" : ""}>Standard: callouts, ATC relays and reminders</option>
           <option value="chatty" ${st.crew.verbosity === "chatty" ? "selected" : ""}>Chatty: also status updates and small talk (never below 10,000 ft)</option></select></label></div>
         <label class="check-row"><input type="checkbox" id="s-crew-hands" ${st.crew.hands === "pm" ? "checked" : ""}> Let it work the aircraft's controls: its own side by itself (the radios in standby, the transponder, the altimeter, lights, gear and flaps after takeoff, the altitude and heading ATC gives). Off: it says what's due and does only what you ask it to</label>
+        <label class="check-row"><input type="checkbox" id="s-crew-checklists" ${st.crew.checklists !== "off" ? "checked" : ""}> Checklists: it offers each one when it's due. Off: never (only when you ask for one); everything else it says stays, the online network's frequencies too</label>
         <label class="check-row"><input type="checkbox" id="s-crew-repeat" ${st.crew.repeat_atc ? "checked" : ""}> Chatty only: it says the key part of each ATC instruction back to you before your readback ("Descend and maintain 8,000"), unless you read it back first</label>
         <span class="hint">Your side (parking brake, engines, the autopilot, flaps for takeoff and landing) it never touches: it tells you when something's missed. Say "quiet please" or "keep me posted" to change how much it talks mid-flight.</span>
 
@@ -2745,6 +2746,7 @@ const Settings = {
     on("#s-cpvoice", "change", (e) => this.save("tts", "copilot", e.target.checked));
     on("#s-replay", "change", (e) => this.save("ui", "replay_audio", e.target.checked));
     on("#s-crew-repeat", "change", (e) => this.save("crew", "repeat_atc", e.target.checked));
+    on("#s-crew-checklists", "change", (e) => this.save("crew", "checklists", e.target.checked ? "offer" : "off"));
     on("#s-copilot", "change", () => api("radio/copilot", { mode: val("#s-copilot") }).then(() => this.save("ui", "copilot", val("#s-copilot"))).catch(fail));
     on("#s-cabin", "change", (e) => { this.save("cabin", "enabled", e.target.checked); $("#cabin-opts")?.classList.toggle("off", !e.target.checked); });
     on("#s-cabin-crew", "change", () => this.save("cabin", "crew", val("#s-cabin-crew")));

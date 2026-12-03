@@ -1,7 +1,8 @@
 """The EFB's Printer page: the cockpit printer's routes, and the live check in flight (``printer.monitor``).
 
-The OFP is SimBrief's whole one (``flightplan.fetch_simbrief_data``), kept in ``simbrief_ofp.json``: imported here or
-with the flight's plan. The network is the ATC tab's (VATSIM or IVAO hybrid; Only LocalTC, or the integration off:
+The OFP is SimBrief's whole one (``flightplan.fetch_simbrief_data``), kept in ``simbrief_ofp.json`` when its plan is
+saved as the flight's (New Flight: the one import, never another here). The live check starts with the flight (or the
+first network check) and stops at its end. The network is the ATC tab's (VATSIM or IVAO hybrid; Only LocalTC, or the integration off:
 none, and the METARs alone). The page's state goes out as "printer" messages.
 """
 
@@ -44,7 +45,6 @@ class PrinterRoutes:
         return {
             (get, "printer"): self.api_state,
             (get, "printer/printers"): self.api_printers,
-            (post, "printer/fetch"): self.api_fetch,
             (post, "printer/print"): self.api_print_ofp,
             (post, "printer/check"): self.api_check,
             (post, "printer/print_network"): self.api_print_network,
@@ -94,6 +94,7 @@ class PrinterRoutes:
             "monitor": {"active": self.monitor is not None, "next": self.next_check,
                         "network": self.monitor_network} if self.monitor is not None else None,
             "log": self.log[-12:], "message": self.message, "sections": list(ofp_mod.SECTIONS),
+            "plan_matches": self.matches_plan(),
         }
 
     def push(self) -> None:
@@ -120,8 +121,8 @@ class PrinterRoutes:
     # --- the OFP ----------------------------------------------------------------------------------------------
 
     async def ofp_imported(self, data: dict) -> None:
-        """A new OFP (imported here or with the flight's plan): kept, the live check for the old one stopped, and
-        printed when auto print is on."""
+        """A new OFP (its plan saved with New Flight): kept, the live check for the old one stopped, and printed when
+        auto print is on."""
         from localtc.flightplan import save_ofp
 
         try:
@@ -139,8 +140,39 @@ class PrinterRoutes:
 
     def _ofp_receipt(self) -> ReceiptBuilder:
         if self.ofp is None:
-            raise HttpError(409, "no OFP loaded: import one from SimBrief first")
+            raise HttpError(409, "no OFP yet: import the plan from SimBrief with New Flight")
         return ofp_mod.compose(self.ofp, self.cfg.sections, local_time=self.cfg.local_time, **self._layout())
+
+    def matches_plan(self) -> bool:
+        """The OFP is the flight plan's (its id, else its airports): or there's no plan."""
+        plan = getattr(self.c, "plan", None)
+        if self.ofp is None or plan is None:
+            return plan is None
+        sid = str(ofp_mod.g(ofp_mod.section(self.ofp, "params"), "static_id")
+                  or ofp_mod.g(ofp_mod.section(self.ofp, "params"), "time_generated"))
+        if getattr(plan, "simbrief_id", "") and sid:
+            return plan.simbrief_id == sid
+        origin, dest = ofp_mod.route_codes(self.ofp)[:2]
+        return (origin, dest) == ((plan.origin or "").upper(), (plan.destination or "").upper())
+
+    def plan_changed(self) -> None:
+        """A plan saved that isn't the OFP's (typed in, or another): the live check for the OFP's flight stopped."""
+        if self.ofp is not None and not self.matches_plan():
+            self.stop_monitor("the flight plan isn't the OFP's")
+        self.push()
+
+    def flight_started(self) -> None:
+        """The flight under way with its OFP: the live check on from now (what's online now its start, nothing
+        printed for it), if it's on and not running yet."""
+        if self.cfg.live_updates and self.ofp is not None and self.monitor is None and self.matches_plan():
+            asyncio.ensure_future(self._first_check())
+
+    async def _first_check(self) -> None:
+        try:
+            await self._check(printing=False)
+        except Exception as exc:  # noqa: BLE001 - offline: the pilot's check starts it later
+            log.info("Printer: the flight's first check failed", exc_info=True)
+            self._note(f"first check failed ({exc})")
 
     async def api_state(self, args: dict) -> dict:
         return self.state()
@@ -154,17 +186,6 @@ class PrinterRoutes:
         except (PrintError, OSError) as exc:
             raise HttpError(400, str(exc)) from None
         return {"printers": printers, "default": default}
-
-    async def api_fetch(self, args: dict) -> dict:
-        from localtc.flightplan import FlightPlanError, fetch_simbrief_data
-
-        user = str(args.get("user") or self.c.cfg.ui.simbrief_user).strip()
-        try:
-            data = await asyncio.to_thread(fetch_simbrief_data, user)
-        except FlightPlanError as exc:
-            raise HttpError(400, str(exc)) from None
-        await self.ofp_imported(data)
-        return self.state()
 
     async def api_print_ofp(self, args: dict) -> dict:
         receipt = self._ofp_receipt()
@@ -223,7 +244,12 @@ class PrinterRoutes:
         """The manual check: the controllers on the route and the departure's and arrival's ATIS or METAR. Starts the
         live check (live updates on) and prints (auto print on)."""
         if self.ofp is None:
-            raise HttpError(409, "no OFP loaded: import one from SimBrief first")
+            raise HttpError(409, "no OFP yet: import the plan from SimBrief with New Flight")
+        return await self._check(printing=True)
+
+    async def _check(self, *, printing: bool) -> dict:
+        if self.ofp is None:
+            return self.state()
         network = self.network()
         origin, dest = ofp_mod.route_codes(self.ofp)[:2]
         airports = [(icao, phase) for icao, phase in ((origin, "departure"), (dest, "arrival")) if icao]
@@ -233,7 +259,7 @@ class PrinterRoutes:
         self._note(f"network checked ({network.upper() or 'none: METAR only'}): {len(found)} controllers on the route")
         if self.cfg.live_updates and self.monitor is None:
             self.start_monitor(found, {k: (v["source"], v["text"]) for k, v in weather.items()}, network)
-        if self.cfg.auto_print and self.cfg.printer:
+        if printing and self.cfg.auto_print and self.cfg.printer:
             await asyncio.to_thread(self._print, self._network_receipt(), "network", quiet=True)
         self.push()
         return self.state()

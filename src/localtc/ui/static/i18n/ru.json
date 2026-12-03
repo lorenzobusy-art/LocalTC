@@ -1734,7 +1734,6 @@
 "Font": "Шрифт",
 "From STA − (minutes)": "С STA − (минут)",
 "Fuel and weights": "Топливо и массы",
-"Import from SimBrief": "Импорт из SimBrief",
 "Large": "Крупный",
 "Live check in flight": "Проверка в полёте",
 "Live check off": "Проверка в полёте выключена",
@@ -1743,7 +1742,6 @@
 "Live check: starts with the first network check": "Проверка в полёте: начнётся с первой проверки сети",
 "Local times on the OFP": "Местное время в OFP",
 "Network:": "Сеть:",
-"No OFP yet: import it from SimBrief (the username in Settings).": "OFP ещё нет: импортируйте его из SimBrief (имя пользователя в Настройках).",
 "No controllers on the route.": "Нет диспетчеров на маршруте.",
 "No network on the ATC tab (Only LocalTC): METAR only": "На вкладке ATC нет сети (Только LocalTC): только METAR",
 "No printers found on this PC": "На этом ПК не найдено принтеров",
@@ -1752,7 +1750,6 @@
 "Nothing found for {0}.": "Ничего не найдено для {0}.",
 "Nothing printed yet.": "Ещё ничего не напечатано.",
 "OFP": "OFP",
-"OFP imported": "OFP импортирован",
 "Online network": "Онлайн-сеть",
 "Preview": "Предпросмотр",
 "Print": "Печать",
@@ -1769,5 +1766,9 @@
 "Test print": "Пробная печать",
 "The network is the ATC tab's: VATSIM or IVAO hybrid. With Only LocalTC, METARs only.": "Сеть та же, что на вкладке ATC: гибрид VATSIM или IVAO. С «Только LocalTC» только METAR.",
 "Until STD + (minutes, 45 at most)": "До STD + (минут, не больше 45)",
-"Weather and NOTAMs": "Погода и NOTAM"
+"Weather and NOTAMs": "Погода и NOTAM",
+"Checklists: it offers each one when it's due. Off: never (only when you ask for one); everything else it says stays, the online network's frequencies too": "Чек-листы: предлагает каждый, когда подходит время. Выкл.: никогда (только по вашей просьбе); всё остальное говорит как прежде, и частоты онлайн-сети тоже",
+"New Flight…": "Новый полёт…",
+"No OFP yet: it comes with the SimBrief plan you import with New Flight.": "OFP ещё нет: он приходит с планом SimBrief, импортированным через Новый полёт.",
+"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "План полёта не от этого OFP: импортируйте его план SimBrief через Новый полёт."
 }

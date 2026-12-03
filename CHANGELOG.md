@@ -21,8 +21,13 @@ a new minor version adds features, a patch fixes them.
   In flight it checks every few minutes and prints only what changed: a controller on or off, a new ATIS. It follows
   the departure until a while after STD (45 minutes at most) and the arrival from a while before STA, and stops 30
   minutes after STA. The network is the ATC tab's (VATSIM or IVAO hybrid); with Only LocalTC it prints METARs only.
-  There's a font size, a line width, and extra paper before the cut for a printer set into the panel. The whole OFP
-  is kept from each SimBrief import.
+  There's a font size, a line width, and extra paper before the cut for a printer set into the panel. The OFP is
+  the one New Flight imports from SimBrief, kept once its plan is saved (no second import on the Printer page); a
+  plan typed in or another one says the OFP isn't its. The live check starts with the flight (nothing printed for
+  what's online then) and stops when it ends.
+- **Copilot checklists on or off** (Quick Settings > Crew > Copilot): off, it never offers a checklist (one still
+  runs when you ask for it); everything else it says stays, the online network's frequencies among them. Taken up at
+  once in flight.
 - **The network's ATIS first:** flying VATSIM or IVAO hybrid, a controller's ATIS at the departure or the destination
   is the one LocalTC works to (its letter, runways and approaches, labelled "VATSIM ATIS" or "IVAO ATIS"), before the
   airport's real one from ATIS.guru and LocalTC's own. Once no controller broadcasts it, the real one is back.

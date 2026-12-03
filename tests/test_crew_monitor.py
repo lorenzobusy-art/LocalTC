@@ -660,3 +660,16 @@ def test_the_flaps_just_set_are_confirmed_not_the_next_ones():
     assert not [w for w in said(out) if "flaps" in w.lower()]  # (as found: nothing set)
     out = fly(pm, [own(5 + i, flaps_index=2, **descent) for i in range(4)])
     assert "Speed checked, flaps 2." in said(out), said(out)
+
+
+def test_the_checklists_switched_off_are_never_offered_and_it_takes_at_once():
+    from localtc.ui.controller import applied_live
+
+    pm = crew()
+    pm.monitor._prompt_checklist("before_start", t=10.0)
+    assert pm.monitor.offer is not None and pm.monitor.offer.kind == "checklist"
+    quiet = crew()
+    quiet.monitor.checklist_setting = "off"  # the copilot's Checklists switch, off in flight
+    quiet.monitor._prompt_checklist("before_start", t=10.0)
+    assert quiet.monitor.offer is None
+    assert applied_live({"crew": {"checklists": "off"}})  # no restart for it

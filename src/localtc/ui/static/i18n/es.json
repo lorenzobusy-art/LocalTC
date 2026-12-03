@@ -1734,7 +1734,6 @@
 "Font": "Fuente",
 "From STA − (minutes)": "Desde STA − (minutos)",
 "Fuel and weights": "Combustible y pesos",
-"Import from SimBrief": "Importar de SimBrief",
 "Large": "Grande",
 "Live check in flight": "Comprobación en vuelo",
 "Live check off": "Comprobación en vuelo apagada",
@@ -1743,7 +1742,6 @@
 "Live check: starts with the first network check": "Comprobación en vuelo: empieza con la primera comprobación de la red",
 "Local times on the OFP": "Horas locales en el OFP",
 "Network:": "Red:",
-"No OFP yet: import it from SimBrief (the username in Settings).": "Aún no hay OFP: impórtalo de SimBrief (el usuario en Ajustes).",
 "No controllers on the route.": "Ningún controlador en la ruta.",
 "No network on the ATC tab (Only LocalTC): METAR only": "Ninguna red en la pestaña ATC (Solo LocalTC): solo METAR",
 "No printers found on this PC": "No se encontraron impresoras en este PC",
@@ -1752,7 +1750,6 @@
 "Nothing found for {0}.": "Nada encontrado para {0}.",
 "Nothing printed yet.": "Aún no se ha impreso nada.",
 "OFP": "OFP",
-"OFP imported": "OFP importado",
 "Online network": "Red en línea",
 "Preview": "Vista previa",
 "Print": "Imprimir",
@@ -1769,5 +1766,9 @@
 "Test print": "Impresión de prueba",
 "The network is the ATC tab's: VATSIM or IVAO hybrid. With Only LocalTC, METARs only.": "La red es la de la pestaña ATC: VATSIM o IVAO híbrido. Con Solo LocalTC, solo METAR.",
 "Until STD + (minutes, 45 at most)": "Hasta STD + (minutos, 45 como máximo)",
-"Weather and NOTAMs": "Tiempo y NOTAM"
+"Weather and NOTAMs": "Tiempo y NOTAM",
+"Checklists: it offers each one when it's due. Off: never (only when you ask for one); everything else it says stays, the online network's frequencies too": "Listas de chequeo: ofrece cada una cuando toca. Apagado: nunca (solo si la pides); todo lo demás lo sigue diciendo, también las frecuencias de la red en línea",
+"New Flight…": "Nuevo vuelo…",
+"No OFP yet: it comes with the SimBrief plan you import with New Flight.": "Aún no hay OFP: llega con el plan de SimBrief que importas con Nuevo vuelo.",
+"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "El plan de vuelo no es el de este OFP: importa su plan de SimBrief con Nuevo vuelo."
 }

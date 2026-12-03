@@ -1734,7 +1734,6 @@
 "Font": "Typsnitt",
 "From STA − (minutes)": "Från STA − (minuter)",
 "Fuel and weights": "Bränsle och vikter",
-"Import from SimBrief": "Importera från SimBrief",
 "Large": "Stor",
 "Live check in flight": "Livekontroll under flygningen",
 "Live check off": "Livekontroll av",
@@ -1743,7 +1742,6 @@
 "Live check: starts with the first network check": "Livekontroll: börjar med första nätverkskontrollen",
 "Local times on the OFP": "Lokala tider på OFP:n",
 "Network:": "Nätverk:",
-"No OFP yet: import it from SimBrief (the username in Settings).": "Ingen OFP än: importera den från SimBrief (användarnamnet i Inställningar).",
 "No controllers on the route.": "Inga flygledare längs rutten.",
 "No network on the ATC tab (Only LocalTC): METAR only": "Inget nätverk på ATC-fliken (Endast LocalTC): bara METAR",
 "No printers found on this PC": "Inga skrivare hittades på den här datorn",
@@ -1752,7 +1750,6 @@
 "Nothing found for {0}.": "Inget hittades för {0}.",
 "Nothing printed yet.": "Inget utskrivet än.",
 "OFP": "OFP",
-"OFP imported": "OFP importerad",
 "Online network": "Onlinenätverk",
 "Preview": "Förhandsvisning",
 "Print": "Skriv ut",
@@ -1769,5 +1766,9 @@
 "Test print": "Testutskrift",
 "The network is the ATC tab's: VATSIM or IVAO hybrid. With Only LocalTC, METARs only.": "Nätverket är ATC-flikens: VATSIM- eller IVAO-hybrid. Med Endast LocalTC bara METAR.",
 "Until STD + (minutes, 45 at most)": "Till STD + (minuter, högst 45)",
-"Weather and NOTAMs": "Väder och NOTAM"
+"Weather and NOTAMs": "Väder och NOTAM",
+"Checklists: it offers each one when it's due. Off: never (only when you ask for one); everything else it says stays, the online network's frequencies too": "Checklistor: den föreslår var och en när det är dags. Av: aldrig (bara när du ber om en); allt annat säger den fortfarande, även onlinenätverkets frekvenser",
+"New Flight…": "Ny flygning…",
+"No OFP yet: it comes with the SimBrief plan you import with New Flight.": "Ingen OFP än: den kommer med SimBrief-planen du importerar med Ny flygning.",
+"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "Färdplanen är inte den här OFP:ns: importera dess SimBrief-plan med Ny flygning."
 }
