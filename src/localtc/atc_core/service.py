@@ -61,6 +61,7 @@ class AtcService:
         self.weather_source: Callable[[str], WeatherReport | None] | None = None
         self._weather_t = -WEATHER_CHECK_S
         self._weather_sent: dict[str, str] = {}  # icao: the METAR last published for it
+        self._atis_from: dict[str, set[str]] = {}  # icao: where the ATIS last published for it was from
         self.atis_source: Callable[[str], list | None] | None = None  # the real ATIS (the app's ``AtisStore.get``)
         self.pirep_source: Callable[[str], Any] | None = None  # pilot reports around an airport (``PirepStore.get``)
         # The online network's controllers (``localtc.online.OnlineStore.get``: (list or None, error)), or None: no network.
@@ -207,6 +208,12 @@ class AtcService:
             if report is not None and self._weather_sent.get(icao) != report.raw:
                 self._weather_sent[icao] = report.raw
                 self.bus.publish(msgspec.structs.replace(report, t=t))
+            if atis and self._atis_from.get(icao) != (sources := {one.source for one in atis}):
+                # From the network's ATIS to the airport's real one (or back): each sent again, as the engine keeps
+                # only one of them (the real one's text unchanged since it was last sent was never sent back)
+                self._atis_from[icao] = sources
+                for kind in ("both", "arrival", "departure"):
+                    self._weather_sent.pop(f"{icao}/{kind}", None)
             for one in atis or ():
                 if self._weather_sent.get(f"{icao}/{one.kind}") != one.text:
                     self._weather_sent[f"{icao}/{one.kind}"] = one.text

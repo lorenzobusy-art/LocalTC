@@ -7,6 +7,25 @@ a new minor version adds features, a patch fixes them.
 ## [0.6.1] - Upcoming
 
 ### Added
+- **The cockpit printer (EFB > Printer):** a mini ESC/POS thermal printer (a 58 mm roll) installed as a Windows
+  printer, set into a home cockpit's panel, prints:
+  - the SimBrief OFP, in the sections you pick (times and levels, fuel and weights, the alternate, weather and NOTAMs,
+    each METAR, the AIRAC check);
+  - the VATSIM or IVAO controllers along the route: the clearance, ground, tower and approach positions of the
+    flight's own airports, and the centres of every FIR the route crosses, including the ones whose callsign isn't
+    their FIR's ("ADR_W_CTR" for Zagreb, "LIUP_CTR" for all of Italy). Each is labelled DEP, ENR, ARR or ALT and
+    listed in the flight's order;
+  - the departure's and arrival's ATIS from the network, or their METAR where no controller broadcasts one;
+  - any airport's ATIS or METAR, looked up, refreshed every two minutes.
+
+  In flight it checks every few minutes and prints only what changed: a controller on or off, a new ATIS. It follows
+  the departure until a while after STD (45 minutes at most) and the arrival from a while before STA, and stops 30
+  minutes after STA. The network is the ATC tab's (VATSIM or IVAO hybrid); with Only LocalTC it prints METARs only.
+  There's a font size, a line width, and extra paper before the cut for a printer set into the panel. The whole OFP
+  is kept from each SimBrief import.
+- **The network's ATIS first:** flying VATSIM or IVAO hybrid, a controller's ATIS at the departure or the destination
+  is the one LocalTC works to (its letter, runways and approaches, labelled "VATSIM ATIS" or "IVAO ATIS"), before the
+  airport's real one from ATIS.guru and LocalTC's own. Once no controller broadcasts it, the real one is back.
 - **Every direct on the Live Map:** a direct asked for, a shortcut or a way back to the route is drawn from where it was
   given to its fix, labelled "DIRECT KPT · then your route", gone once the fix is passed or another direct replaces it.
   A STAR ATC changes (another runway: Fiumicino's ELKA3C for the plan's ELKA3A) is drawn in its own colour, labelled

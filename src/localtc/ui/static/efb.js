@@ -1,11 +1,12 @@
 /* The EFB tab (ui/efb_api.py): the briefing, the plan with its fuel and weights, the airport and its gates, the
-   charts (ChartFox), the checklists, the scratchpad, Airport Ops, the documents, and the achievements. The same as the companion's EFB; what changes in flight arrives as the "efb" event. */
+   charts (ChartFox), the checklists, the scratchpad, Airport Ops, the documents, the achievements, and the cockpit
+   printer (ui/printer_api.py). The same as the companion's EFB; what changes in flight arrives as the "efb" event. */
 
 const Efb = {
   section: "briefing", state: {}, briefIcao: "", airportIcao: "", chartIcao: "", gateMap: null, chartfoxPoll: null,
   SECTIONS: [["briefing", "Briefing"], ["plan", "Plan & fuel"], ["airport", "Airport & gates"], ["charts", "Charts"],
     ["checklists", "Checklists"], ["scratchpad", "Scratchpad"], ["ops", "Airport Ops"], ["docs", "Documents"],
-    ["achievements", "Achievements"]],
+    ["achievements", "Achievements"], ["printer", "Printer"]],
 
   init() {
     $("#efb-nav").innerHTML = this.SECTIONS.map(([id, label]) =>
@@ -309,6 +310,132 @@ const Efb = {
       if (!text) return;
       try { await api("efb/ops_note", { text, kind: $("#ops-kind").value }); $("#ops-note").value = ""; } catch (e) { fail(e); }
     };
+  },
+
+  /* --- the cockpit printer (ui/printer_api.py): the OFP, the network's controllers on the route, the ATIS or METAR --- */
+  printer: null, printerCfg: null, printerTimer: null, printerSearchTimer: null,
+  /** The "printer" event: the page's state, redrawn where it's showing (its settings' inputs left alone). */
+  printerUpdate(state) {
+    this.printer = state;
+    if ($("#page-efb").classList.contains("active") && this.section === "printer") this.printerParts();
+  },
+  async render_printer(body) {
+    const [state, settings] = await Promise.all([api("printer"), api("settings")]);
+    this.printer = state;
+    this.printerCfg = settings.settings.printer;
+    const c = this.printerCfg;
+    const check = (k, label) => `<label class="check-row small"><input type="checkbox" data-pset="${k}" ${c[k] ? "checked" : ""}> ${label}</label>`;
+    const num = (k, label, min, max) => `<label class="efbfield"><span>${label}</span><input type="number" data-pset="${k}" min="${min}" max="${max}" value="${esc(c[k])}"></label>`;
+    const names = { general: "SID/STAR, route, levels, times", fuel_weights: "Fuel and weights", alternate: "Alternate",
+      weather_notam: "Weather and NOTAMs", metar_orig: "Departure METAR", metar_dest: "Arrival METAR",
+      metar_altn: "Alternate METAR", airac_check: "AIRAC check" };
+    body.innerHTML = `<div class="efbgrid">
+      <div class="panel efbcard"><h3>OFP</h3><div id="pr-ofp"></div>
+        <div class="row"><button class="btn small primary" id="pr-fetch">Import from SimBrief</button>
+        <button class="btn small" id="pr-print-ofp">Print OFP</button></div>
+        <div class="small muted">Sections printed</div>
+        ${state.sections.map((k) => `<label class="check-row small"><input type="checkbox" data-psection="${k}" ${c.sections[k] ? "checked" : ""}> ${names[k] || k}</label>`).join("")}</div>
+      <div class="panel efbcard"><h3>Online network</h3><div id="pr-net"></div>
+        <div class="row"><button class="btn small primary" id="pr-check">Check network</button>
+        <button class="btn small" id="pr-print-net">Print</button><button class="btn small" id="pr-stop">Stop live check</button></div>
+        <div id="pr-monitor" class="small muted"></div></div>
+      <div class="panel efbcard"><h3>ATIS / METAR lookup</h3>
+        <div class="row"><input type="text" id="pr-icao" maxlength="4" placeholder="ICAO" value="${esc(state.search?.icao || "")}">
+        <button class="btn small" id="pr-search">Look up</button><button class="btn small" id="pr-print-search">Print</button></div>
+        <div id="pr-search-out"></div></div>
+      <div class="panel efbcard wide"><h3>Preview</h3><pre class="raw" id="pr-preview" translate="no"></pre></div>
+      <div class="panel efbcard"><h3>Printer</h3>
+        <div class="row"><select id="pr-printer"><option value="">${esc(c.printer || "None chosen")}</option></select>
+        <button class="btn small" id="pr-list">Find printers</button><button class="btn small" id="pr-test">Test print</button></div>
+        <div class="efbform">${num("width", "Characters a line", 16, 64)}
+        <label class="efbfield"><span>Font</span><select data-pset="font_size">${[["small", "Small"], ["normal", "Normal"], ["large", "Large"]].map(([v, l]) =>
+          `<option value="${v}" ${c.font_size === v ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
+        ${check("recessed", "Printer set into the panel (more paper before the cut)")}${check("auto_print", "Print at once (OFP imported, network checked, airport looked up)")}
+        ${check("local_time", "Local times on the OFP")}</div>
+      <div class="panel efbcard"><h3>Live check in flight</h3>
+        ${check("live_updates", "After the first check, print only what changes")}
+        <div class="efbform">${num("check_interval_min", "Every (minutes)", 5, 60)}</div>
+        ${check("departure_atis", "Follow the departure")}<div class="efbform">${num("departure_cutoff_min", "Until STD + (minutes, 45 at most)", 0, 45)}</div>
+        ${check("arrival_atis", "Follow the arrival")}<div class="efbform">${num("arrival_lead_min", "From STA − (minutes)", 0, 240)}</div>
+        <div class="small muted">The network is the ATC tab's: VATSIM or IVAO hybrid. With Only LocalTC, METARs only.</div></div>
+      <div class="panel efbcard"><h3>Printer log</h3><div id="pr-log" class="small" translate="no"></div></div></div>`;
+    const save = async (key, value) => {
+      try { await api("settings", { settings: { printer: { [key]: value } } }); this.printerCfg[key] = value; this.printerParts(); } catch (e) { fail(e); }
+    };
+    $$("[data-pset]", body).forEach((el) => (el.onchange = () => {
+      const k = el.dataset.pset;
+      save(k, el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value);
+    }));
+    $$("[data-psection]", body).forEach((el) => (el.onchange = () => save("sections", { ...this.printerCfg.sections, [el.dataset.psection]: el.checked })));
+    $("#pr-printer").onchange = () => save("printer", $("#pr-printer").value);
+    $("#pr-list").onclick = async () => {
+      try {
+        const r = await api("printer/printers");
+        const chosen = this.printerCfg.printer;
+        $("#pr-printer").innerHTML = `<option value="">None chosen</option>` + r.printers.map((n) =>
+          `<option value="${esc(n)}" ${n === chosen ? "selected" : ""}>${esc(n)}${n === r.default ? " (default)" : ""}</option>`).join("");
+        if (!r.printers.length) toast("No printers found on this PC");
+      } catch (e) { fail(e); }
+    };
+    const act = (id, path, args = {}, ok = "") => ($(id).onclick = async () => {
+      $(id).disabled = true;
+      try { this.printerUpdate(await api(path, args)); if (ok) toast(ok); } catch (e) { fail(e); } finally { $(id).disabled = false; }
+    });
+    act("#pr-fetch", "printer/fetch", {}, "OFP imported");
+    act("#pr-print-ofp", "printer/print", {}, "Sent to the printer");
+    act("#pr-check", "printer/check");
+    act("#pr-print-net", "printer/print_network", {}, "Sent to the printer");
+    act("#pr-stop", "printer/monitor", { on: false });
+    act("#pr-print-search", "printer/print_search", {}, "Sent to the printer");
+    act("#pr-test", "printer/test", {}, "Sent to the printer");
+    const search = async (quiet) => {
+      const icao = $("#pr-icao")?.value.trim().toUpperCase();
+      if (!icao || icao.length !== 4) return;
+      try { this.printerUpdate(await api("printer/search", { icao, quiet })); } catch (e) { if (!quiet) fail(e); }
+    };
+    $("#pr-search").onclick = () => search(false);
+    $("#pr-icao").onkeydown = (e) => { if (e.key === "Enter") search(false); };
+    clearInterval(this.printerSearchTimer);  // the airport looked up, again every 2 minutes while the page shows
+    this.printerSearchTimer = setInterval(() => {
+      if (this.section !== "printer" || !$("#page-efb").classList.contains("active")) return clearInterval(this.printerSearchTimer);
+      if (this.printer?.search) search(true);
+    }, 120000);
+    clearInterval(this.printerTimer);
+    this.printerTimer = setInterval(() => {
+      if (this.section !== "printer" || !$("#pr-monitor")) return clearInterval(this.printerTimer);
+      this.printerMonitor();
+    }, 1000);
+    this.printerParts();
+  },
+  printerMonitor() {
+    const m = this.printer?.monitor;
+    const el = $("#pr-monitor");
+    if (!el) return;
+    if (!m) { el.textContent = this.printerCfg?.live_updates ? "Live check: starts with the first network check" : "Live check off"; return; }
+    const left = m.next ? Math.max(0, Math.round(m.next - Date.now() / 1000)) : null;
+    el.textContent = left == null ? "Live check: checking now" : `Live check: next in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+  },
+  printerParts() {
+    const s = this.printer;
+    if (!s || !$("#pr-ofp")) return;
+    const time = (t) => (t ? `${new Date(t * 1000).toISOString().slice(11, 16)}Z` : "--:--");
+    const o = s.ofp;
+    $("#pr-ofp").innerHTML = o ? `<div translate="no"><b>${esc(o.callsign)}</b> ${esc(o.origin)} → ${esc(o.destination)}${o.alternate ? ` (${esc(o.alternate)})` : ""} · ${esc(o.aircraft)} ${esc(o.registration)}</div>
+      <div class="small muted" translate="no">STD ${time(o.std)} · STA ${time(o.sta)} · FIR ${esc((o.firs || []).join(" "))} · AIRAC ${esc(o.airac || "-")}</div>`
+      : `<div class="muted">No OFP yet: import it from SimBrief (the username in Settings).</div>`;
+    const name = { vatsim: "VATSIM", ivao: "IVAO" }[s.network];
+    const entries = (s.coverage || []).map((c) => `<div translate="no">[${esc(c.scope || "-")}] <b>${esc(c.callsign)}</b> ${esc(c.frequency || "-")}</div>`).join("");
+    const weather = (s.weather || []).map((w) => `<div class="small"><b translate="no">${esc(w.callsign)}</b> · ${esc(w.source)}</div><pre class="raw" translate="no">${esc(w.text)}</pre>`).join("");
+    $("#pr-net").innerHTML = `<div class="small">${name ? `Network: <b>${name}</b> (the ATC tab's)` : "No network on the ATC tab (Only LocalTC): METAR only"}</div>
+      ${s.coverage == null ? `<div class="muted small">Not checked yet.</div>` : entries || `<div class="muted small">No controllers on the route.</div>`}
+      ${weather}${s.checked_at ? `<div class="small muted">Checked at ${new Date(s.checked_at * 1000).toLocaleTimeString()}</div>` : ""}`;
+    const found = s.search?.entry;
+    $("#pr-search-out").innerHTML = s.search ? (found ? `<div class="small"><b translate="no">${esc(s.search.icao)}</b> · ${esc(found.source)} · ${new Date(s.search.at * 1000).toLocaleTimeString()}</div>
+      <pre class="raw" translate="no">${esc(found.text)}</pre>` : `<div class="muted small">Nothing found for ${esc(s.search.icao)}.</div>`) : "";
+    $("#pr-preview").textContent = s.preview || "";
+    $("#pr-log").innerHTML = (s.log || []).slice().reverse().map((l) => `<div>${esc(l)}</div>`).join("") || `<span class="muted">Nothing printed yet.</span>`;
+    $("#pr-stop").disabled = !s.monitor;
+    this.printerMonitor();
   },
 
   /* --- documents --- */

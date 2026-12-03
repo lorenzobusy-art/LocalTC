@@ -6,9 +6,15 @@
 
 ``OnlineStore.get()`` answers at once with the last list fetched, and fetches again in the background once it's a
 minute old. The ATC never reaches the network: the list goes to it as ``OnlineAtc`` events (``atc_core.online``).
+
+The same feeds carry the controllers' ATIS texts (VATSIM's ``atis[].text_atis``; IVAO's ``atis.lines`` in an ATIS's
+or a tower's own session): ``atis_texts`` finds an airport's, ``network_atis`` makes ATC's ``AtisReport`` of them, and
+``NetworkAtisStore`` keeps them, so the network's ATIS comes before ATIS.guru's and LocalTC's own where a controller
+broadcasts one. Each feed is downloaded once for all of them (``feed``, kept ``FEED_KEEP_S``).
 """
 
 import logging
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -16,7 +22,7 @@ from typing import Any
 
 from localtc.atc_core.online import airport_field, kind_of, range_of
 from localtc.ops.fetch import http_json
-from localtc.sim_api import OnlineController
+from localtc.sim_api import AtisReport, OnlineController
 
 log = logging.getLogger(__name__)
 
@@ -129,10 +135,34 @@ def parse_ivao_pilots(data: dict) -> list[dict]:
     return out
 
 
+FEED_KEEP_S = 30.0  # a feed (VATSIM's is a few MB, new every 15 s) downloaded at most this often, whoever asks
+FEEDS = {"vatsim": VATSIM_DATA, "ivao": IVAO_WHAZZUP}
+_feeds: dict[str, tuple[float, Any]] = {}
+_feeds_lock = threading.Lock()
+
+
+def feed(network: str, *, max_age_s: float = FEED_KEEP_S, getter: Callable[[str], Any] = http_json) -> dict:
+    """The network's whole data feed (blocking): the copy downloaded in the last ``max_age_s``, else a new one. The
+    ATC's controllers, the network's ATIS and the Printer's coverage all read the same download."""
+    url = FEEDS.get(network)
+    if url is None:
+        raise ValueError(f"no such network: {network}")
+    with _feeds_lock:
+        held = _feeds.get(network)
+        if held is not None and time.monotonic() - held[0] < max_age_s:
+            return held[1]
+    data = getter(url) or {}
+    if not isinstance(data, dict):
+        data = {}
+    with _feeds_lock:
+        _feeds[network] = (time.monotonic(), data)
+    return data
+
+
 def fetch_all(network: str, getter: Callable[[str], Any] = http_json) -> tuple[list[OnlineController], list[dict]]:
     """The network's controllers and pilots now (blocking): one download for both."""
     if network == "vatsim":
-        data = getter(VATSIM_DATA) or {}
+        data = (feed("vatsim") if getter is http_json else getter(VATSIM_DATA)) or {}
         try:
             transceivers = getter(VATSIM_TRANSCEIVERS)
         except Exception as exc:  # noqa: BLE001 - the airports' places still do for most
@@ -140,7 +170,7 @@ def fetch_all(network: str, getter: Callable[[str], Any] = http_json) -> tuple[l
             transceivers = None
         return parse_vatsim(data, transceivers), parse_vatsim_pilots(data)
     if network == "ivao":
-        data = getter(IVAO_WHAZZUP) or {}
+        data = (feed("ivao") if getter is http_json else getter(IVAO_WHAZZUP)) or {}
         return parse_ivao(data), parse_ivao_pilots(data)
     raise ValueError(f"no such network: {network}")
 
@@ -207,6 +237,138 @@ class OnlineStore:
             if pilots is not None:
                 self.pilots = pilots
         log.info("%s: %d controllers online", self.network, len(found))
+
+
+# --- the network's ATIS ----------------------------------------------------------------------------------------------
+
+# The phase in a dedicated ATIS's callsign (LEPA_A_ATIS, EDDF_DEP_ATIS, LIRF_ARRIVAL_ATIS). In a controller's own
+# callsign the same letter is a sector (EHAM_A_TWR): there it's no phase, and its ATIS is the airport's.
+DEPARTURE_MARKERS = {"D", "DEP", "DEPARTING", "DEPARTURE"}
+ARRIVAL_MARKERS = {"A", "ARR", "ARRIVAL", "ARRIVING"}
+
+
+def atis_kind(callsign: str) -> str:
+    """"departure", "arrival" or "both" (one ATIS for all, or a callsign that says nothing of a phase)."""
+    parts = (callsign or "").upper().split("_")
+    if len(parts) < 3 or parts[-1] != "ATIS":
+        return "both"
+    return "departure" if parts[-2] in DEPARTURE_MARKERS else "arrival" if parts[-2] in ARRIVAL_MARKERS else "both"
+
+
+def atis_texts(network: str, data: dict, icao: str, phase: str | None = None) -> list[dict]:
+    """The ATIS a controller of the network broadcasts at ``icao`` ({network, callsign, text, code, kind}), from its
+    feed: VATSIM's ATIS stations, IVAO's ATIS in any session at the airport (often a tower's or an approach's own).
+    ``phase`` ("departure", "arrival"): only the one for it where the airport has one of each (a combined one always)."""
+    icao = (icao or "").upper()
+    out = []
+    if network == "vatsim":
+        for a in data.get("atis") or ():
+            callsign = str(a.get("callsign") or "").upper()
+            lines = [str(x) for x in a.get("text_atis") or () if str(x).strip()]
+            if callsign.split("_")[0] == icao and lines:
+                out.append({"network": "VATSIM", "callsign": callsign, "text": "\n".join(lines),
+                            "code": str(a.get("atis_code") or "").upper()[:1], "kind": atis_kind(callsign)})
+    elif network == "ivao":
+        for c in ((data.get("clients") or {}).get("atcs")) or ():
+            callsign = str(c.get("callsign") or "").upper()
+            atis = c.get("atis") or {}
+            lines = [str(x) for x in atis.get("lines") or ()]
+            # The first line is IVAO's server and the session's callsign ("ts-1.eu-west-2.ivao.aero/LIRF_TWR")
+            if lines and lines[0].strip().upper().endswith(f"/{callsign}"):
+                lines = lines[1:]
+            lines = [x for x in lines if x.strip()]
+            if callsign.split("_")[0] == icao and lines:
+                revision = str(atis.get("revision") or "").upper()
+                out.append({"network": "IVAO", "callsign": callsign, "text": "\n".join(lines),
+                            "code": revision[:1] if revision[:1].isalpha() else "", "kind": atis_kind(callsign)})
+    if phase in ("departure", "arrival"):
+        out = [a for a in out if a["kind"] in ("both", phase)]
+    return out
+
+
+def network_atis(icao: str, network: str, data: dict | None = None, *, now_zulu: str = "") -> list[AtisReport] | None:
+    """The network's ATIS at ``icao`` as ATC reads a real one (its letter, runways and approaches; the weather the real
+    METAR's, ``atc_core.engine``); None where no controller broadcasts one. ``data``: the feed (the tests'); its time
+    the text's own ("... 1350Z ..."), else now's (``now_zulu``: the tests')."""
+    if network not in FEEDS:
+        return None
+    found = atis_texts(network, data if data is not None else feed(network), icao)
+    out = []
+    for a in found:
+        text = " ".join(a["text"].split())
+        letter = a["code"]
+        if not letter:
+            m = re.search(r"\b(?:INFO(?:RMATION)?|ATIS)\s+(?:[A-Z]{4}\s+)?([A-Z])\b", text.upper())
+            letter = m.group(1) if m else ""
+        if not letter:
+            continue  # a text with no letter: nothing ATC can give as current
+        stamp = re.search(r"\b([01]\d|2[0-3])([0-5]\d)Z\b", text.upper())
+        zulu = stamp.group(1) + stamp.group(2) if stamp else now_zulu or time.strftime("%H%M", time.gmtime())
+        # (Its letter and time first, as ATIS.guru's: whatever the controller typed, ATC's reader finds them.)
+        out.append(AtisReport(t=0.0, icao=icao.upper(), letter=letter, zulu=zulu, kind=a["kind"],
+                              text=f"ATIS {letter} {zulu}Z. {text}", source=network))
+    return out or None
+
+
+class NetworkAtisStore:
+    """The network's ATIS at the flight's airports, from the feed each minute, before the airport's real one
+    (``fallback``: ``metar_data.AtisStore``'s ``get``) where a controller broadcasts one. ``network`` "": none (Only
+    LocalTC): the fallback's alone. Changed in flight with ``set_network``."""
+
+    REFRESH_S = 60.0
+
+    def __init__(self, network: str, fallback: Callable[..., Any] | None = None, *, background: bool = True,
+                 fetcher: Callable[[str, str], Any] | None = None) -> None:
+        self.network = network
+        self.fallback = fallback
+        self.background = background
+        self.fetcher = fetcher or (lambda icao, net: network_atis(icao, net))
+        self._held: dict[str, tuple[float, list[AtisReport] | None]] = {}
+        self._fetching: set[str] = set()
+        self._lock = threading.Lock()
+
+    def set_network(self, network: str) -> None:
+        with self._lock:
+            if network != self.network:
+                self.network = network
+                self._held.clear()
+
+    def get(self, icao: str, max_age_s: float | None = None):
+        icao = (icao or "").upper()
+        mine = self._network_get(icao) if self.network and icao.isalnum() else None
+        if mine:
+            return mine
+        return self.fallback(icao, max_age_s=max_age_s) if self.fallback is not None else None
+
+    def _network_get(self, icao: str) -> list[AtisReport] | None:
+        now = time.monotonic()
+        with self._lock:
+            held = self._held.get(icao)
+            due = (held is None or now - held[0] >= self.REFRESH_S) and icao not in self._fetching
+            if due:
+                self._fetching.add(icao)
+            network = self.network
+        if due:
+            if self.background:
+                threading.Thread(target=self._load, args=(icao, network), name=f"atis-{network}-{icao}", daemon=True).start()
+            else:
+                self._load(icao, network)
+        with self._lock:
+            held = self._held.get(icao)
+            return held[1] if held else None
+
+    def _load(self, icao: str, network: str) -> None:
+        try:
+            found = self.fetcher(icao, network)
+        except Exception as exc:  # noqa: BLE001 - the feed down: the airport's real ATIS meanwhile
+            log.info("%s ATIS for %s not fetched: %s", network, icao, exc)
+            found = None
+        with self._lock:
+            self._fetching.discard(icao)
+            if network == self.network:
+                self._held[icao] = (time.monotonic(), found)
+        if found:
+            log.info("%s ATIS for %s: %s", network.upper(), icao, " / ".join(f"{a.kind} {a.letter}" for a in found))
 
 
 # --- VATSIM's sectors (the VATGlasses data project) ---------------------------------------------------------------------

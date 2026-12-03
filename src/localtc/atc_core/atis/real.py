@@ -42,7 +42,7 @@ class RealAtis:
     # BACK ALL CONTROL INSTRUCTIONS"): LocalTC's ATIS reads them out in words, as the recording does.
     remarks: tuple[str, ...] = ()
     notices: tuple[tuple[str, str, str], ...] = ()  # what ATC works to in them (``operations.read_notices``)
-    source: str = ""  # "": the FAA's digital ATIS; "vatsim": a VATSIM controller's
+    source: str = ""  # "": the FAA's digital ATIS; "atis.guru"; "vatsim" or "ivao": an online network controller's
     # Europe's observation spelled out ("WIND TDZ 040/5KT VRB BTN 010/ AND 080/ CAVOK"): its own wind (magnetic, the
     # touchdown zone's), the range it varies over, and CAVOK. The METAR's weather has the rest; this wins over its
     # wind (Fiumicino's ATIS had 040/5 varying 010 to 080, and LocalTC's said "wind calm" from the METAR's VRB01KT).

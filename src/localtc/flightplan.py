@@ -156,6 +156,12 @@ def simbrief_url(user: str) -> str:
 
 def fetch_simbrief(user: str, *, timeout_s: float = 15.0) -> FlightPlan:
     """The user's latest SimBrief plan. Raises FlightPlanError with SimBrief's own message on failure."""
+    return parse_simbrief(fetch_simbrief_data(user, timeout_s=timeout_s))
+
+
+def fetch_simbrief_data(user: str, *, timeout_s: float = 15.0) -> dict[str, Any]:
+    """The user's latest SimBrief OFP as SimBrief sends it (JSON), all of it: the cockpit printer prints its fuel,
+    weights, NOTAMs and weather. Raises FlightPlanError."""
     request = urllib.request.Request(simbrief_url(user), headers={"User-Agent": "LocalTC"})
     try:
         with urllib.request.urlopen(request, timeout=timeout_s) as response:
@@ -169,7 +175,36 @@ def fetch_simbrief(user: str, *, timeout_s: float = 15.0) -> FlightPlan:
         data = json.loads(body)
     except ValueError:
         raise FlightPlanError("SimBrief sent something that isn't a flight plan") from None
-    return parse_simbrief(data)
+    if not isinstance(data, dict):
+        raise FlightPlanError("SimBrief sent something that isn't a flight plan")
+    status = str(_get(data, "fetch", "status"))
+    if status and status.lower() != "success":
+        raise FlightPlanError(f"SimBrief: {status.removeprefix('Error:').strip()}")
+    return data
+
+
+def ofp_path() -> Path:
+    from localtc.config import data_dir
+
+    return data_dir() / "simbrief_ofp.json"
+
+
+def save_ofp(data: dict[str, Any], path: Path | None = None) -> None:
+    """The whole OFP kept beside the plan (``flightplan.json`` has what ATC needs, this the rest)."""
+    path = path or ofp_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".part")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    tmp.replace(path)
+
+
+def load_ofp(path: Path | None = None) -> dict[str, Any] | None:
+    path = path or ofp_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _simbrief_error(body: bytes) -> str:

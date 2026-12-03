@@ -61,6 +61,7 @@ function connect() {
   on("thinking", thinking);
   on("online", (v) => { if (S.state) S.state.online = { ...(S.state.online || {}), ...v }; Online.render(); FreqTable.render(); });
   on("efb", (d) => Efb.update(d));  // efb.js: the checklist, Airport Ops, ATC's hold and conditions, the notes
+  on("printer", (d) => Efb.printerUpdate(d));  // efb.js: the cockpit printer's page (ui/printer_api.py)
   on("jobs", (jobs) => { S.state.jobs = jobs; Settings.jobs(jobs); Setup.jobs(jobs); });
   on("update", (u) => { S.state.update = u; Settings.update(u); UpdatePopup.update(u); });
   on("account", (a) => { S.account = a; Settings.account(); });

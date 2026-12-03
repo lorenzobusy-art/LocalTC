@@ -572,6 +572,34 @@ class UiConfig(_Section):
     replay_audio: bool = False
 
 
+class PrinterConfig(_Section):
+    """The cockpit printer (EFB > Printer): a mini ESC/POS thermal printer installed as a Windows printer. The
+    network it looks at is the ATC tab's (VATSIM or IVAO hybrid; Only LocalTC: METARs only)."""
+
+    printer: str = ""  # the Windows printer's name ("": none chosen)
+    width: int = 30  # characters to a line (30 for a 58 mm roll with the small font)
+    font_size: Literal["small", "normal", "large"] = "small"
+    recessed: bool = True  # set into the panel: more paper fed before the cut, so the receipt clears its slot
+    auto_print: bool = True  # printed as soon as the OFP is imported, the network checked or an ATIS looked up
+    live_updates: bool = True  # after the first network check, the live check in flight (only what changed printed)
+    check_interval_min: int = 5  # how often the live check looks (5 at least)
+    departure_atis: bool = True  # the departure's ATIS and positions followed ...
+    departure_cutoff_min: int = 15  # ... until this long after STD (45 at most)
+    arrival_atis: bool = True  # the arrival's followed ...
+    arrival_lead_min: int = 30  # ... from this long before STA
+    local_time: bool = False  # STD and STA in the PC's local time too
+    # The OFP's sections printed
+    sections: dict[str, bool] = msgspec.field(default_factory=lambda: {
+        "general": True, "fuel_weights": False, "alternate": True, "weather_notam": False, "metar_orig": False,
+        "metar_dest": False, "metar_altn": False, "airac_check": False})
+
+    def __post_init__(self) -> None:
+        self.width = min(64, max(16, self.width))
+        self.check_interval_min = max(5, self.check_interval_min)
+        self.departure_cutoff_min = min(45, max(0, self.departure_cutoff_min))
+        self.arrival_lead_min = min(240, max(0, self.arrival_lead_min))
+
+
 class Config(_Section):
     source: SourceConfig = msgspec.field(default_factory=SourceConfig)
     flight: FlightConfig = msgspec.field(default_factory=FlightConfig)
@@ -595,6 +623,7 @@ class Config(_Section):
     logbook: LogbookConfig = msgspec.field(default_factory=LogbookConfig)
     account: AccountConfig = msgspec.field(default_factory=AccountConfig)
     ui: UiConfig = msgspec.field(default_factory=UiConfig)
+    printer: PrinterConfig = msgspec.field(default_factory=PrinterConfig)
 
 
 class ConfigError(ValueError):

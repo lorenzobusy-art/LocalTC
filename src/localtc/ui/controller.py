@@ -41,9 +41,10 @@ from localtc.flightplan import (
     FlightPlan,
     FlightPlanError,
     apply_plan,
-    fetch_simbrief,
+    fetch_simbrief_data,
     load_plan,
     manual_plan,
+    parse_simbrief,
     save_plan,
 )
 from localtc.dsp.clips import CLIPS, clip_id
@@ -178,6 +179,9 @@ class AppController:
         from localtc.ui.efb_api import EfbRoutes
 
         self.efb = EfbRoutes(self)  # the EFB tab and the companion's (ui/efb_api.py)
+        from localtc.ui.printer_api import PrinterRoutes
+
+        self.printer = PrinterRoutes(self)  # the EFB's Printer page: the cockpit printer (ui/printer_api.py)
         self._last_atc: AtcTransmission | None = None
         self._zones_who: tuple = ()
         self._zones_at = -COMPANION_ZONES_EVERY_S
@@ -250,6 +254,7 @@ class AppController:
             (post, "update/install"): self.api_update_install,
             **self.pilot.routes(),
             **self.efb.routes(),
+            **self.printer.routes(),
         }
 
     def attach(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -1240,9 +1245,11 @@ class AppController:
     async def api_simbrief(self, args: dict) -> dict:
         user = str(args.get("user") or self.cfg.ui.simbrief_user).strip()
         try:
-            plan = await asyncio.to_thread(fetch_simbrief, user)
+            data = await asyncio.to_thread(fetch_simbrief_data, user)
+            plan = parse_simbrief(data)
         except FlightPlanError as exc:
             raise HttpError(400, str(exc)) from None
+        await self.printer.ofp_imported(data)  # the whole OFP, for the cockpit printer
         if user != self.cfg.ui.simbrief_user:
             self.cfg.ui.simbrief_user = user
             await asyncio.to_thread(save_settings, self.cfg, base=load_config(self.config_path, settings=None))
@@ -1462,6 +1469,7 @@ class AppController:
             await guide.set_enabled(cfg.atc.taxi_guide)
         if self.live is not None and cfg.atc.spoken_callsigns != self.cfg.atc.spoken_callsigns:
             self.live.set_spoken_callsigns(cfg.atc.spoken_callsigns)  # said (and heard) so from the next call
+        changed_network = online_network(cfg) != online_network(self.cfg)
         if self.live is not None and online_network(cfg) != online_network(self.cfg):
             self.live.set_online_network(online_network(cfg))  # Only LocalTC / VATSIM / IVAO hybrid: at once, in flight
             if cfg.traffic.enabled:  # LocalTC's traffic off with a network (its aircraft are the traffic), back without
@@ -1477,6 +1485,10 @@ class AppController:
         if discord_changed and cfg.account.sync:
             asyncio.create_task(self.pilot.sync())  # the account's admin panel says whether Discord Rich Presence is on
         self.companion.remote_map = cfg.account.companion_remote_map
+        if changed_network:
+            self.printer.network_changed()  # the Printer's live check: a new baseline on the new network
+        elif cfg.printer.live_updates != self.cfg.printer.live_updates and not cfg.printer.live_updates:
+            self.printer.stop_monitor("live updates off")
         self.apply_on_top()
         self._apply_mixer(cfg)
         self._push_state()
@@ -2039,7 +2051,7 @@ def _ollama_models(cfg) -> dict:
 
 # What a flight takes up as it's changed: the rest waits for the flight to be restarted ("Restart flight to apply" showed
 # after every change, a volume or the microphone too, and the restart never got past Whisper).
-LIVE_SETTINGS = {"mixer": None, "ui": None, "account": None, "tts": {"volume", "output_device"},
+LIVE_SETTINGS = {"mixer": None, "ui": None, "account": None, "printer": None, "tts": {"volume", "output_device"},
                  "voice": {"input_device"}, "crew": {"verbosity", "hands", "repeat_atc", "personality", "beyond_facts"},
                  "llm": {"beyond_facts"}, "traffic": {"enabled"},
                  "atc": {"taxi_guide", "online_integration", "online_network"}}

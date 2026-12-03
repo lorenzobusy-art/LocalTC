@@ -226,7 +226,7 @@ class MetarStore:
             return
         log.info("%s for %s: %s", "METAR" if isinstance(report, WeatherReport) else "ATIS", icao,
                  report.raw if isinstance(report, WeatherReport)
-                 else " / ".join(f"{a.kind} {a.letter}{' (VATSIM)' if a.source == 'vatsim' else ''}" for a in report))
+                 else " / ".join(f"{a.kind} {a.letter}{f' ({a.source.upper()})' if a.source in ('vatsim', 'ivao') else ''}" for a in report))
 
 
 class AtisStore(MetarStore):

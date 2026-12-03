@@ -243,7 +243,7 @@ class AtisReport(Event, tag="atis_report"):
     text: str  # as published
     kind: str = "both"  # both, arrival, departure
     zulu: str = ""  # "1756"
-    source: str = ""  # "": the FAA's digital ATIS; "atis.guru"; "vatsim": a VATSIM controller's (older recordings)
+    source: str = ""  # "": the FAA's digital ATIS; "atis.guru"; "vatsim" or "ivao": an online network controller's
 
 
 class NoticeItem(msgspec.Struct, frozen=True, kw_only=True):

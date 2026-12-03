@@ -252,6 +252,7 @@ AT_HOLD_M = 80.0  # this close to a runway's hold line is holding short of it
 # runway left to cross on the way: nearly at the runway, without having to stop at the line first (at 800 m it came
 # with most of O'Hare's taxi still to go).
 TOWER_HANDOFF_M = 300.0
+NETWORK_ATIS = {"vatsim": "VATSIM", "ivao": "IVAO"}  # an ATIS's source when it's an online network controller's
 REAL_ATIS_MAX_AGE_MIN = 90  # a real ATIS older than this (the feed stuck on an old one) isn't the airport's any more
 AT_RUNWAY_END_M = 250.0  # ... or this close to its threshold
 FINAL_OWNED_NM = 10.0  # this flight on final this close: tower isn't sending anybody else onto that runway
@@ -1197,6 +1198,11 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         elif isinstance(event, AtisReport):
             if self.cfg.atis_source in ("real", "hybrid") and (parsed := real_atis.parse(
                     event.text, event.kind, source=event.source, zulu=event.zulu)) is not None:
+                # The online network's ATIS comes before the airport's real one, and the real one is back once no
+                # controller broadcasts it (``online.NetworkAtisStore`` sends one or the other): the other's dropped.
+                network = event.source in NETWORK_ATIS
+                for key in [k for k, v in self._real_atis.items() if k[0] == event.icao and (v.source in NETWORK_ATIS) != network]:
+                    del self._real_atis[key]
                 self._real_atis[(event.icao, event.kind)] = parsed
         elif isinstance(event, WeatherReport) and self.cfg.atis_source not in ("real", "hybrid"):
             pass  # the METAR is the real world's: not with the simulator's ATIS ([atc] atis_source)
@@ -1667,10 +1673,10 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         real = None
         if mode in ("real", "hybrid"):
             real = self._real_for(icao, kind, own)
-        if real is not None and (real.weather is None or real.source in ("vatsim", "atis.guru")) and icao in self.weather.reports:
-            # ATIS.guru's (each country words its observation differently), or one with no observation in it: its
-            # letter, runways and approaches, the real METAR's weather
-            label = f"{'VATSIM' if real.source == 'vatsim' else 'real'} ATIS"
+        if real is not None and (real.weather is None or real.source in ("atis.guru", *NETWORK_ATIS)) and icao in self.weather.reports:
+            # ATIS.guru's (each country words its observation differently), a network controller's, or one with no
+            # observation in it: its letter, runways and approaches, the real METAR's weather
+            label = f"{NETWORK_ATIS.get(real.source, 'real')} ATIS"
             weather = self.weather.surface(icao, airports, report_first=True)
             if weather is not None and real.wind is not None:
                 # The ATIS's own wind (its touchdown zone's, magnetic) and how it varies, over the METAR's
@@ -1685,7 +1691,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             weather = with_magvar(real.weather, geo.airport.magvar)
             weather = replace(weather, t=own.t, elevation_ft=geo.airport.elev_ft,
                               altimeter_inhg=weather.altimeter_inhg or self.weather.altimeter_at(icao))
-            return weather, real, (f"{'VATSIM' if real.source == 'vatsim' else 'real'} ATIS", None, real.zulu)
+            return weather, real, (f"{NETWORK_ATIS.get(real.source, 'real')} ATIS", None, real.zulu)
         if mode in ("real", "hybrid") and icao in self.weather.reports:
             report = self._reports.get(icao)
             return self.weather.surface(icao, airports, report_first=True), None, \

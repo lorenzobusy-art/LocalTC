@@ -667,6 +667,7 @@ async def run_session(
     ground = None
     engine = atc_service = None
     online_store = None
+    network_atis = None
     pm = None
     flight_log = None
     try:
@@ -722,8 +723,12 @@ async def run_session(
 
                 # The departure's and destination's real METARs and ATIS, as [atc] atis_source uses them.
                 if cfg.atc.atis_source in ("real", "hybrid"):
+                    from localtc.online import NetworkAtisStore
+
                     atc_service.weather_source = MetarStore().get
-                    atc_service.atis_source = AtisStore().get
+                    # A VATSIM or IVAO controller's ATIS first (the network flown beside), else the airport's real one
+                    network_atis = NetworkAtisStore(engine.cfg.online_network, AtisStore().get)
+                    atc_service.atis_source = network_atis.get
                     engine.real_weather_coming = True
                 atc_service.pirep_source = PirepStore().get  # the ride reports ATC gives (atc_core/rides.py)
             if session.source_kind == "live" and engine.cfg.online_network:
@@ -837,7 +842,8 @@ async def run_session(
         if on_ready is not None:
             on_ready(LiveSession(cfg=cfg, bus=bus, source=source, session=session, engine=engine, atc=atc_service,
                                  voice=voice, speaker=speaker, recording=recorder.session_dir if recorder else None,
-                                 crew=pm, traffic=traffic, guide=guide, ground=ground, online_store=online_store))
+                                 crew=pm, traffic=traffic, guide=guide, ground=ground, online_store=online_store,
+                                 network_atis=network_atis))
         waits = [asyncio.create_task(e.wait()) for e in (stop, arrived) if e is not None]
         await asyncio.wait({pump_task, *waits}, return_when=asyncio.FIRST_COMPLETED)
         for task in waits:
@@ -980,6 +986,7 @@ class LiveSession:
     guide: object | None = None  # taxi_guidance.TaxiGuidance
     ground: object | None = None  # ground.service.GroundService (None when off)
     online_store: object | None = None  # online.OnlineStore: the network's controllers and pilots (None: no network)
+    network_atis: object | None = None  # online.NetworkAtisStore: the network's ATIS before the real one (None: sim ATIS)
 
     def now(self) -> float:
         return self.source.clock.now()
@@ -1016,6 +1023,8 @@ class LiveSession:
             start_sectors(network)
             source = self.online_store.get
         self.atc.set_online(network, source, self.now())
+        if self.network_atis is not None:
+            self.network_atis.set_network(network)  # its controllers' ATIS first from now (none: the real one's)
         log.info("Online ATC: %s from now", network.upper() if network else "LocalTC only")
 
     def file_plan(self, plan) -> None:
