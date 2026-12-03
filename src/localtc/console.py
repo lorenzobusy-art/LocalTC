@@ -53,6 +53,7 @@ ALERTS = {
     "online": "Online ATC",
     "online_back": "Online ATC",
     "online_gap": "Online ATC",
+    "online_wrong": "Online ATC",
 }
 
 

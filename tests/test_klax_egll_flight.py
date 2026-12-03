@@ -23,10 +23,16 @@ FLIGHT = Path(__file__).parent / "fixtures" / "real_klax_egll"
 
 @pytest.fixture(scope="module")
 def replay() -> list[str]:
-    """The flight's own pilot calls, with the copilot working the radio as it did."""
+    """The flight's own pilot calls, with the copilot working the radio as it did. (It was flown when the descent came
+    five minutes before the top of descent: the recorded crew started down after that call, and a later one gives
+    Heathrow another runway than the one the A321 below lands on.)"""
+    from localtc.atc_core import engine
+
     cfg = with_recorded(load_config(), Recording(FLIGHT).header.config)
     scenario = Scenario(scenario=ScenarioMeta(recording=str(FLIGHT)), flight=cfg.flight, atc=cfg.atc)
-    return run(scenario, FLIGHT, recording=FLIGHT, recorded_pilot=True, copilot="full").lines
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(engine, "DESCENT_LEAD_MIN", 5.0)
+        return run(scenario, FLIGHT, recording=FLIGHT, recorded_pilot=True, copilot="full").lines
 
 
 @pytest.fixture(scope="module")
@@ -147,3 +153,14 @@ def test_the_copilot_never_asks_for_a_step_climb_by_itself(replay):
     """ "Our cruising was supposed to be 350 all the way, did the copilot accept another altitude?" It had asked for
     the plan's FL370 on its own."""
     assert not [line for line in replay if " PILOT " in line and "request climb" in line]
+
+
+def test_a_crew_starting_down_at_its_top_of_descent_is_cleared_not_checked():
+    """This crew went down before the descent (now given two minutes before the top of descent) came: cleared down at
+    once, not "check altitude, maintain FL350"."""
+    cfg = with_recorded(load_config(), Recording(FLIGHT).header.config)
+    scenario = Scenario(scenario=ScenarioMeta(recording=str(FLIGHT)), flight=cfg.flight, atc=cfg.atc)
+    lines = run(scenario, FLIGHT, recording=FLIGHT, recorded_pilot=True, copilot="full").lines
+    london = [line for line in lines if "London Control 133.0:" in line and "ATC " in line]
+    assert not any("check altitude" in line for line in london), london
+    assert any("descend 5,000 feet" in line for line in london), london

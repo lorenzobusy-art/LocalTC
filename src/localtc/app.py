@@ -823,7 +823,7 @@ async def run_session(
             consumers.append(asyncio.create_task(speaker.service.run()))
         voice = None
         if cfg.voice.enabled:
-            voice = await start_voice(cfg, bus, source, recorder, engine if cfg.atc.enabled else None)
+            voice = await start_voice(cfg, bus, source, recorder, engine if cfg.atc.enabled else None, speaker=speaker)
             consumers.append(asyncio.create_task(voice.service.run()))
             if speaker is not None:  # you on the radio in your headset while you talk (at the mixer's sidetone volume)
                 from localtc.tts.player import Sidetone
@@ -1334,12 +1334,39 @@ class VoiceInput:
     intercom: object | None = None  # the intercom key's listener
     cabin: object | None = None  # the cabin's key's listener
     buttons: object | None = None  # joystick buttons for either
+    others: list = field(default_factory=list)  # the Readback and copilot-quiet keys' listeners
 
     def close(self) -> None:
-        for listener in (self.ptt, self.intercom, self.cabin, self.buttons):
+        for listener in (self.ptt, self.intercom, self.cabin, self.buttons, *self.others):
             if listener is not None:
                 listener.stop()
         self.capture.close()
+
+
+class CopilotHush:
+    """The copilot quiet while a key (or button) is held: its voice, on the intercom and on the radio, at nothing
+    (what it says meanwhile goes unheard), back as it was on release. For talking on VATSIM or IVAO, which the copilot
+    can't hear, over its words."""
+
+    CHANNELS = ("copilot", "copilot_radio")
+
+    def __init__(self, player) -> None:
+        self.player = player
+        self._saved: dict[str, float] | None = None
+
+    def down(self) -> None:
+        if self.player is None or self._saved is not None:
+            return
+        self._saved = {c: self.player.mix.get(c, 1.0) for c in self.CHANNELS}
+        for c in self.CHANNELS:
+            self.player.mix[c] = 0.0
+
+    def up(self) -> None:
+        if self.player is None or self._saved is None:
+            return
+        for c, gain in self._saved.items():
+            self.player.mix[c] = gain
+        self._saved = None
 
 
 WHISPER_CARD_WAIT_S = 90.0  # the graphics card's first words (loading included): longer than this, the CPU
@@ -1394,7 +1421,7 @@ async def warm_whisper(transcriber, wait_s: float | None = None) -> float:
         return loaded_in + await run()
 
 
-async def start_voice(cfg: Config, bus: EventBus, source: SimSource, recorder, engine) -> VoiceInput:
+async def start_voice(cfg: Config, bus: EventBus, source: SimSource, recorder, engine, *, speaker=None) -> VoiceInput:
     """Microphone, Whisper and the push-to-talk switch for a session."""
     from localtc.stt.audio import AudioCapture
     from localtc.stt.service import VoiceService
@@ -1461,12 +1488,25 @@ async def start_voice(cfg: Config, bus: EventBus, source: SimSource, recorder, e
     from localtc.stt.service import CABIN, INTERCOM
 
     buttons = JoystickButtons()  # read from Windows: MSFS 2024 never sends a button bound through SimConnect
+
+    def readback() -> None:
+        """The Readback key: the readback owed written on the radio, as the ATC tab's Readback button does."""
+        def send() -> None:
+            text = engine.readback_text() if engine is not None else ""
+            if text:
+                bus.publish(Transcript(t=source.clock.now(), text=text, radio=1, source="typed"))
+        if service._loop is not None:
+            service._loop.call_soon_threadsafe(send)
+
+    hush = CopilotHush(speaker.player if speaker is not None else None)
     for name, what, down, up in (
         (v.ptt_joystick if v.ptt == "joystick" else "", "Push-to-talk", service.press, service.release),
         (v.intercom_joystick if cfg.crew.enabled or cfg.cabin.enabled else "", "Intercom (the copilot)", lambda: service.press(INTERCOM),
          lambda: service.release(INTERCOM)),
         (v.cabin_joystick if cfg.cabin.enabled else "", "The cabin crew", lambda: service.press(CABIN),
          lambda: service.release(CABIN)),
+        (v.readback_joystick if engine is not None else "", "Readback", readback, lambda: None),
+        (v.hush_joystick if speaker is not None else "", "Copilot quiet (held)", hush.down, hush.up),
     ):
         if name.strip():
             try:
@@ -1495,7 +1535,20 @@ async def start_voice(cfg: Config, bus: EventBus, source: SimSource, recorder, e
             cabin.start()
         except ValueError as exc:
             log.warning("No cabin key: %s", exc)
-    return VoiceInput(service, capture, ptt, intercom, cabin, buttons)
+    others = []
+    for key, what, down, up, wanted in ((v.readback_key, "Readback", readback, lambda: None, engine is not None),
+                                        (v.hush_key, "Copilot quiet (held)", hush.down, hush.up, speaker is not None)):
+        if wanted and key and v.ptt != "enter" and key not in (v.ptt_key if v.ptt == "keyboard" else "", v.intercom_key,
+                                                               v.cabin_key):
+            from localtc.stt.ptt import KeyboardPtt
+
+            try:
+                listener = KeyboardPtt(key, down, up, what=what, on_cancel=up)
+                listener.start()
+                others.append(listener)
+            except ValueError as exc:
+                log.warning("No %s key: %s", what.lower(), exc)
+    return VoiceInput(service, capture, ptt, intercom, cabin, buttons, others)
 
 
 async def _cache_airports(sub: Subscription, cache: AirportCache) -> None:

@@ -80,10 +80,32 @@ def test_the_pilot_is_told_and_localtc_is_quiet_on_their_frequency_then_back():
     assert engine.online_muted and tuned[0].station == "KPAE_DEL (VATSIM)"
     assert transmissions(say(engine, on_vatsim, 5, "Paine Clearance, 172LT, IFR to Boeing Field, ready to copy")) == []
 
-    back = engine.handle(msgspec.structs.replace(own, t=20))  # COM1 back on LocalTC's clearance
+    # COM1 on another frequency with their delivery still working the flight: a mistuned radio, not off the network.
+    # Still theirs (LocalTC quiet), and the pilot is told the right frequency.
+    wrong = engine.handle(msgspec.structs.replace(own, t=20))
+    assert engine.online_muted and alerts(wrong, "online_back") == []
+    assert alerts(wrong, "online_wrong")[0].detail == "{:.3f} isn't VATSIM's KPAE_DEL: set 128.000 on COM1 (122.8 to "                                                       "leave VATSIM)".format(own.com1_mhz)
+    assert transmissions(say(engine, own, 21, "Paine Clearance, 172LT, IFR to Boeing Field, ready to copy")) == []
+
+    unicom = msgspec.structs.replace(own, com1_mhz=122.8)  # unicom: the pilot leaves the network
+    back = engine.handle(msgspec.structs.replace(unicom, t=30))
     assert not engine.online_muted and alerts(back, "online_back")[0].detail == "off KPAE_DEL: LocalTC ATC is back"
-    (clearance,) = transmissions(say(engine, own, 21, "Paine Clearance, 172LT, IFR to Boeing Field, ready to copy"))
+    engine.handle(msgspec.structs.replace(own, t=31))  # and onto LocalTC's clearance
+    (clearance,) = transmissions(say(engine, own, 32, "Paine Clearance, 172LT, IFR to Boeing Field, ready to copy"))
     assert clearance.instruction_id == "clearance.ifr"
+
+
+def test_a_go_around_on_the_networks_tower_stays_theirs():
+    engine, own = parked_engine(online_network="vatsim")
+    tower = ctl("KPAE_TWR", 132.95)
+    engine.handle(OnlineAtc(t=1, network="vatsim", controllers=(tower,)))
+    final = msgspec.structs.replace(own, t=2, on_ground=False, alt_agl_ft=400, alt_indicated_ft=1000, com1_mhz=132.95)
+    engine.handle(final)
+    assert engine.online_muted
+    engine._online_go_around_t = 3.0  # gone around on their frequency
+    climbing = msgspec.structs.replace(final, t=10, alt_agl_ft=3500, alt_indicated_ft=4100, vs_fpm=2000)
+    out = engine.handle(climbing)
+    assert engine.online_muted and alerts(out, "online_gap") == [] and alerts(out, "online_back") == []
 
 
 def test_localtc_takes_over_when_the_online_controller_leaves():

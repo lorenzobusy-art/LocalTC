@@ -1770,5 +1770,11 @@
 "Checklists: it offers each one when it's due. Off: never (only when you ask for one); everything else it says stays, the online network's frequencies too": "Чек-листы: предлагает каждый, когда подходит время. Выкл.: никогда (только по вашей просьбе); всё остальное говорит как прежде, и частоты онлайн-сети тоже",
 "New Flight…": "Новый полёт…",
 "No OFP yet: it comes with the SimBrief plan you import with New Flight.": "OFP ещё нет: он приходит с планом SimBrief, импортированным через Новый полёт.",
-"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "План полёта не от этого OFP: импортируйте его план SimBrief через Новый полёт."
+"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "План полёта не от этого OFP: импортируйте его план SimBrief через Новый полёт.",
+"Copilot quiet key": "Клавиша тишины второго пилота",
+"Held, the copilot is silent: for talking on VATSIM or IVAO, which it can't hear, over its words.": "Пока нажата, второй пилот молчит: чтобы говорить в VATSIM или IVAO, которых он не слышит, без его реплик поверх.",
+"Paper saver: print only the ATIS updates, not the controllers'": "Экономия бумаги: печатать только обновления ATIS, без обновлений диспетчеров",
+"Pressed, the readback owed goes out on the radio as if typed, as the Readback button on the ATC tab and the Live Map.": "При нажатии положенное подтверждение уходит в эфир, как набранное, как кнопка Readback на вкладке ATC и на Live Map.",
+"Readback key": "Клавиша подтверждения",
+"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "Языковая модель работает в Ollama, отдельной программе, которой на этом ПК ещё нет. Установить и Ollama? (Без неё LocalTC понимает вас только по своей грамматике; установить её можно позже в Настройках.)"
 }

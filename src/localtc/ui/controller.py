@@ -86,6 +86,8 @@ log = logging.getLogger(__name__)
 NETWORK_TRAFFIC_NM = 250.0  # the online network's pilots drawn on the Live Map this far around the flight
 RADIO_HISTORY = 400
 PANEL_LINES = 60  # the radio log's lines the sim's panel shows
+COM2_WAIT_S = 60  # at the start, COM2 to unicom once the aircraft's radios are seen, waited for this long
+UNICOM_MHZ = 122.8
 # The views that pop out into a window of their own, and the window's name for each.
 POPOUT_VIEWS = {"atc": "ATC", "map": "Live Map", "efb": "EFB", "lookup": "Airport Lookup", "logbook": "Logbook",
                 "settings": "Quick Settings"}
@@ -707,6 +709,23 @@ class AppController:
         self._push_state()
         log.info("The last flight cleared from the screen")
 
+    async def _com2_unicom(self, live: LiveSession) -> None:
+        """At the flight's start, COM2 on unicom (122.8): the network's traffic and LocalTC's way off it, always
+        there. Once the aircraft's radios are seen, and only if COM2 isn't on it already."""
+        for _ in range(COM2_WAIT_S):
+            await asyncio.sleep(1.0)
+            if self.live is not live:
+                return
+            own = live.engine.state.aircraft if live.engine is not None else None
+            if own is not None:
+                if abs((own.com2_mhz or 0) - UNICOM_MHZ) >= 0.003:
+                    try:
+                        await live.tune(UNICOM_MHZ, radio=2)
+                        log.info("COM2 set to unicom %.3f", UNICOM_MHZ)
+                    except Exception:  # noqa: BLE001 - a convenience
+                        log.debug("COM2 to unicom failed", exc_info=True)
+                return
+
     def _on_ready(self, live: LiveSession) -> None:
         self.live = live
         self._last_recording = live.recording or self._last_recording
@@ -719,6 +738,7 @@ class AppController:
         except Exception:  # noqa: BLE001
             log.debug("EFB start failed", exc_info=True)
         self.printer.flight_started()  # the cockpit printer's live check, with the flight's OFP
+        asyncio.create_task(self._com2_unicom(live))
 
     async def stop(self) -> None:
         if self._stop is not None:
@@ -922,7 +942,7 @@ class AppController:
             except OSError:
                 pass
         if isinstance(ev, OnlineAtc | RadioTuned | PhaseChanged | AtcOperations) or (
-                isinstance(ev, AtcAlert) and ev.kind in ("online", "online_back", "online_gap")):
+                isinstance(ev, AtcAlert) and ev.kind in ("online", "online_back", "online_gap", "online_wrong")):
             self._online(getattr(ev, "error", None))
         if isinstance(ev, TrafficControlStatus):  # LocalTC's traffic, for Quick Settings
             self.traffic_control = {"mode": ev.mode, "source": ev.source, "live": ev.live, "parked": ev.parked,
@@ -1419,7 +1439,7 @@ class AppController:
             cfg = msgspec.convert(merge(msgspec.to_builtins(self.cfg), changes), Config)
         except msgspec.ValidationError as exc:
             raise HttpError(400, f"setting not valid: {exc}") from None
-        for key in ("ptt_key", "intercom_key", "cabin_key"):
+        for key in ("ptt_key", "intercom_key", "cabin_key", "readback_key", "hush_key"):
             value = getattr(cfg.voice, key)
             if value != getattr(self.cfg.voice, key) and value and sys.platform == "win32":  # key names differ by OS
                 try:
@@ -1434,6 +1454,11 @@ class AppController:
             raise HttpError(400, "The intercom key can't be the push-to-talk key")
         if cfg.voice.cabin_key and cfg.voice.cabin_key in (cfg.voice.ptt_key, cfg.voice.intercom_key):
             raise HttpError(400, "The cabin key can't be the push-to-talk key or the intercom key")
+        for what, key in (("readback", cfg.voice.readback_key), ("copilot quiet", cfg.voice.hush_key)):
+            others = [cfg.voice.ptt_key, cfg.voice.intercom_key, cfg.voice.cabin_key,
+                      cfg.voice.hush_key if what == "readback" else cfg.voice.readback_key]
+            if key and key in others:
+                raise HttpError(400, f"The {what} key is already another key's")
         if cfg.atc.online_integration and not self.cfg.atc.online_integration:
             cfg.atc.online_network = "local"  # turned on: still LocalTC alone until a network is picked on the ATC tab
         path = await asyncio.to_thread(save_settings, cfg, base=load_config(self.config_path, settings=None))

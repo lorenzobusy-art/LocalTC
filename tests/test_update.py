@@ -216,3 +216,32 @@ def test_this_build_follows_only_its_forks_releases(tmp_path):
     assert found is not None and found.version == f"online-atc-{current + 1}"
     assert update.check(fetch=FakeFork((current,)), cache=tmp_path / "b.json", now=0.0) is None  # official 9.0.0 isn't
     assert not update.is_newer("9.0.0") and update.is_newer(f"online-atc-{current + 1}")
+
+
+def test_the_update_shows_its_progress_and_says_why_it_stopped(tmp_path):
+    staged = tmp_path / "updates" / "online-atc-10"
+    (staged / "tree").mkdir(parents=True)
+    (staged / "ready").write_text("online-atc-10")
+    script = update.apply_script(staged / "tree", Path("C:/LocalTC"), 1234, relaunch=True)
+    assert "[1/4]" in script and "[4/4]" in script and "Read-Host" in script  # a failure waits to be read
+    assert script.index("pip install") < script.index("Start-Process")
+
+
+def test_an_update_on_closing_opens_localtc_again(monkeypatch, tmp_path):
+    from localtc.ui.updates import Updates
+
+    monkeypatch.setattr(update, "staged", lambda: None)
+    calls = []
+    monkeypatch.setattr(update, "launch_apply", lambda payload, *, relaunch: calls.append(relaunch))
+    ups = Updates(lambda: "auto", lambda *a: None, lambda: False)
+    ups.payload = tmp_path
+    ups.on_exit()  # closed by the pilot in auto mode, not by "Install now"
+    assert calls == [True]
+
+
+def test_a_downloaded_release_of_this_build_is_found_again(tmp_path):
+    payload = tmp_path / "online-atc-10" / "tree"
+    payload.mkdir(parents=True)
+    (payload / "pyproject.toml").write_text("")
+    (tmp_path / "online-atc-10" / "ready").write_text("online-atc-10")
+    assert update.staged(into=tmp_path, current="online-atc-9") == ("online-atc-10", payload)

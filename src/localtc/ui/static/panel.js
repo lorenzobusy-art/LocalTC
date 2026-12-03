@@ -7,6 +7,21 @@ var panelLast = -1;  // the last radio line's number (the app's "seq"); -1: none
 var panelLang = "";
 var panelLines = 0;
 
+// The Live Map, as in the app's window (its page with that one view, from this same app), in a tab of its own: loaded
+// the first time it's shown, kept while the panel's open.
+function panelTab(which) {
+  var map = document.getElementById("map"), log = document.getElementById("log");
+  document.getElementById("tab-radio").classList.toggle("on", which !== "map");
+  document.getElementById("tab-map").classList.toggle("on", which === "map");
+  map.style.display = which === "map" ? "block" : "none";
+  log.style.display = which === "map" ? "none" : "block";
+  if (which === "map" && !map.firstChild) {
+    var frame = document.createElement("iframe");
+    frame.src = "/?view=map&follow=1";
+    map.appendChild(frame);
+  }
+}
+
 function panelSay(english) {
   return PanelWords[english] || english;
 }
@@ -33,6 +48,8 @@ function panelLanguage(code) {
 }
 
 function panelStatic() {
+  document.getElementById("tab-radio").textContent = panelSay("Radio");
+  document.getElementById("tab-map").textContent = panelSay("Live Map");
   var empty = document.getElementById("empty");
   if (empty) empty.textContent = panelSay(panelLines ? "" : "Waiting for LocalTC on this PC...");
 }

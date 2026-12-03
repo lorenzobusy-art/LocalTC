@@ -228,6 +228,8 @@ class WatchMixin:
         self.divert_due: tuple[float, str] | None = None  # (offer by then, why)
         self.divert_offered: list[Any] = []
         self.weather_said: dict[str, tuple[str, ...]] = {}
+        self.tod_weather_due: float | None = None  # the destination's latest weather, said once the descent's cleared
+        self.tod_weather_said = False
         self.autobrake_seen: bool = False
         self.cruise_kt: float | None = None  # the groundspeed in the cruise, lately (a diversion's time)
         self.hold_said: tuple[float, str] | None = None  # the hold (issued, EFC) the fuel was last worked out for
@@ -314,6 +316,7 @@ class WatchMixin:
         self._watch_apu(own, t)
         self._watch_diversion(own, t)
         self._watch_weather(t)
+        self._watch_tod_weather(t)
         self._watch_hold(own, t)
 
     def _maneuvering(self: Any, own: OwnshipState, t: float) -> bool:
@@ -778,8 +781,8 @@ class WatchMixin:
     def _watch_weather(self: Any, t: float) -> None:
         """The destination's and the alternate's ATIS: what's worth knowing in it, when a new one comes out."""
         st = self.engine.state if self.engine is not None else None
-        if st is None or self.phase not in ("CRUISE", "ARRIVAL", "DEPARTURE"):
-            return
+        if st is None or self.phase not in ("CRUISE", "ARRIVAL"):
+            return  # (not on the way up: the destination's fog right after takeoff is nothing to act on)
         for icao, role in ((st.flight.destination, "destination"), (self.alternate, "alternate")):
             info = self._atis(icao) if icao else None
             if info is None:
@@ -790,12 +793,30 @@ class WatchMixin:
                 continue
             before = self.weather_said.get(icao)
             self.weather_said[icao] = key
-            if not hazards or (before is not None and before[1:] == key[1:]):
+            kinds = tuple(h.split(" ")[0] for h in hazards)  # visibility 3,600 then 3,400 metres: nothing new
+            if not hazards or (before is not None and tuple(h.split(" ")[0] for h in before[1:]) == kinds):
                 continue
             with regions.speaking(regions.region_for(icao)):
                 name = self._name(icao)
             lead = f"{name}'s weather" if role == "destination" else f"Our alternate {name}"
             self._call(f"wx:{icao}:{info.letter}", ROUTINE, t, f"{lead}: {', '.join(hazards)}.")
+
+    def descent_weather_wanted(self: Any, t: float) -> None:
+        """The descent's cleared (or begun): the destination's latest weather for the arrival's numbers, after the
+        readback, once a flight (the ATC's service fetches it fresh meanwhile)."""
+        if not self.tod_weather_said and self.tod_weather_due is None:
+            self.tod_weather_due = t + TOD_WEATHER_AFTER_S
+
+    def _watch_tod_weather(self: Any, t: float) -> None:
+        st = self.engine.state if self.engine is not None else None
+        if self.tod_weather_due is None or t < self.tod_weather_due or st is None or not st.flight.destination:
+            return
+        icao = st.flight.destination
+        info = self._atis(icao)
+        self.tod_weather_due, self.tod_weather_said = None, True
+        if info is None:
+            return
+        self._call(f"tod_wx:{icao}", ROUTINE, t, descent_weather_words(info, self._name(icao), icao), again_s=None)
 
     def _offer(self: Any, kind: str, value: str, until: float) -> Any:
         from localtc.crew.monitor import Offer
@@ -807,6 +828,32 @@ class WatchMixin:
 class _Named:
     icao: str
     name: str
+
+
+TOD_WEATHER_AFTER_S = 12.0  # the descent's weather, this long after the clearance (its readback first)
+
+
+def descent_weather_words(info: Any, name: str, icao: str) -> str:
+    """The destination's latest for the arrival's numbers (the FMS's PERF page): its ATIS (the network's first) or
+    METAR, with the wind, visibility, ceiling, temperature and altimeter."""
+    w = info.weather
+    with regions.speaking(regions.region_for(icao)):
+        parts = []
+        if getattr(info, "runway", None):
+            parts.append(f"runway {info.runway}")
+        parts.append(f"wind {speech.wind_display(w.wind)}")
+        if w.visibility_sm is not None and w.visibility_sm < 6:
+            parts.append(f"visibility {visibility_words(w.visibility_sm, icao)}")
+        if w.ceiling_ft is not None and w.ceiling_ft < 5000:
+            parts.append(f"ceiling {w.ceiling_ft:,} feet")
+        if w.temperature_c is not None:
+            parts.append(f"temperature {'minus ' if w.temperature_c < 0 else ''}{abs(w.temperature_c)}")
+        if w.altimeter_inhg:
+            parts.append(f"{'QNH' if regions.CURRENT.get().icao else 'altimeter'} "
+                         f"{speech.altimeter_display(w.altimeter_inhg)}")
+    letter = getattr(info, "letter", "")
+    head = f"{name} latest, information {speech.letter(letter).capitalize()}" if letter else f"{name} latest"
+    return f"{head}: {', '.join(parts)}."
 
 
 def visibility_words(miles: float, icao: str = "") -> str:

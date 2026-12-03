@@ -202,7 +202,7 @@ def _payload(tree: Path) -> Path:
     return roots[0] if len(roots) == 1 else tree
 
 
-def staged(into: Path | None = None, current: str = __version__) -> tuple[str, Path] | None:
+def staged(into: Path | None = None, current: str = CURRENT) -> tuple[str, Path] | None:
     """A downloaded, verified update newer than this version, waiting to be applied."""
     into = into or updates_dir()
     found = []
@@ -210,7 +210,7 @@ def staged(into: Path | None = None, current: str = __version__) -> tuple[str, P
         version = ready.parent.name
         payload = _payload(ready.parent / "tree")
         if is_newer(version, current) and (payload / "pyproject.toml").is_file():
-            found.append((parse_version(version), version, payload))
+            found.append((_order(version), version, payload))
     if not found:
         return None
     _, version, payload = max(found)
@@ -218,7 +218,9 @@ def staged(into: Path | None = None, current: str = __version__) -> tuple[str, P
 
 
 def apply_script(payload: Path, root: Path, pid: int, *, relaunch: bool) -> str:
-    """PowerShell that waits for the app (``pid``) to exit, then installs ``payload`` over ``root``."""
+    """PowerShell that waits for the app (``pid``) to exit, then installs ``payload`` over ``root``, in a window of its
+    own that says how far it got (the update used to run unseen: nobody knew whether it had finished). It ends by
+    starting LocalTC again when ``relaunch``; if a step fails the window stays open with the reason."""
     excluded_dirs = " ".join(f'"{root / d}"' for d in KEEP_DIRS)
     excluded_files = " ".join(f'"{f}"' for f in KEEP_FILES)
     version_dir = next(p for p in (payload, *payload.parents) if (p / "ready").exists() or p == p.parent)
@@ -226,34 +228,51 @@ def apply_script(payload: Path, root: Path, pid: int, *, relaunch: bool) -> str:
     app = root / ".venv" / "Scripts" / "localtc-app.exe"
     lines = [
         "$ErrorActionPreference = 'Continue'",
+        "$Host.UI.RawUI.WindowTitle = 'LocalTC update'",
         f"$log = '{updates_dir() / 'apply.log'}'",
+        "function Say($text) { Write-Host $text -ForegroundColor Cyan; Add-Content $log $text }",
+        "function Fail($text) { Write-Host $text -ForegroundColor Red; Add-Content $log $text; "
+        "Write-Host 'LocalTC was not updated. Press Enter to close.'; Read-Host | Out-Null; exit 1 }",
+        "Say '[1/4] Waiting for LocalTC to close ...'",
         f"Wait-Process -Id {pid} -Timeout 120 -ErrorAction SilentlyContinue",
+        f"if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ Fail 'LocalTC is still running: close it and try again.' }}",
+        "Say '[2/4] Copying the new files ...'",
         f"robocopy \"{payload}\" \"{root}\" /MIR /NFL /NDL /NJH /R:3 /W:2 /XD {excluded_dirs} /XF {excluded_files} *>> $log",
-        "if ($LASTEXITCODE -ge 8) { Add-Content $log 'robocopy failed'; exit 1 }",
+        "if ($LASTEXITCODE -ge 8) { Fail \"Copying the files failed (robocopy $LASTEXITCODE): see $log\" }",
+        "Say '[3/4] Updating the Python packages (a minute or two) ...'",
         # The GPU extra stays if it was installed: its CUDA libraries are what make Whisper run on the card.
         f"$extra = ''; & \"{python}\" -c \"import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('nvidia.cublas') else 1)\"",
         "if ($LASTEXITCODE -eq 0) { $extra = '[cuda]' }",
-        f"& \"{python}\" -m pip install --quiet -e \"{root}$extra\" *>> $log",
+        f"& \"{python}\" -m pip install --quiet --disable-pip-version-check -e \"{root}$extra\" *>> $log",
+        "if ($LASTEXITCODE -ne 0) { Fail \"Installing the packages failed: see $log\" }",
         f"Remove-Item -Recurse -Force \"{version_dir}\" -ErrorAction SilentlyContinue",
     ]
     if relaunch:
-        lines.append(f"Start-Process -FilePath \"{app}\" -WorkingDirectory \"{root}\"")
+        lines += ["Say '[4/4] Done: starting LocalTC again ...'",
+                  f"Start-Process -FilePath \"{app}\" -WorkingDirectory \"{root}\""]
+    else:
+        lines.append("Say '[4/4] Done: LocalTC is up to date.'")
+    lines.append("Start-Sleep -Seconds 4")
     return "\r\n".join(lines) + "\r\n"
 
 
 def launch_apply(payload: Path, *, relaunch: bool, root: Path | None = None) -> None:
-    """Start the apply script, detached, to run once this process has exited."""
+    """Start the apply script, in a console window of its own, to run once this process has exited."""
     root = root or install_root()
     ok, why = can_apply(root)
     if not ok:
         raise RuntimeError(why)
     script = updates_dir() / "apply.ps1"
     script.write_text(apply_script(payload, root, os.getpid(), relaunch=relaunch), encoding="utf-8")
-    # A console of its own, unseen. DETACHED_PROCESS leaves PowerShell no console at all: it exits at once without running
-    # the script, so the app closed and nothing was installed.
-    flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
-                      "-File", str(script)], creationflags=flags, close_fds=True)
+    # A console of its own, shown. DETACHED_PROCESS leaves PowerShell no console at all: it exits at once without
+    # running the script, so the app closed and nothing was installed. Out of the launcher's job, where it can: a job
+    # that kills its processes when LocalTC ends would take the update with it.
+    flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+    command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)]
+    try:
+        subprocess.Popen(command, creationflags=flags | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), close_fds=True)
+    except OSError:  # a job that allows no breakaway
+        subprocess.Popen(command, creationflags=flags, close_fds=True)
     log.info("Update will be applied from %s after LocalTC exits", payload)
 
 

@@ -693,8 +693,9 @@ const FreqTable = {
     $$("#map-freqs tr[data-mhz]").forEach((tr) => tr.classList.toggle("fq-now", com1 != null && Math.abs(Number(tr.dataset.mhz) - com1) < 0.004));
   },
 };
-try { $("#map-freqs").classList.toggle("folded", localStorage.getItem("map-freqs") !== "open"); }
-catch { $("#map-freqs").classList.add("folded"); } // folded until it's opened
+// Open until it's folded (folded at first, a new install's pilot never found it: only its title showed).
+try { $("#map-freqs").classList.toggle("folded", localStorage.getItem("map-freqs") === "folded"); }
+catch { /* open */ }
 
 // The Live Map's box for the taxi the network's ground controller gave (VATSIM / IVAO hybrid only): the runway and the
 // taxiways typed, LocalTC routes along them from where the aircraft is and draws the route as it does its own.
@@ -1350,8 +1351,16 @@ const Setup = {
     $$("#setup-body [data-install]").forEach((b) => (b.onclick = () => api("models/install", { kinds: [b.dataset.install] })
       .then(() => { b.disabled = true; b.textContent = "Installing ..."; }).catch(fail)));
     const install = $("#w-install");
-    if (install) install.onclick = () => api("models/install", { kinds: S.models.status.filter((s) => !s.installed).map((s) => s.kind) })
-      .then(() => ($("#w-jobs").textContent = "Downloading: carry on meanwhile.")).catch(fail);
+    if (install) install.onclick = () => {
+      let kinds = S.models.status.filter((s) => !s.installed).map((s) => s.kind);
+      // Ollama is a program of its own, not everyone wants it: asked first, never installed unasked.
+      const ollama = (S.models.components || []).find((c) => c.id === "ollama");
+      if (kinds.includes("llm") && ollama && !ollama.installed && !confirm("The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)")) {
+        kinds = kinds.filter((k) => k !== "llm");
+      }
+      if (!kinds.length) return;
+      api("models/install", { kinds }).then(() => ($("#w-jobs").textContent = "Downloading: carry on meanwhile.")).catch(fail);
+    };
   },
   jobs(jobs) {
     if (!$("#dlg-setup").open || this.steps()[this.step]?.[0] !== "computer") return;
@@ -2347,6 +2356,14 @@ const Settings = {
           <label>Button<input id="s-joy" value="${esc(st.voice.ptt_joystick)}" placeholder="joystick:0:button:3"></label>
           ${this.joyPicker("ptt")}
         </div>
+        <div class="row">
+          <span>Readback key</span><span class="keycap" id="s-rb-key">${esc(keyLabel(st.voice.readback_key))}</span>
+          <button class="btn small" id="s-rb-key-set">Change</button><button class="btn small" id="s-rb-key-clear">None</button>
+          <span class="muted small" id="s-rb-key-hint"></span>
+        </div>
+        <div class="row"><label>Or a yoke or joystick button<input id="s-rb-joy" value="${esc(st.voice.readback_joystick)}" placeholder="joystick:0:button:6"></label>
+          ${this.joyPicker("rb")}</div>
+        <span class="hint">Pressed, the readback owed goes out on the radio as if typed, as the Readback button on the ATC tab and the Live Map.</span>
         <div class="row"><label>Microphone<select id="s-mic">${devOpts(S.devices.inputs || [], st.voice.input_device)}</select></label></div>
       </div>
 
@@ -2382,6 +2399,14 @@ const Settings = {
         </div>
         <div class="row"><label>Or a yoke or joystick button<input id="s-ic-joy" value="${esc(st.voice.intercom_joystick)}" placeholder="joystick:0:button:4"></label>
           ${this.joyPicker("ic")}</div>
+        <div class="row">
+          <span>Copilot quiet key</span><span class="keycap" id="s-hush-key">${esc(keyLabel(st.voice.hush_key))}</span>
+          <button class="btn small" id="s-hush-key-set">Change</button><button class="btn small" id="s-hush-key-clear">None</button>
+          <span class="muted small" id="s-hush-key-hint"></span>
+        </div>
+        <div class="row"><label>Or a yoke or joystick button<input id="s-hush-joy" value="${esc(st.voice.hush_joystick)}" placeholder="joystick:0:button:7"></label>
+          ${this.joyPicker("hush")}</div>
+        <span class="hint">Held, the copilot is silent: for talking on VATSIM or IVAO, which it can't hear, over its words.</span>
         ${personalityRow(S.settings.personalities, st.crew.personality)}
         <div class="row" id="crew-voice-row" ${(st.crew.personality || "neutral") === "neutral" ? "" : "hidden"}>
           <label>Copilot's voice<select id="s-crew-sex">${["female", "male", "any"].map((s) => `<option value="${s}" ${st.crew.voice_sex === s ? "selected" : ""}>${{ female: "Female", male: "Male", any: "Either" }[s]}</option>`).join("")}</select></label>
@@ -2701,6 +2726,12 @@ const Settings = {
     on("#s-cab-key-set", "click", () => this.captureKey("cabin_key", "#s-cab-key", "#s-cab-key-hint"));
     on("#s-cab-joy", "change", () => this.save("voice", "cabin_joystick", val("#s-cab-joy").trim()));
     this.bindJoy("cab", "#s-cab-joy", "cabin_joystick");
+    for (const [id, key, joy] of [["rb", "readback_key", "readback_joystick"], ["hush", "hush_key", "hush_joystick"]]) {
+      on(`#s-${id}-key-set`, "click", () => this.captureKey(key, `#s-${id}-key`, `#s-${id}-key-hint`));
+      on(`#s-${id}-key-clear`, "click", async () => { if (await this.save("voice", key, "")) $(`#s-${id}-key`).textContent = keyLabel(""); });
+      on(`#s-${id}-joy`, "change", () => this.save("voice", joy, val(`#s-${id}-joy`).trim()));
+      this.bindJoy(id, `#s-${id}-joy`, joy);
+    }
     this.bindJoy("ptt", "#s-joy", "ptt_joystick");
     this.bindJoy("ic", "#s-ic-joy", "intercom_joystick");
     on("#s-crew", "change", (e) => { this.save("crew", "enabled", e.target.checked); $("#crew-opts")?.classList.toggle("off", !e.target.checked); });

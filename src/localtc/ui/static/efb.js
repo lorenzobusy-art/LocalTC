@@ -354,6 +354,7 @@ const Efb = {
         ${check("local_time", "Local times on the OFP")}</div>
       <div class="panel efbcard"><h3>Live check in flight</h3>
         ${check("live_updates", "After the first check, print only what changes")}
+        ${check("paper_saver", "Paper saver: print only the ATIS updates, not the controllers'")}
         <div class="efbform">${num("check_interval_min", "Every (minutes)", 5, 60)}</div>
         ${check("departure_atis", "Follow the departure")}<div class="efbform">${num("departure_cutoff_min", "Until STD + (minutes, 45 at most)", 0, 45)}</div>
         ${check("arrival_atis", "Follow the arrival")}<div class="efbform">${num("arrival_lead_min", "From STA − (minutes)", 0, 240)}</div>

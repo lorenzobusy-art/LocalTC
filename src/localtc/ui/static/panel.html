@@ -25,16 +25,23 @@
   .system { color: #ffb4a6; font-size: 14px; }
   .readback { display: none; }
   #empty { color: #8a96a6; padding: 30px 12px; font-size: 17px; }
+  .tab { color: #8a96a6; cursor: pointer; padding: 0 4px; border-bottom: 2px solid transparent; }
+  .tab.on { color: #ffffff; border-bottom-color: #8fd3ff; }
+  #map { position: absolute; top: 40px; bottom: 0; left: 0; right: 0; display: none; }
+  #map iframe { width: 100%; height: 100%; border: 0; }
 </style>
 </head>
 <body>
 <div id="top">
   <b>LocalTC</b>
+  <span class="tab on" id="tab-radio" onclick="panelTab('radio')">Radio</span>
+  <span class="tab" id="tab-map" onclick="panelTab('map')">Live Map</span>
   <span class="radio">COM1 <span id="com1">---.---</span></span>
   <span class="radio">COM2 <span id="com2">---.---</span></span>
   <span id="state"></span>
 </div>
 <div id="log"><div id="empty">Waiting for LocalTC on this PC...</div></div>
+<div id="map"></div>
 <script src="panel.js"></script>
 </body>
 </html>

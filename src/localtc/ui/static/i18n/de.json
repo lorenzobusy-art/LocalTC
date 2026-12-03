@@ -1770,5 +1770,11 @@
 "Checklists: it offers each one when it's due. Off: never (only when you ask for one); everything else it says stays, the online network's frequencies too": "Checklisten: Er bietet jede an, wenn sie fällig ist. Aus: nie (nur wenn du danach fragst); alles andere sagt er weiter, auch die Frequenzen des Online-Netzwerks",
 "New Flight…": "Neuer Flug…",
 "No OFP yet: it comes with the SimBrief plan you import with New Flight.": "Noch kein OFP: Es kommt mit dem SimBrief-Plan, den du mit Neuer Flug importierst.",
-"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "Der Flugplan gehört nicht zu diesem OFP: importiere seinen SimBrief-Plan mit Neuer Flug."
+"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "Der Flugplan gehört nicht zu diesem OFP: importiere seinen SimBrief-Plan mit Neuer Flug.",
+"Copilot quiet key": "Taste: Copilot stumm",
+"Held, the copilot is silent: for talking on VATSIM or IVAO, which it can't hear, over its words.": "Gedrückt gehalten schweigt der Copilot: zum Sprechen auf VATSIM oder IVAO, die er nicht hört, ohne dass er dazwischenredet.",
+"Paper saver: print only the ATIS updates, not the controllers'": "Papiersparen: nur die ATIS-Updates drucken, nicht die der Lotsen",
+"Pressed, the readback owed goes out on the radio as if typed, as the Readback button on the ATC tab and the Live Map.": "Gedrückt geht das fällige Readback auf Funk, als wäre es getippt, wie die Readback-Schaltfläche im ATC-Tab und auf der Live Map.",
+"Readback key": "Readback-Taste",
+"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "Das Sprachmodell läuft in Ollama, einem eigenen Programm, das auf diesem PC noch nicht installiert ist. Ollama auch installieren? (Ohne versteht dich LocalTC nur mit seiner Grammatik; du kannst es später in den Einstellungen installieren.)"
 }

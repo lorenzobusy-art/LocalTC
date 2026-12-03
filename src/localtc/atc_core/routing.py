@@ -35,6 +35,7 @@ SHORTCUT_EVERY_S = 1800.0
 SHORTCUT_MIN_FIXES = 2  # the fix skipped to is at least this many down the route
 HAZARD_AHEAD_NM = 150.0  # hazards on the route this far ahead are told
 FIX_REACHED_NM = 20.0  # this close to one of the route's fixes in the air: reached, the route's progress past it
+FIX_REACHED_MIN_NM = 3.0  # ... or, where the fixes are close together (a SID's), half the leg to it or from it
 OFF_COURSE_NM = 12.0  # this far off the route (or the direct given), nothing to explain it: brought back to it
 OFF_COURSE_FOR_S = 90.0  # ... for this long
 OFF_COURSE_CLIMB_FT = 10000.0  # in the climb, above this (the SID's own turns below it)
@@ -179,7 +180,7 @@ class RoutingMixin:
         points = self._route_points() if points is None else points
         floor = getattr(self, "_route_reached", 0)
         for i in range(floor, len(points)):
-            if _nm(own.lat, own.lon, points[i][1], points[i][2]) < FIX_REACHED_NM:
+            if _nm(own.lat, own.lon, points[i][1], points[i][2]) < _reached_nm(points, i):
                 floor = i
         self._route_reached = floor
         return floor
@@ -238,6 +239,11 @@ class RoutingMixin:
                 and self._star_start_ok(points[i][0]):
             n = int(round(off))
             why = Phrase(f"you're {n} miles off your route", f"you're {speech.miles(n)} miles off your route")
+            if (step := self._climb_on(own, facility)) is not None:
+                # Nearly up to the level given: the climb goes on first, the direct after it.
+                self._reaching_t = None
+                self._schedule(t, "common.climb", {"altitude": step}, facility, delay=False,
+                               on_issue=lambda: self._assign(altitude_ft=step))
             self._schedule(t, "common.direct", {"fix": points[i][0]}, facility, delay=False, note=why)
             return True
         self._schedule(t, "center.off_course", {"distance": int(round(off))}, facility, delay=False,
@@ -579,3 +585,13 @@ def _entry(h: Hazard, a: tuple[float, float], b: tuple[float, float], steps: int
         if h.contains(lat, lon):
             return lat, lon
     return h.centre()
+
+
+def _reached_nm(points: list[tuple[str, float, float]], i: int) -> float:
+    """How close to the route's fix ``i`` counts as having reached it: ``FIX_REACHED_NM``, or half the shorter leg
+    either side of it where that's less (never under ``FIX_REACHED_MIN_NM``). Charleroi's RITA1Y turns through CI003,
+    CI004 and CI011, 13 miles apart: at CI003, CI004 was "reached" already, and the flight on its SID was told it was
+    12 miles off its route."""
+    legs = [_nm(points[j][1], points[j][2], points[k][1], points[k][2])
+            for j, k in ((i - 1, i), (i, i + 1)) if 0 <= j and k < len(points)]
+    return max(FIX_REACHED_MIN_NM, min([FIX_REACHED_NM] + [leg / 2 for leg in legs]))

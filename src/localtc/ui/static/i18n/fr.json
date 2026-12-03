@@ -1770,5 +1770,11 @@
 "Checklists: it offers each one when it's due. Off: never (only when you ask for one); everything else it says stays, the online network's frequencies too": "Checklists : il propose chacune au bon moment. Désactivé : jamais (seulement si vous la demandez) ; tout le reste, il le dit toujours, les fréquences du réseau en ligne aussi",
 "New Flight…": "Nouveau vol…",
 "No OFP yet: it comes with the SimBrief plan you import with New Flight.": "Pas encore d'OFP : il vient avec le plan SimBrief importé avec Nouveau vol.",
-"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "Le plan de vol n'est pas celui de cet OFP : importez son plan SimBrief avec Nouveau vol."
+"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "Le plan de vol n'est pas celui de cet OFP : importez son plan SimBrief avec Nouveau vol.",
+"Copilot quiet key": "Touche silence du copilote",
+"Held, the copilot is silent: for talking on VATSIM or IVAO, which it can't hear, over its words.": "Maintenue, le copilote se tait : pour parler sur VATSIM ou IVAO, qu'il n'entend pas, sans qu'il parle par-dessus.",
+"Paper saver: print only the ATIS updates, not the controllers'": "Économie de papier : imprimer seulement les mises à jour ATIS, pas celles des contrôleurs",
+"Pressed, the readback owed goes out on the radio as if typed, as the Readback button on the ATC tab and the Live Map.": "Appuyée, le collationnement dû part à la radio comme s'il était tapé, comme le bouton Readback de l'onglet ATC et de la Live Map.",
+"Readback key": "Touche de collationnement",
+"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "Le modèle de langage tourne dans Ollama, un programme à part qui n'est pas encore sur ce PC. Installer Ollama aussi ? (Sans lui, LocalTC vous comprend avec sa grammaire seulement ; vous pourrez l'installer plus tard depuis les Réglages.)"
 }

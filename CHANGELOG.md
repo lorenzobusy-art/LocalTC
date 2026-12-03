@@ -199,6 +199,19 @@ a new minor version adds features, a patch fixes them.
   github.com/lorenzobusy-art/LocalTC (releases tagged online-atc-N), so an official release never replaces it unasked
   (nor fails to start on its settings). Settings → Updates says so; to go back to the official LocalTC, reinstall it.
 
+- **Copilot quiet key** (Settings > Copilot, keyboard or joystick): held, the copilot says nothing, for talking on
+  VATSIM or IVAO, which it can't hear. Released, it carries on.
+- **Readback key** (Settings > Voice, keyboard or joystick): pressed, the readback owed goes out as if typed, like the
+  Readback button on the ATC tab and the Live Map.
+- **The Live Map in the sim's panel:** the LocalTC panel on the sim's toolbar has a Live Map tab beside the radio log,
+  for flying without the app's window open.
+- **COM2 on 122.800 at the start of a flight**, unless it's already there.
+- **The arrival's latest weather when the descent comes:** when ATC clears the descent (or the flight starts down),
+  the destination's ATIS (the network's first) or METAR is fetched again, and the copilot reads its runway, wind,
+  visibility, ceiling, temperature and QNH for the FMS's PERF page.
+- **Printer paper saver** (EFB > Printer): only the ATIS and METAR updates are printed, not the controllers coming on
+  or going off.
+
 ### Changed
 - **On the ground, the airport's own traffic first:** the live aircraft at the gates and taxiing out get the places
   before the arrivals (half to the gates, nearly a third to the departures, the arrivals a sixth), and a share that
@@ -236,7 +249,40 @@ a new minor version adds features, a patch fixes them.
   doesn't say what the script decided, the script's words are said at once, not after a second try. When its reading
   of your call contradicts your words and the script has one that fits, the script's is used, not a second try.
 
+- **The copilot never talks over LocalTC's ATC:** its routine words, and news such as the network's frequencies and
+  the weather, wait until ATC has finished and the readback is done (up to 25 seconds). Safety calls still cut in.
+- **The climb goes on with a direct:** checking in climbing, or given a direct while climbing into a new sector, the
+  flight is cleared on up as well (the next level at once), so it no longer has to level off and ask.
+- **"Descend when ready" comes later:** about two minutes before the top of descent instead of five, closer to what
+  the FMS says. A crew that starts down at its own top of descent before it comes is cleared down at once, never told
+  "check altitude".
+- **The weather of the arrival is no longer read at takeoff:** the copilot's weather watch starts in the cruise.
+- **The printer's local times:** departure and arrival times are printed in the PC's local time as well, by default.
+- **With VATSIM or IVAO chosen, the printer checks the network by itself** when the flight starts, and prints the
+  controllers on the route (auto print on).
+- **The Live Map's frequency list is open** the first time; folded only if you fold it.
+- **Updates show what they're doing:** the update runs in a window of its own with its steps (waiting for LocalTC to
+  close, copying, the packages, done) and LocalTC opens again once it's in, in auto mode too. A step that fails keeps
+  the window open with the reason, and the old version keeps working.
+- **Ollama only when you want it:** the setup guide's "Download now" and `Install LocalTC.cmd` ask before installing
+  Ollama, the language model's engine (`-Ollama` / `-NoOllama` answer for the script).
+
 ### Fixed
+- **A wrong frequency on the network:** on VATSIM or IVAO, tuning a frequency that isn't the controller's no longer
+  takes you off the network: the copilot says the right one ("Wrong frequency, LIRF_APP is on 119.200"). Only 122.800,
+  or LocalTC's own frequency once the network's controller has gone, leaves it.
+- **A go-around on the network stays the network's:** going around while on VATSIM's or IVAO's tower or approach,
+  LocalTC stays quiet and lets their controller handle it.
+- **No false "off your route" on a SID:** fixes a few miles apart (a SID's turns) counted as reached 20 miles out, so a
+  flight on its SID was told it was off its route and given a direct.
+- **Coded fixes read back:** "Charleroi India 004" is heard as CI004.
+- **A frequency read back with a pause:** "one three three decimal. one three" is 133.130, not "say again".
+- **"Descend and maintain" acknowledged:** a call with the level just given, and no readback owed, is taken as an
+  acknowledgement instead of "say again".
+- **A downloaded update of this build is found again** after a restart (it was looked for by the official version
+  number only).
+- **The app window's close** no longer logs an error each time.
+
 - **The callsign is no fix:** "direct to Itarrow 1128" (a readback with the fix cut out) sounded like IDOVI, 400 miles
   down the route, and the flight was cleared there. Now "say again".
 - **Off the route, brought back to it:** after a direct to the SID's last fix the flight flew on 20 miles off its route

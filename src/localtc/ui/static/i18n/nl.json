@@ -1770,5 +1770,11 @@
 "Checklists: it offers each one when it's due. Off: never (only when you ask for one); everything else it says stays, the online network's frequencies too": "Checklists: hij biedt elke aan als die aan de beurt is. Uit: nooit (alleen als je erom vraagt); al het andere zegt hij nog, ook de frequenties van het online netwerk",
 "New Flight…": "Nieuwe vlucht…",
 "No OFP yet: it comes with the SimBrief plan you import with New Flight.": "Nog geen OFP: het komt met het SimBrief-plan dat je met Nieuwe vlucht importeert.",
-"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "Het vliegplan is niet dat van dit OFP: importeer het SimBrief-plan ervan met Nieuwe vlucht."
+"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "Het vliegplan is niet dat van dit OFP: importeer het SimBrief-plan ervan met Nieuwe vlucht.",
+"Copilot quiet key": "Toets: copiloot stil",
+"Held, the copilot is silent: for talking on VATSIM or IVAO, which it can't hear, over its words.": "Ingedrukt houden maakt de copiloot stil: om op VATSIM of IVAO te praten, die hij niet hoort, zonder dat hij erdoorheen praat.",
+"Paper saver: print only the ATIS updates, not the controllers'": "Papierbesparing: alleen de ATIS-updates printen, niet die van de verkeersleiders",
+"Pressed, the readback owed goes out on the radio as if typed, as the Readback button on the ATC tab and the Live Map.": "Ingedrukt gaat de verschuldigde readback de radio op alsof hij getypt is, zoals de Readback-knop op het ATC-tabblad en de Live Map.",
+"Readback key": "Readback-toets",
+"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "Het taalmodel draait in Ollama, een apart programma dat nog niet op deze pc staat. Ollama ook installeren? (Zonder begrijpt LocalTC je alleen met zijn grammatica; je kunt het later installeren via Instellingen.)"
 }

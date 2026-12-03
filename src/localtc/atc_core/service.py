@@ -36,6 +36,8 @@ log = logging.getLogger(__name__)
 # The destination's real ATIS looked for this often once the flight is this close: the copilot reads it out on the
 # way in, and it was the one fetched an hour before.
 ATIS_NEAR_NM, ATIS_NEAR_S = 300.0, 60.0
+DESCENT_FRESH_S = 120.0  # at the descent, the destination's weather no older than this
+DESCENT_FETCH_WAIT_S = 6.0  # ... and looked at again this long after asking for it
 WEATHER_CHECK_S = 30.0  # the airports' METARs looked at this often (session time); fetched in the background
 ONLINE_CHECK_S = 20.0  # the online network's controllers looked at this often (session time; the store fetches each minute) ...
 ONLINE_FIRST_S = 5.0  # ... and this often until its first list is in
@@ -60,6 +62,7 @@ class AtcService:
         # The flight's airports' real weather reports (the app's ``MetarStore.get``), or None: none.
         self.weather_source: Callable[[str], WeatherReport | None] | None = None
         self._weather_t = -WEATHER_CHECK_S
+        self._descent_fetched: float | None = None  # the descent the destination's weather was fetched fresh for
         self._weather_sent: dict[str, str] = {}  # icao: the METAR last published for it
         self._atis_from: dict[str, set[str]] = {}  # icao: where the ATIS last published for it was from
         self.atis_source: Callable[[str], list | None] | None = None  # the real ATIS (the app's ``AtisStore.get``)
@@ -183,10 +186,27 @@ class AtcService:
 
     def _fetch_weather(self, t: float) -> None:
         """A new METAR for the departure or the destination: published (recorded, and the engine takes it in)."""
-        if (self.weather_source is None and self.atis_source is None and self.pirep_source is None) or t - self._weather_t < WEATHER_CHECK_S:
+        if self.weather_source is None and self.atis_source is None and self.pirep_source is None:
+            return
+        flight = self.engine.state.flight
+        descent = getattr(self.engine, "descent_cleared_t", None)
+        if descent is None and self.engine.state.phase == "ARRIVAL":
+            descent = -1.0  # on the way down with no clearance of LocalTC's (the network's controller gave it)
+        if descent is not None and descent != self._descent_fetched and flight.destination:
+            # The descent's cleared (or begun): the destination's METAR and ATIS fetched fresh for the copilot's
+            # weather for the arrival's numbers, whatever their age.
+            self._descent_fetched = descent
+            try:
+                if self.weather_source is not None:
+                    self.weather_source(flight.destination, max_age_s=DESCENT_FRESH_S)
+                if self.atis_source is not None:
+                    self.atis_source(flight.destination, max_age_s=DESCENT_FRESH_S)
+            except Exception:  # noqa: BLE001 - the weather is a nicety
+                log.exception("fresh weather for %s failed", flight.destination)
+            self._weather_t = t - WEATHER_CHECK_S + DESCENT_FETCH_WAIT_S  # looked at again once it's in
+        if t - self._weather_t < WEATHER_CHECK_S:
             return
         self._weather_t = t
-        flight = self.engine.state.flight
         # ... and the airport whose ATIS is tuned: Claremore's was tuned on the way in, with no plan filed, and never
         # played (no METAR asked for, and none of the sim's weather seen there).
         tuned = getattr(self.engine, "_atis_tuned", None)

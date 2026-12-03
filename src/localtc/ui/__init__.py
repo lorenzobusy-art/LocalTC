@@ -168,7 +168,12 @@ def _open_window(url: str, *, on_top: bool = False) -> bool:
                                        background_color="#1b1e22", on_top=on_top)
         window.events.shown += lambda: _set_icon(window)
         # The views popped out of it close with it: LocalTC ends when its own window does, not when the last is closed.
-        window.events.closed += lambda: [w.destroy() for w in list(webview.windows) if w is not window]
+        def close_others() -> None:  # (returning nothing: a list back made pywebview log "unhashable type: 'list'")
+            for w in list(webview.windows):
+                if w is not window:
+                    w.destroy()
+
+        window.events.closed += close_others
         webview.start(icon=str(ICON))
         return True
     except Exception as exc:  # no WebView2 runtime, no GUI

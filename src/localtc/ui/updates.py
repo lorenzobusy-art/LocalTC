@@ -23,7 +23,7 @@ class Updates:
         self.message = ""
         self.payload: Path | None = None
         self.apply_on_exit = False
-        self.relaunch = False
+        self.relaunch = False  # (the update always starts LocalTC again now: kept for the page)
         self.quit: Callable[[], None] | None = None  # set by the window: closes the app
         found = update.staged()
         if found is not None:
@@ -88,6 +88,8 @@ class Updates:
         if self.payload is None or not (self.apply_on_exit or self.mode() == "auto"):
             return
         try:
-            update.launch_apply(self.payload, relaunch=self.relaunch)
+            # LocalTC opens again once it's in, in auto mode too: closed to update, it stayed closed, and nobody could
+            # tell whether the update had gone in.
+            update.launch_apply(self.payload, relaunch=True)
         except Exception as exc:
             log.warning("Couldn't start the update: %s", exc)

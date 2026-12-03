@@ -364,6 +364,12 @@ class VoiceConfig(_Section):
     # The cabin: a key (or button) of its own held to talk to the cabin crew. Blank: none (the app's button still works).
     cabin_key: str = ""  # keyboard
     cabin_joystick: str = ""  # joystick, as MSFS names it
+    # The Readback key: the readback owed written on the radio, as the ATC tab's Readback button. Blank: none.
+    readback_key: str = ""  # keyboard
+    readback_joystick: str = ""  # joystick, as MSFS names it
+    # Held, the copilot quiet (talking on VATSIM or IVAO over it). Blank: none.
+    hush_key: str = ""  # keyboard
+    hush_joystick: str = ""  # joystick, as MSFS names it
     input_device: str = ""  # blank = the system default microphone; or part of its name, or its number
     model: str = "auto"  # auto: small.en with an NVIDIA GPU, base.en otherwise
     device: Literal["auto", "cpu", "cuda"] = "auto"
@@ -587,7 +593,8 @@ class PrinterConfig(_Section):
     departure_cutoff_min: int = 15  # ... until this long after STD (45 at most)
     arrival_atis: bool = True  # the arrival's followed ...
     arrival_lead_min: int = 30  # ... from this long before STA
-    local_time: bool = False  # STD and STA in the PC's local time too
+    local_time: bool = True  # STD and STA in the PC's local time too
+    paper_saver: bool = False  # in flight only the ATIS's (or METAR's) updates printed, not the controllers'
     # The OFP's sections printed
     sections: dict[str, bool] = msgspec.field(default_factory=lambda: {
         "general": True, "fuel_weights": False, "alternate": True, "weather_notam": False, "metar_orig": False,

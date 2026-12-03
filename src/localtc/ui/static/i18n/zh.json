@@ -1770,5 +1770,11 @@
 "Checklists: it offers each one when it's due. Off: never (only when you ask for one); everything else it says stays, the online network's frequencies too": "检查单：到时会逐一提出。关闭：从不（除非你要求）；其他话照常说，包括在线网络的频率",
 "New Flight…": "新航班…",
 "No OFP yet: it comes with the SimBrief plan you import with New Flight.": "还没有 OFP：它随你在新航班中导入的 SimBrief 计划一起到来。",
-"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "飞行计划不是此 OFP 的：请在新航班中导入它的 SimBrief 计划。"
+"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "飞行计划不是此 OFP 的：请在新航班中导入它的 SimBrief 计划。",
+"Copilot quiet key": "副驾驶静音键",
+"Held, the copilot is silent: for talking on VATSIM or IVAO, which it can't hear, over its words.": "按住时副驾驶保持安静：用于在 VATSIM 或 IVAO 上通话（它听不到），避免它插话。",
+"Paper saver: print only the ATIS updates, not the controllers'": "省纸：只打印 ATIS 更新，不打印管制员更新",
+"Pressed, the readback owed goes out on the radio as if typed, as the Readback button on the ATC tab and the Live Map.": "按下后，待复诵的内容像输入一样发到无线电上，与 ATC 页和 Live Map 上的复诵按钮相同。",
+"Readback key": "复诵键",
+"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "语言模型运行在 Ollama 中，这是一个独立程序，此电脑上尚未安装。也安装 Ollama 吗？（没有它，LocalTC 只用语法理解你；以后可以在设置中安装。）"
 }

@@ -19,6 +19,8 @@
     Don't install GPU support even if an NVIDIA card is present.
 .PARAMETER NoOllama
     Skip Ollama and the language model (LocalTC then understands pilots with its grammar only).
+.PARAMETER Ollama
+    Install Ollama without asking. With neither switch, the script asks when Ollama isn't on this PC yet.
 .PARAMETER Quality
     Which models to install: auto (picked from this computer's hardware), light, balanced or quality.
 .PARAMETER WhisperModel
@@ -27,6 +29,7 @@
 param(
     [switch]$Cpu,
     [switch]$NoOllama,
+    [switch]$Ollama,
     [ValidateSet("auto", "light", "balanced", "quality")][string]$Quality = "auto",
     [string]$WhisperModel = ""
 )
@@ -132,6 +135,14 @@ if (-not $Cpu -and (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) {
 if (-not $Gpu) { Ok "Whisper will run on the CPU (fine for push-to-talk)" }
 
 # --- 4. Ollama ------------------------------------------------------------------------------------------------
+# Not everyone uses the language model: when Ollama isn't installed yet, asked first (never installed unasked).
+if (-not $NoOllama -and -not $Ollama -and -not (Get-Command ollama -ErrorAction SilentlyContinue)) {
+    Step "Ollama (the local language model)"
+    Note "LocalTC can understand you with a language model that runs in Ollama (a separate program, about 1 GB plus the model)."
+    Note "Without it LocalTC understands you with its grammar only; you can install it later from the app's Settings."
+    $answer = Read-Host "   Install Ollama and the language model? [y/N]"
+    if ($answer -notmatch '^(y|yes|s|si|j|ja|o|oui)$') { $NoOllama = $true; Ok "Ollama skipped" }
+}
 if (-not $NoOllama) {
     Step "Ollama (the local language model)"
     if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {

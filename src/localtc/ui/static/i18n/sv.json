@@ -1770,5 +1770,11 @@
 "Checklists: it offers each one when it's due. Off: never (only when you ask for one); everything else it says stays, the online network's frequencies too": "Checklistor: den föreslår var och en när det är dags. Av: aldrig (bara när du ber om en); allt annat säger den fortfarande, även onlinenätverkets frekvenser",
 "New Flight…": "Ny flygning…",
 "No OFP yet: it comes with the SimBrief plan you import with New Flight.": "Ingen OFP än: den kommer med SimBrief-planen du importerar med Ny flygning.",
-"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "Färdplanen är inte den här OFP:ns: importera dess SimBrief-plan med Ny flygning."
+"The flight plan isn't this OFP's: import its SimBrief plan with New Flight.": "Färdplanen är inte den här OFP:ns: importera dess SimBrief-plan med Ny flygning.",
+"Copilot quiet key": "Tangent: tysta andrepiloten",
+"Held, the copilot is silent: for talking on VATSIM or IVAO, which it can't hear, over its words.": "Nedtryckt tystnar andrepiloten: för att prata på VATSIM eller IVAO, som den inte hör, utan att den pratar i munnen på dig.",
+"Paper saver: print only the ATIS updates, not the controllers'": "Pappersbesparing: skriv bara ut ATIS-uppdateringarna, inte flygledarnas",
+"Pressed, the readback owed goes out on the radio as if typed, as the Readback button on the ATC tab and the Live Map.": "Nedtryckt går den skyldiga readbacken ut på radion som om den skrivits, som Readback-knappen på ATC-fliken och Live Map.",
+"Readback key": "Readback-tangent",
+"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "Språkmodellen körs i Ollama, ett eget program som inte finns på den här datorn än. Installera Ollama också? (Utan det förstår LocalTC dig bara med sin grammatik; du kan installera det senare under Inställningar.)"
 }

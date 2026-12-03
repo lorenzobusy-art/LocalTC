@@ -343,3 +343,32 @@ def test_new_flights_simbrief_import_gives_the_printer_its_ofp_once_the_plan_is_
 
     asyncio.run(run())
     assert fetched == ["me"]  # one SimBrief import
+
+
+def test_the_paper_saver_prints_the_atis_and_not_the_controllers(monkeypatch):
+    import asyncio
+
+    from localtc.config import Config
+    from localtc.ui.printer_api import PrinterRoutes
+
+    class Controller:
+        cfg = Config()
+
+        def publish(self, kind, data):
+            pass
+
+    c = Controller()
+    c.cfg.printer.auto_print, c.cfg.printer.printer, c.cfg.printer.live_updates = True, "Thermal", False
+    c.cfg.atc.online_integration, c.cfg.atc.online_network = True, "vatsim"
+    page = PrinterRoutes(c)
+    page.ofp = ofp()
+    monkeypatch.setattr(page, "_fetch_feed", lambda network: {"vatsim": VATSIM, "ivao": IVAO}.get(network, {}))
+    monkeypatch.setattr(PrinterRoutes, "_metar", staticmethod(lambda icao: f"{icao} 031150Z 25010KT CAVOK"))
+    printed = []
+    monkeypatch.setattr(page, "_print", lambda receipt, job, quiet=False: printed.append(job) or True)
+    asyncio.run(page.api_check({}))
+    assert printed == ["network"]
+    printed.clear()
+    c.cfg.printer.paper_saver = True
+    asyncio.run(page.api_check({}))
+    assert printed == ["ATIS"]

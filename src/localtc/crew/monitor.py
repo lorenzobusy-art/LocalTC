@@ -81,6 +81,9 @@ EXPIRES_S = {SAFETY: 8.0, ROUTINE: 25.0, CHATTER: 15.0}  # not said by then: too
 SPEECH_S_PER_CHAR = 0.065  # how long ATC's words take; the frequency is busy meanwhile
 AFTER_ATC_S = 1.5  # and a moment after, for the readback to start
 READBACK_GRACE_S = 7.0  # an instruction that wants a readback: the pilot's turn first
+# Safety calls that are news, not a warning (which frequency, the weather): they wait for ATC too.
+WAITS_FOR_ATC = ("online", "joined", "wx:", "tod_wx")
+ATC_FIRST_S = 25.0  # a call waits at most this long for ATC to finish and the readback (then said anyway)
 STERILE_FT = 10000.0
 ENGINE_OUT_S = 4.0  # an engine fewer for this long in the air is a failure (a second's reading isn't)
 TOD_PAST_MIN = 2.0  # this far past the top of descent and still level: said
@@ -335,6 +338,8 @@ class Monitor(WatchMixin):
             self._coach(ev, t)
         elif isinstance(ev, PhaseChanged):
             self._on_phase(ev.previous, ev.phase, t)
+            if ev.previous == "CRUISE" and ev.phase == "ARRIVAL":
+                self.descent_weather_wanted(t)  # down without LocalTC's clearance (the network's): the weather still
         elif isinstance(ev, AircraftIdentity):
             self.title = ev.title or ev.atc_model
         elif isinstance(ev, AircraftVars):
@@ -356,6 +361,14 @@ class Monitor(WatchMixin):
             # On the network's frequency, but nobody online works this phase: LocalTC's controller, and where.
             self._call(f"online_gap:{local.station}", SAFETY, t, f"Nobody online for this, it's LocalTC's {local.station}, "
                                                                  f"{speech.frequency_display(local.mhz)}.", again_s=600.0)
+        elif isinstance(ev, AtcAlert) and ev.kind == "online_wrong" and self.engine is not None and (
+                (right := getattr(self.engine, "online_best", None) or getattr(self.engine, "online_wrong", None))
+                is not None):
+            # Off the network's frequency with their controller still working the flight (a mistuned COM1): still
+            # theirs, the right frequency. Only unicom leaves the network.
+            self._call(f"online_wrong:{right.callsign}", SAFETY, t, f"Wrong frequency, {right.callsign} is on "
+                                                                   f"{speech.frequency_display(right.frequency_mhz)}.",
+                       again_s=45.0)
         elif isinstance(ev, AtcAlert) and ev.kind == "online_back":
             # Off the network's frequency (their "contact unicom" too): LocalTC's controller for where we are, once.
             network = getattr(self.engine.cfg, "online_network", "") if self.engine is not None else ""
@@ -443,6 +456,12 @@ class Monitor(WatchMixin):
                 and t - max(self.last_atc_t, self.last_pilot_radio_t) < QUIET_AFTER_RADIO_S)
         if top.before_readback:  # the gap after ATC, before the readback: the only moment it's any use
             busy = self.ptt_down or t < self.busy_until - AFTER_ATC_S + 0.3
+        elif not top.urgent and not top.moment and t - top.t < ATC_FIRST_S \
+                and (top.priority < SAFETY or top.key.startswith(WAITS_FOR_ATC)) and (
+                self.ptt_down or t < self.busy_until or t < self._atc_busy_until() or self._readback_due(t)):
+            # Never over LocalTC's ATC: not while it's talking (to this flight or another), nor before the readback
+            # it waits for. Even a safety call waits for that, a little; a callout of the moment doesn't.
+            return []
         if top.priority < SAFETY and not top.urgent and not top.moment and (busy or (t - self.last_said < GAP_S and not top.before_readback)):
             return []
         if top.priority == CHATTER and len(ready) > 1 and not top.before_readback:
@@ -496,6 +515,10 @@ class Monitor(WatchMixin):
                                spoken=spoken(words, airports), commands=commands if self.hands else (), urgent=urgent,
                                radio=radio, before_readback=before_readback, valid=valid, moment=moment))
         return True
+
+    def _atc_busy_until(self) -> float:
+        """When LocalTC's ATC finishes what it's saying now (its own words and the other traffic's on the frequency)."""
+        return getattr(self.engine, "radio_busy_until", 0.0) if self.engine is not None else 0.0
 
     def _readback_due(self, t: float) -> bool:
         """ATC just asked for a readback: the pilot's (or the radio copilot's) turn, not the intercom's."""
@@ -584,6 +607,8 @@ class Monitor(WatchMixin):
         if st is None:
             return
         self._atc_altimeter(ev, t)
+        if iid.startswith(("center.descend", "center.checkin_descend")) or iid in ("common.descend_now",):
+            self.descent_weather_wanted(t)
         with regions.speaking(self._region()):
             if ".handoff_" in iid or iid in ("common.contact", "tower.exit_contact_ground", "clearance.contact_ground"):
                 expected = st.comms.expected

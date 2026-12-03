@@ -673,3 +673,15 @@ def test_the_checklists_switched_off_are_never_offered_and_it_takes_at_once():
     quiet.monitor._prompt_checklist("before_start", t=10.0)
     assert quiet.monitor.offer is None
     assert applied_live({"crew": {"checklists": "off"}})  # no restart for it
+
+
+def test_routine_words_wait_for_localtcs_controller_to_finish():
+    """LocalTC's own ATC still on the air (or its readback owed): the copilot's routine words wait their turn."""
+    engine = FakeEngine()
+    engine.radio_busy_until = 6.0
+    pm = crew(engine)
+    pm.observe(systems(0.1))
+    pm.observe(own(0.2))
+    pm.monitor._call("routine", 2, 1.0, "Something routine.")
+    assert "Something routine." not in said(fly(pm, [own(1 + i) for i in range(4)]))
+    assert "Something routine." in said(fly(pm, [own(7 + i) for i in range(10)]))

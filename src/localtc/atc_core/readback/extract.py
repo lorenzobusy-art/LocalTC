@@ -900,6 +900,10 @@ def fixes(tokens: list[Token], expected: Any = None) -> list[str]:
             if said:
                 found.append(expected)
                 continue
+        if isinstance(expected, str) and CODED_FIX.fullmatch(expected.upper()) and _coded_fix_said(words[i:i + 8],
+                                                                                                  expected.upper()):
+            found.append(expected)  # "direct Charlie India 004" (heard "Charleroi India 004") for CI004
+            continue
         # Spelled out a letter at a time ("direct K, E, B, G, O"): the letters together.
         letters = []
         for w in words[i : i + 8]:
@@ -938,6 +942,26 @@ def fixes(tokens: list[Token], expected: Any = None) -> list[str]:
 
 
 FIX_LIKENESS = 0.8  # a fix's name as heard this like the one given (ANTEG, "A TEG": 0.89) is that one
+CODED_FIX = re.compile(r"[A-Z]{1,3}\d{1,3}[A-Z]?")  # a procedure's coded fix: CI004, DM472, D237J
+
+
+def _coded_fix_said(words: list[str], expected: str) -> bool:
+    """A coded fix said letter by letter and digit by digit after "direct": each word a letter (the first of a word
+    speech-to-text made of the phonetic one: "Charleroi" for Charlie, by Charleroi), each number its digits, together
+    the fix given."""
+    joined = ""
+    for w in words:
+        if w in ("to", "the") and not joined:
+            continue
+        if w.isdigit():
+            joined += w
+        elif w.isalpha():
+            joined += w[0].upper()
+        else:
+            break
+        if len(joined) >= len(expected):
+            break
+    return joined == expected
 
 
 def efc_times(tokens: list[Token], expected: Any = None) -> list[str]:

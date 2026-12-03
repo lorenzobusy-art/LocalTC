@@ -46,6 +46,7 @@ class Token:
 def normalize(text: str) -> list[Token]:
     lowered = text.lower().replace("-", " ").replace("x ray", "x-ray")
     lowered = re.sub(r"\b(point|decimal)\s*,\s*", r"\1 ", lowered)  # "126 decimal, 125": one frequency
+    lowered = re.sub(r"\b(point|decimal)\.\s+(?=\d)", r"\1 ", lowered)  # "1, 3, 3 decimal. 1, 3": one too
     # After "point", a digit is what was said, whatever speech-to-text spelled: "125 decimal to" is 125.2.
     lowered = re.sub(r"\b(point|decimal) (?:to|too)\b", r"\1 two", lowered)
     lowered = re.sub(r"\b(point|decimal) (?:for|fore)\b", r"\1 four", lowered)
@@ -166,6 +167,8 @@ def _digit_list(run: list[str], raw: list[str], comma: int) -> bool:
         return False
     if len(run) == 1 and comma >= 2 and raw[comma - 2] == "level" and _single_digit(raw[comma + 1]):
         return True  # "flight level 6, 0": a level's digits one by one, two of them (not "runway 8, 3 mile final")
+    if comma >= 2 and raw[comma - 2] in POINT_WORDS and _single_digit(raw[comma + 1]):
+        return True  # a frequency's decimals one by one: "1, 3, 3 decimal 1, 3" is 133.13
     if _last_digit_with_decimals(raw[comma + 1]):
         return len(run) >= 2 and all(_single_digit(w) for w in run)  # "1, 2, 5.15"
     if not _single_digit(raw[comma + 1]):

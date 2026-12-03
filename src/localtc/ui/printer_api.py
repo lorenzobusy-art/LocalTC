@@ -162,14 +162,14 @@ class PrinterRoutes:
         self.push()
 
     def flight_started(self) -> None:
-        """The flight under way with its OFP: the live check on from now (what's online now its start, nothing
-        printed for it), if it's on and not running yet."""
+        """The flight under way with its OFP: the live check on from now, by itself, if it's on and not running yet.
+        With VATSIM or IVAO chosen, what's online along the route now is printed first (print at once on)."""
         if self.cfg.live_updates and self.ofp is not None and self.monitor is None and self.matches_plan():
             asyncio.ensure_future(self._first_check())
 
     async def _first_check(self) -> None:
         try:
-            await self._check(printing=False)
+            await self._check(printing=bool(self.network()))
         except Exception as exc:  # noqa: BLE001 - offline: the pilot's check starts it later
             log.info("Printer: the flight's first check failed", exc_info=True)
             self._note(f"first check failed ({exc})")
@@ -260,7 +260,13 @@ class PrinterRoutes:
         if self.cfg.live_updates and self.monitor is None:
             self.start_monitor(found, {k: (v["source"], v["text"]) for k, v in weather.items()}, network)
         if printing and self.cfg.auto_print and self.cfg.printer:
-            await asyncio.to_thread(self._print, self._network_receipt(), "network", quiet=True)
+            if self.cfg.paper_saver:  # the ATIS (or METAR) only
+                if weather:
+                    receipt = net.atis_update_receipt([(k, v["source"], v["text"]) for k, v in weather.items()],
+                                                      datetime.now().strftime("%H:%M:%S"), **self._layout())
+                    await asyncio.to_thread(self._print, receipt, "ATIS", quiet=True)
+            else:
+                await asyncio.to_thread(self._print, self._network_receipt(), "network", quiet=True)
         self.push()
         return self.state()
 
@@ -405,7 +411,9 @@ class PrinterRoutes:
         if not self.cfg.printer:
             self._note("changes not printed: no printer chosen")
             return
-        if changes.added or changes.removed:
+        if (changes.added or changes.removed) and self.cfg.paper_saver:
+            self._note("controllers' changes not printed (paper saver)")
+        elif changes.added or changes.removed:
             receipt = net.atc_update_receipt(changes.added, changes.removed, changes.freq_now, changes.freq_before,
                                              monitor.scopes, found, **self._layout())
             await asyncio.to_thread(self._print, receipt, "ATC update", quiet=True)

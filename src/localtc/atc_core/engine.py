@@ -79,7 +79,7 @@ from localtc.atc_core.readback import (
 )
 from localtc.atc_core.readback.interpreter import reading
 from localtc.atc_core.readback.callsign_check import judge as judge_callsign
-from localtc.atc_core.readback.extract import frequencies, same_approach, without_callsign
+from localtc.atc_core.readback.extract import altitudes, frequencies, same_approach, without_callsign
 from localtc.atc_core.readback.intents import start_only, tail_side
 from localtc.atc_core.readback.intents import match_intents
 from localtc.atc_core.readback.normalize import normalize
@@ -172,6 +172,9 @@ STAR_FLOOR_MAX_FT = 18000  # a plan's last arrival altitude above this is its pr
 ONLINE_QUIET = (AtcTransmission, RadioChatter, AtcThinking, ReadbackEvaluated)
 ONLINE_RELEASED_S = 1200.0  # an online airspace that let the flight go isn't proposed again for this long
 ONLINE_TELL_AGAIN_S = 600.0  # a controller the pilot was told of and didn't call: said again after this long
+UNICOM_MHZ = 122.8  # the only way off an online network's controller who still has the flight: unicom
+ONLINE_WRONG_AGAIN_S = 45.0  # on a wrong frequency with the network's controller still working the flight: said again
+ONLINE_GO_AROUND_S = 900.0  # gone around on the network's tower or approach: theirs to sequence again, this long at most
 # The calls to LocalTC's real flights (``traffic_call``), and the controller who makes each.
 TRAFFIC_CALLS = {"clearance": "clearance", "pushback": "ground", "taxi_out": "ground", "taxi_in": "ground", "cross": "ground",
                  "lineup": "tower", "takeoff": "tower", "land": "tower", "go_around": "tower", "hold_short": "tower",
@@ -445,7 +448,8 @@ SPEED_GATES = ((30.0, 250, "speed250"), (25.0, 210, "speed210"), (12.0, 180, "sp
 # traffic landing ahead (another aircraft this close to the airport, nearer it and lower). Slowing every arrival to
 # 210 and 180 with nobody around was "unrealistic".
 SPEED_LIMIT_BELOW_FT = 10000.0
-DESCENT_LEAD_MIN = 5.0  # the descent is cleared this long before the top of descent, at the current groundspeed
+DESCENT_LEAD_MIN = 2.0  # the descent is cleared this long before the top of descent, at the current groundspeed (5 came
+# six minutes before the Fenix's own: too early to be any use for the arrival's numbers)
 DECELERATION_NM = 10.0  # the miles an airliner takes to slow down on the way down, on top of 3 nm a thousand feet
 REAL_FREQUENCIES_EVERY_S = 10.0  # how often airports waiting for their real frequencies are looked at again
 TRACK_FINAL_NM = 10.0  # the miles to go count the final from this far out (where an arrival off it is turned onto it)
@@ -698,6 +702,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         self.ramp_mhz: float | None = None  # the ground crew's frequency, when there's a ground crew: not ATC's to answer
         self._ramp_tuned = False
         self._radio_busy_until = -math.inf  # voice out: until ATC (or the copilot) has finished speaking
+        self.descent_cleared_t: float | None = None  # when the descent from cruise was cleared
         self._paused_at: float | None = None  # when the sim was paused (its pause is no silence on the frequency)
         self._departure_override: str | None = None  # a departure runway the pilot asked for
         self._closed_pieces: dict[tuple, frozenset[int]] = {}  # (airport, closed segments): the taxi paths they close
@@ -871,6 +876,10 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         self.online_tuned: OnlineController | None = None
         self.online_gap: Facility | None = None  # LocalTC's controller for what nobody online works now
         self.online_back_to: Facility | None = None  # ... and the one to go to, just off the network's frequency
+        # Off the network's frequency (a mistuned COM1) with their controller still working the flight: still theirs,
+        # LocalTC quiet, the pilot told the right frequency. Only unicom (122.8), or their leaving, ends it.
+        self.online_wrong: OnlineController | None = None
+        self._online_go_around_t: float | None = None  # gone around with the network's tower or approach on COM1
         self._online_told: dict[str, float] = {}  # callsign: when the pilot was told to call them
         # The airspaces whose online controllers released the flight ("contact unicom"): none of that airspace's
         # controllers (Wien's other sector too) is proposed again until the flight has left it (their outline round
@@ -1132,7 +1141,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
     @property
     def online_muted(self) -> bool:
         """COM1 on an online network's controller covering the aircraft: LocalTC's ATC says nothing."""
-        return self.online_tuned is not None
+        return self.online_tuned is not None or self.online_wrong is not None
 
     def _as_online(self, event: BusEvent) -> BusEvent:
         """COM1 tuned to the online controller: the radio log names them."""
@@ -2010,11 +2019,26 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         phase = self.state.phase or P.PARKED.value
         self.online_best = best = online_atc.best(self.online, own, phase)
         needed = online_atc.need(phase, own)
-        if was is None and tuned is not None:
+        wrong = self.online_wrong
+        if tuned is not None:
+            self.online_wrong = None
+        if was is None and tuned is not None and wrong is None:
             self._online_quiet()
             logging.getLogger(__name__).info("ATC: with %s %s, LocalTC quiet", net, tuned.callsign)
-        elif was is not None and tuned is None:
-            out += self._online_back(own, was, net)
+        elif tuned is None and (left := was or wrong) is not None:
+            if self._online_still_theirs(left, own, phase):
+                self.online_wrong = left
+                right = self.online_best or left
+                if was is not None:
+                    logging.getLogger(__name__).info("ATC: off %s %s on %.3f, still theirs", net, left.callsign,
+                                                     own.tx_mhz)
+                if self._online_tell(f"wrong:{right.callsign}:{own.tx_mhz:.3f}", own.t, ONLINE_WRONG_AGAIN_S):
+                    out.append(self._alert(own.t, "online_wrong", f"{own.tx_mhz:.3f} isn't {net}'s {right.callsign}: "
+                                                                  f"set {online_atc.frequency_text(right.frequency_mhz)}"
+                                                                  f" on COM1 (122.8 to leave {net})"))
+                return out
+            self.online_wrong = None
+            out += self._online_back(own, left, net)
         # Out of a releasing controller's airspace now: theirs to propose again if the flight comes back in.
         # A route along a border clips the airspace that let the flight go again a few minutes later (the tip of
         # Austria between Slovenia and Italy): it stays released a while, whatever the outline says.
@@ -2026,7 +2050,8 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         # COM1 on someone doing this phase's job: in their airspace, or a few miles short of it on a position up to it
         # (Wien Radar called before the boundary: they asked the pilot to, on the network's chat). Only a position
         # below the one needed (their ground, at the runway) leaves the flight to LocalTC.
-        served = tuned is not None and (online_atc.works(tuned, needed, own) or online_atc.ranks_for(tuned, needed))
+        served = tuned is not None and (online_atc.works(tuned, needed, own) or online_atc.ranks_for(tuned, needed)
+                                        or self._online_going_around(own))
         self.online_gap = None
         if tuned is not None:
             self.online_back_to = None
@@ -2045,6 +2070,36 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                 out.append(self._alert(own.t, "online_gap", f"No {net} controller for this from {tuned.callsign}: "
                                                             f"LocalTC's {local.station}, set {local.mhz:.3f} on COM1"))
         return out
+
+    def _online_still_theirs(self, left: OnlineController, own: OwnshipState, phase: str) -> bool:
+        """COM1 just went off the network controller ``left`` (or is still off them): whether the flight is still theirs.
+        It is while they're online and working it (their position, or one above it the flight needs), unless COM1 is
+        on unicom (the pilot leaving the network) or on LocalTC's controller after them along the flight (their
+        handover to what nobody online works). A mistuned frequency on final isn't leaving VATSIM."""
+        if not any(c.callsign == left.callsign for c in self.online):
+            return False  # they've logged off
+        if online_atc.same_mhz(own.tx_mhz, UNICOM_MHZ) or not own.tx_mhz:
+            return False
+        after = self._after_online(left)
+        if after is not None and online_atc.same_mhz(own.tx_mhz, after.mhz):
+            return False
+        needed = online_atc.need(phase, own)
+        if online_atc.airspace_of(left) in self._online_released:
+            return False
+        return online_atc.works(left, needed, own) or (online_atc.ranks_for(left, needed) and online_atc.covers(left, own)) \
+            or (left.kind in ("TWR", "APP") and self._online_going_around(own))
+
+    def _online_going_around(self, own: OwnshipState) -> bool:
+        """Gone around with the network's tower or approach: theirs to sequence for another go, whatever the phase now
+        says (the departure's, until the approach), until it's down again or a while has passed."""
+        t0 = self._online_go_around_t
+        if t0 is None:
+            return False
+        phase = P(self.state.phase) if self.state.phase else P.PARKED
+        if own.on_ground or phase in (P.LANDING, P.TAXI_IN, P.PARKED) or own.t - t0 > ONLINE_GO_AROUND_S:
+            self._online_go_around_t = None
+            return False
+        return True
 
     def _online_handoff(self, own: OwnshipState, to: OnlineController, needed: str) -> bool:
         """The LocalTC controller working the flight hands it to the network's, as a controller would: "Itarrow 1128,
@@ -2068,9 +2123,9 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                        handoff_to=Facility(local.controller, station, to.frequency_mhz, local.airport))
         return True
 
-    def _online_tell(self, key: str, t: float) -> bool:
-        """Once, and again after ``ONLINE_TELL_AGAIN_S`` if nothing came of it."""
-        if t - self._online_told.get(key, -ONLINE_TELL_AGAIN_S) < ONLINE_TELL_AGAIN_S:
+    def _online_tell(self, key: str, t: float, again_s: float = ONLINE_TELL_AGAIN_S) -> bool:
+        """Once, and again after ``again_s`` if nothing came of it."""
+        if t - self._online_told.get(key, -again_s) < again_s:
             return False
         self._online_told[key] = t
         return True
@@ -2202,7 +2257,9 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         restarted. With COM1 on the old network's controller, LocalTC takes the flight on from where it is."""
         was, old = self.online_tuned, self.cfg.online_network
         self.cfg.online_network = network if network in online_atc.NETWORKS else ""
+        was = was or self.online_wrong
         self.online, self.online_best, self.online_tuned, self.online_gap = (), None, None, None
+        self.online_wrong, self._online_go_around_t = None, None
         self._online_told.clear()
         logging.getLogger(__name__).info("ATC: online network now %s", self.cfg.online_network or "none")
         own = self.state.aircraft
@@ -2354,7 +2411,10 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if phase is P.TAXI_IN and self._given_arrival is not None:
             self.set_given_taxi(*self._given_arrival, leg="arrival")  # typed in the air: drawn now it's landed
         if self.online_muted:
-            pass  # With the online network's controller (IVAO, VATSIM): their clearances, not LocalTC's to miss.
+            # With the online network's controller (IVAO, VATSIM): their clearances, not LocalTC's to miss. Gone around
+            # with their tower or approach: still theirs, for the next go (the climb-out isn't a departure's).
+            if phase is P.DEPARTURE and change.previous == P.LANDING:
+                self._online_go_around_t = t
         elif phase is P.TAXI_OUT and change.previous in (P.PARKED, P.PUSHBACK) and "taxi" not in st.clearances \
                 and st.flight.origin and self._staffed(st.flight.origin, "ground", "tower"):
             out.append(self._alert(t, "taxi_without_clearance", "moving without a taxi clearance"))
@@ -2541,9 +2601,11 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                            on_issue=lambda: self._assign(altitude_ft=step))
         elif phase in (P.DEPARTURE, P.CRUISE) and tuned in ("center", "departure") and "descend" not in st.flags \
                 and not self._holding() \
-                and (phase is P.CRUISE or own.alt_indicated_ft >= 18000) and self._descent_due(own) \
+                and (phase is P.CRUISE or own.alt_indicated_ft >= 18000) \
+                and self._descent_due(own, lead_min=EARLY_DESCENT_MIN if self._started_down(own) else 0.0) \
                 and (plan := self._arrival_plan(own)) is not None:
-            self._clear_descent(t, own, st.comms.tuned, plan)
+            # (Already on the way down at the FMS's top of descent, before the clearance: given now, not "check altitude".)
+            self._clear_descent(t, own, st.comms.tuned, plan, late=self._started_down(own))
         elif phase in (P.CRUISE, P.ARRIVAL) and tuned in ("center", "approach") and "descend" in st.flags \
                 and st.pending is None and not self._going_around and self.diversion.target is None and self._descent_ignored(own):
             self._descent_told, self._descent_told_t = self._descent_told + 1, t
@@ -4068,7 +4130,8 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             return False
         if self._via_floor is not None and assigned == self._via_floor:
             return False  # descending via the arrival: its own restrictions set the altitudes, not one number
-        if P(st.phase) is P.ARRIVAL and "descend" not in st.flags and self._descent_due(own, lead_min=EARLY_DESCENT_MIN):
+        if "descend" not in st.flags and (P(st.phase) is P.ARRIVAL or (P(st.phase) is P.CRUISE and self._started_down(own))) \
+                and self._descent_due(own, lead_min=EARLY_DESCENT_MIN):
             return False  # starting down with the descent still to come: the answer is the descent, not "check"
         off = abs(own.alt_indicated_ft - assigned)
         if off <= 200:
@@ -4428,6 +4491,11 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if interp.kind == "unknown" and (topic := question_topic(ev.text)) is not None:
             # Without the language model: "request frequency for tower" is still clearly a question.
             interp = replace(interp, kind="request", intent="question", values={"topic": topic}, needs_fallback=False)
+        if interp.kind == "unknown" and pending is None and (assigned := st.assignments.altitude_ft) is not None \
+                and assigned in altitudes(normalize(ev.text)) and not asks(ev.text):
+            # The level just said again to the flight (a check-in's "descend and maintain FL100", no readback waited
+            # for), read back anyway: taken as heard, not "say again".
+            interp = replace(interp, kind="request", intent="acknowledge", values={}, needs_fallback=False)
         if interp.kind != "readback" and (asked := FREQUENCY_CHANGE.search(ev.text)) is not None \
                 and CONTROLLER_WORDS.get(asked.group(1).lower()) not in (None, facility.controller):
             # "NBV on the ILS, requesting radio to the tower": a frequency change, not a request for the ILS ("roger,
@@ -7185,8 +7253,10 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             cruise = st.assignments.cruise_ft or st.flight.cruise_ft
             climbing_out = P(st.phase) in (P.DEPARTURE, P.CRUISE) and "descend" not in st.flags
             if own is not None and cruise and climbing_out and (assigned is None or assigned < cruise) \
-                    and own.alt_indicated_ft >= (assigned or 0) - 1500:
-                # Nearly up to what departure gave, or past it: the next step of the climb (never "descend" back
+                    and own.alt_indicated_ft >= (assigned or 0) - CLIMB_REACHING_FT:
+                # Nearly up to what departure gave, or past it: the next step of the climb, at the check-in (2,000 ft
+                # short of FL170, "continue climb FL170" then a direct left the flight to level off and ask for
+                # higher), never "descend" back
                 # down to departure's altitude: a flight above it on the way up is taken on up from there).
                 if own.alt_indicated_ft < cruise - 500:
                     step = self._climb_step(facility, own, cruise)
@@ -7416,6 +7486,11 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         start_nm = max(start_nm, (level - geo.airport.elev_ft) / 1000 * 3 + DECELERATION_NM)
         return geo.distance_nm(own.lat, own.lon) <= start_nm + own.gs_kt / 60 * max(lead_min, DESCENT_LEAD_MIN)
 
+    def _started_down(self, own: OwnshipState) -> bool:
+        """Leaving the cruise level downward with no descent given yet: the crew went at their FMS's top of descent."""
+        assigned = self.state.assignments.altitude_ft
+        return assigned is not None and own.vs_fpm < -500 and own.alt_indicated_ft < assigned - 300
+
     def _descent_ignored(self, own: OwnshipState) -> bool:
         """Cleared down, well past where the descent should have begun, and still up there, not descending."""
         st, geo = self.state, self.geometry(self.state.flight.destination)
@@ -7435,6 +7510,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         one, otherwise at pilot's discretion to the arrival altitude."""
         st = self.state
         st.flags.add("descend")
+        self.descent_cleared_t = t  # the destination's weather fetched fresh now, for the arrival's numbers
         approach = plan["approach"]
 
         def assigned(altitude: int, via: bool, discretion: bool = False) -> Callable[[], None]:
@@ -8293,6 +8369,19 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if cruise - step >= CENTER_STEP_GAP_FT and step > max(here, assigned) + 2000:
             return step
         return cruise
+
+    def _climb_on(self, own: OwnshipState, facility: Facility) -> int | None:
+        """Climbing and nearly up to the level given (within ``CLIMB_REACHING_FT``), below the cruise: the next step,
+        to give with whatever else is said now (a direct), so the flight never levels off for want of it."""
+        st = self.state
+        cruise = st.assignments.cruise_ft or st.flight.cruise_ft
+        assigned = st.assignments.altitude_ft
+        if facility.controller not in ("center", "departure") or not cruise or assigned is None or assigned >= cruise \
+                or "descend" in st.flags or "emergency" in st.flags or own.vs_fpm < 300 \
+                or own.alt_indicated_ft < assigned - CLIMB_REACHING_FT:
+            return None
+        step = self._climb_step(facility, own, cruise)
+        return step if step > assigned else None
 
     def _climb_due(self, own: OwnshipState) -> int | None:
         """Reaching the step a centre gave (or level at it for a while): the next one, up to the cruise."""
