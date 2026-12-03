@@ -211,6 +211,10 @@ EXTRA = ("Restricted, danger and prohibited areas", "{0} · {1} nm, {2} min", "{
          "LocalTC {0} is ready: install it now, or it goes in the next time LocalTC closes.",
          "LocalTC {0} is ready to install.", "Restarting to install the update ...",
          "LocalTC {0} is downloaded and ready to install.",
+         # The cockpit printer's Pro (ui/printer_api.py): its answers, shown on the Printer page.
+         "You've used the 3 free uses of this: unlock Pro to carry on.",
+         "The live check in flight is Pro: unlock it to carry on.", "That key isn't this PC's.",
+         "Payment not seen yet: checked again by itself for a few minutes.", "Unlocked on this PC. Thank you!",
          "This is a git checkout: update it with git pull (or GitHub Desktop).",
          "This copy wasn't set up by the installer; run the latest LocalTC-Setup.exe instead.",
          "Updates install themselves on Windows. Here, update with git pull.",

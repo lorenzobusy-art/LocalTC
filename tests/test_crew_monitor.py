@@ -685,3 +685,19 @@ def test_routine_words_wait_for_localtcs_controller_to_finish():
     pm.monitor._call("routine", 2, 1.0, "Something routine.")
     assert "Something routine." not in said(fly(pm, [own(1 + i) for i in range(4)]))
     assert "Something routine." in said(fly(pm, [own(7 + i) for i in range(10)]))
+
+
+def test_the_descents_weather_is_the_arrival_briefing():
+    """The descent cleared: the destination's latest, said as the arrival briefing (not briefed again after)."""
+    engine = FakeEngine()
+    wind = SimpleNamespace(direction_mag=240, speed_kt=12, gust_kt=None, variable=False)
+    weather = SimpleNamespace(wind=wind, visibility_sm=10.0, ceiling_ft=None, temperature_c=8, altimeter_inhg=29.92)
+    engine.current_atis = lambda icao, kind=None: SimpleNamespace(weather=weather, runway="10R", letter="K", approach="ILS")
+    pm = crew(engine)
+    pm.observe(systems(0.1))
+    pm.observe(own(0.2))
+    pm.monitor.descent_weather_wanted(1.0)
+    words = said(fly(pm, [own(2 + i) for i in range(40)]))
+    briefing = [w for w in words if w.startswith("Arrival briefing.")]
+    assert len(briefing) == 1 and "information Kilo" in briefing[0] and "runway 10R" in briefing[0], words
+    assert "approach" in pm.monitor.f.briefed

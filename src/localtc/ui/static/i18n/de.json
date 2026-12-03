@@ -1776,5 +1776,21 @@
 "Paper saver: print only the ATIS updates, not the controllers'": "Papiersparen: nur die ATIS-Updates drucken, nicht die der Lotsen",
 "Pressed, the readback owed goes out on the radio as if typed, as the Readback button on the ATC tab and the Live Map.": "Gedrückt geht das fällige Readback auf Funk, als wäre es getippt, wie die Readback-Schaltfläche im ATC-Tab und auf der Live Map.",
 "Readback key": "Readback-Taste",
-"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "Das Sprachmodell läuft in Ollama, einem eigenen Programm, das auf diesem PC noch nicht installiert ist. Ollama auch installieren? (Ohne versteht dich LocalTC nur mit seiner Grammatik; du kannst es später in den Einstellungen installieren.)"
+"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "Das Sprachmodell läuft in Ollama, einem eigenen Programm, das auf diesem PC noch nicht installiert ist. Ollama auch installieren? (Ohne versteht dich LocalTC nur mit seiner Grammatik; du kannst es später in den Einstellungen installieren.)",
+"Activate": "Aktivieren",
+"After the first check, print only what changes (Pro)": "Nach der ersten Prüfung nur Änderungen drucken (Pro)",
+"Before paying, paste your PC's code into the PayPal payment's note: it ties the purchase to this computer.": "Füge vor dem Bezahlen den Code deines PCs in die Notiz der PayPal-Zahlung ein: Er verknüpft den Kauf mit diesem Computer.",
+"Cockpit printer Pro (€{0}, once)": "Cockpit-Drucker Pro ({0} €, einmalig)",
+"Copied": "Kopiert",
+"Free: {0} uses each of the OFP printed, the network check and the ATIS/METAR lookup. Pro: those without a limit, the live check in flight (only what changes along the route printed: a controller on or off, a new ATIS) and the arrival's latest weather printed at the descent. One payment, for this PC for good.": "Kostenlos: je {0} Nutzungen für OFP-Druck, Netzwerkprüfung und ATIS/METAR-Suche. Pro: alles ohne Limit, die Live-Prüfung im Flug (gedruckt wird nur, was sich entlang der Route ändert: ein Lotse online oder offline, ein neues ATIS) und das aktuelle Wetter am Ziel, gedruckt beim Sinkflug. Eine Zahlung, für immer auf diesem PC.",
+"I've paid: check": "Bezahlt: prüfen",
+"Or a key you were sent": "Oder ein erhaltener Schlüssel",
+"Pay €{0} with PayPal": "{0} € mit PayPal bezahlen",
+"Payment not seen yet: checked again by itself for a few minutes.": "Zahlung noch nicht gesehen: wird ein paar Minuten lang von selbst erneut geprüft.",
+"Pro unlocked on this PC. Thank you!": "Pro auf diesem PC freigeschaltet. Danke!",
+"That key isn't this PC's.": "Dieser Schlüssel gehört nicht zu diesem PC.",
+"The live check in flight is Pro: unlock it to carry on.": "Die Live-Prüfung im Flug ist Pro: schalte sie frei, um weiterzumachen.",
+"Unlocked on this PC. Thank you!": "Auf diesem PC freigeschaltet. Danke!",
+"You've used the 3 free uses of this: unlock Pro to carry on.": "Du hast die 3 kostenlosen Nutzungen aufgebraucht: schalte Pro frei, um weiterzumachen.",
+"Your PC's code:": "Code deines PCs:"
 }

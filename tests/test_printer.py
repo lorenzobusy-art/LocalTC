@@ -5,7 +5,12 @@ from datetime import date
 
 from localtc.atc_core.atis import real
 from localtc.online import NetworkAtisStore, atis_kind, atis_texts, network_atis
+import pytest
+
+from localtc.printer import license as lic
 from localtc.printer import network as net
+
+REAL_VERIFY = lic.verify  # (the fixture below stands in for it everywhere else)
 from localtc.printer import ofp as ofp_mod
 from localtc.printer.escpos import CUT, MODE_LARGE, ReceiptBuilder
 from localtc.printer.monitor import Monitor, Windows
@@ -13,6 +18,20 @@ from localtc.sim_api import AtisReport
 
 STD = 1_800_000_000
 STA = STD + 3 * 3600
+
+
+@pytest.fixture(autouse=True)
+def pro(monkeypatch):
+    """Never this PC's own unlock, and never the license server: Pro unless a test says otherwise."""
+    monkeypatch.setattr(lic, "machine_id", lambda: "AAAA-BBBB-CCCC-DDDD")
+    monkeypatch.setattr(lic, "original_app_signature", lambda: "signed")
+    monkeypatch.setattr(lic, "verify", lambda code, signature, *a: signature == "signed")
+
+    def offline(*a, **k):
+        raise lic.LicenseError("no network in tests")
+
+    monkeypatch.setattr(lic, "consume", offline)
+    monkeypatch.setattr(lic, "check_unlock", offline)
 
 
 def ofp(origin="LIRF", dest="LDZA", altn="LDZD", fir_orig="LIRR", fir_dest="LDZO", enroute="LIBB") -> dict:
@@ -372,3 +391,119 @@ def test_the_paper_saver_prints_the_atis_and_not_the_controllers(monkeypatch):
     c.cfg.printer.paper_saver = True
     asyncio.run(page.api_check({}))
     assert printed == ["ATIS"]
+
+
+def _free_page(monkeypatch, uses: dict):
+    """A Printer page on a PC without Pro, the server's counts in ``uses``."""
+    from localtc.config import Config
+    from localtc.ui.printer_api import PrinterRoutes
+
+    class Controller:
+        cfg = Config()
+        saved: list = []
+
+        def publish(self, kind, data):
+            pass
+
+        async def api_save_settings(self, args):
+            self.saved.append(args)
+
+    monkeypatch.setattr(lic, "original_app_signature", lambda: "")
+
+    def consume(code, feature):
+        uses[feature] = uses.get(feature, 0) + 1
+        return {"allowed": uses[feature] <= lic.FREE_USES, "unlocked": False, "used": uses[feature], "limit": 3}
+
+    monkeypatch.setattr(lic, "consume", consume)
+    c = Controller()
+    c.cfg.printer.auto_print = False
+    page = PrinterRoutes(c)
+    page.ofp = ofp()
+    monkeypatch.setattr(page, "_fetch_feed", lambda network: {"vatsim": VATSIM}.get(network, {}))
+    monkeypatch.setattr(PrinterRoutes, "_metar", staticmethod(lambda icao: f"{icao} 031150Z 25010KT CAVOK"))
+    return page, c
+
+
+def test_without_pro_three_free_checks_and_no_live_check(monkeypatch):
+    import asyncio
+
+    from localtc.ui.server import HttpError
+
+    uses: dict = {}
+    page, c = _free_page(monkeypatch, uses)
+    assert not page.licensed and page.state()["pro"]["machine_id"] == "AAAA-BBBB-CCCC-DDDD"
+
+    async def run():
+        for _ in range(3):
+            state = await page.api_check({})
+            assert not state["monitor"]  # the live check is Pro
+        with pytest.raises(HttpError) as refused:
+            await page.api_check({})
+        assert refused.value.status == 402
+        await page.api_search({"icao": "LIRF"})
+        await page.api_search({"icao": "LIRF", "quiet": True})  # the page's own refresh: no use taken
+        with pytest.raises(HttpError):
+            await page.api_monitor({"on": True})
+
+    asyncio.run(run())
+    assert uses == {"network_check": 4, "metar_search": 1}
+
+
+def test_an_unlock_from_the_server_or_a_key_is_kept(monkeypatch):
+    import asyncio
+
+    from localtc.ui.server import HttpError
+
+    page, c = _free_page(monkeypatch, {})
+    monkeypatch.setattr(lic, "check_unlock", lambda code: None)
+
+    async def run():
+        assert not (await page.api_pro_check({}))["pro"]["licensed"]
+        with pytest.raises(HttpError):
+            await page.api_pro_key({"key": "forged"})
+        monkeypatch.setattr(lic, "check_unlock", lambda code: "signed")
+        assert (await page.api_pro_check({}))["pro"]["licensed"]
+
+    asyncio.run(run())
+    assert c.saved == [{"settings": {"printer": {"license_signature": "signed"}}}]
+
+
+def test_the_descent_prints_the_arrivals_latest_once(monkeypatch):
+    import asyncio
+
+    page, c = _free_page(monkeypatch, {})
+    page.licensed = True
+    c.cfg.printer.printer = "Thermal"
+    printed = []
+    monkeypatch.setattr(page, "_print", lambda receipt, job, quiet=False: printed.append(job) or True)
+
+    async def run():
+        page.atc_said("center.climb")
+        page.atc_said("center.descend_star")
+        page.descent_started()  # the phase change after it: the same descent
+        await asyncio.sleep(0)
+        await page._print_descent_weather(wait_s=0)
+
+    monkeypatch.setattr("localtc.ui.printer_api.DESCENT_PRINT_WAIT_S", 0.0)
+    asyncio.run(run())
+    assert printed.count("LDZA for the descent") >= 1 and page._descent_printed
+
+
+def test_the_signature_check_is_ecdsa_p256():
+    """Verified in plain Python: a signature made with a test key passes, changed in any way it doesn't."""
+    import hashlib
+
+    from localtc.printer.license import _G, _N, _mul
+
+    d, k = 0x1234567890ABCDEF, 0xFEDCBA0987654321
+    q = _mul(d, _G)
+    public = "04" + q[0].to_bytes(32, "big").hex() + q[1].to_bytes(32, "big").hex()
+    z = int.from_bytes(hashlib.sha256(b"AAAA-BBBB-CCCC-DDDD").digest(), "big")
+    r = _mul(k, _G)[0] % _N
+    s = pow(k, -1, _N) * (z + r * d) % _N
+    signature = r.to_bytes(32, "big").hex() + s.to_bytes(32, "big").hex()
+    assert REAL_VERIFY("AAAA-BBBB-CCCC-DDDD", signature, public)
+    assert not REAL_VERIFY("AAAA-BBBB-CCCC-DDDE", signature, public)  # another PC's code
+    forged = (s + 1).to_bytes(32, "big").hex()
+    assert not REAL_VERIFY("AAAA-BBBB-CCCC-DDDD", signature[:64] + forged, public)
+    assert not REAL_VERIFY("AAAA-BBBB-CCCC-DDDD", "", public) and not REAL_VERIFY("AAAA-BBBB-CCCC-DDDD", "zz", public)

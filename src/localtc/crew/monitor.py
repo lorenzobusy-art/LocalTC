@@ -1863,8 +1863,10 @@ class Monitor(WatchMixin):
             source=self.book.source if self.book is not None else "",
             data=json.dumps(pr.to_json(self.values()))))
 
-    def briefing(self, which: str, t: float) -> None:
-        """The departure or arrival briefing, from the clearance, the plan and the ATIS."""
+    def briefing(self, which: str, t: float, *, latest: str = "") -> None:
+        """The departure or arrival briefing, from the clearance, the plan and the ATIS. ``latest``: the destination's
+        weather just fetched at the descent (``descent_weather_words``), which opens the arrival briefing in place of
+        the ATIS's letter, wind and QNH."""
         st = self.engine.state if self.engine is not None else None
         if st is None:
             self._call(f"brief:{t:.0f}", ROUTINE, t, "I've nothing to brief yet.")
@@ -1896,8 +1898,8 @@ class Monitor(WatchMixin):
                          f" A problem on the roll, we stop; after rotation we fly the departure and come back to {f.origin}.")
             else:
                 info = self._atis(f.destination)
-                text = f"Arrival briefing. {f.destination}"
-                if info is not None:
+                text = f"Arrival briefing. {latest[:-1]}" if latest else f"Arrival briefing. {f.destination}"
+                if info is not None and not latest:
                     w = info.weather
                     q = f", {'QNH' if self._region().icao else 'altimeter'} {speech.altimeter_display(w.altimeter_inhg)}" if w.altimeter_inhg else ""
                     # The temperature too: with the QNH and the wind, what the approach performance page wants.

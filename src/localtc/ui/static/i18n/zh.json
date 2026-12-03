@@ -1776,5 +1776,21 @@
 "Paper saver: print only the ATIS updates, not the controllers'": "省纸：只打印 ATIS 更新，不打印管制员更新",
 "Pressed, the readback owed goes out on the radio as if typed, as the Readback button on the ATC tab and the Live Map.": "按下后，待复诵的内容像输入一样发到无线电上，与 ATC 页和 Live Map 上的复诵按钮相同。",
 "Readback key": "复诵键",
-"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "语言模型运行在 Ollama 中，这是一个独立程序，此电脑上尚未安装。也安装 Ollama 吗？（没有它，LocalTC 只用语法理解你；以后可以在设置中安装。）"
+"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "语言模型运行在 Ollama 中，这是一个独立程序，此电脑上尚未安装。也安装 Ollama 吗？（没有它，LocalTC 只用语法理解你；以后可以在设置中安装。）",
+"Activate": "激活",
+"After the first check, print only what changes (Pro)": "首次检查后，只打印变化（Pro）",
+"Before paying, paste your PC's code into the PayPal payment's note: it ties the purchase to this computer.": "付款前，请把电脑代码粘贴到 PayPal 付款备注中：它把这次购买绑定到这台电脑。",
+"Cockpit printer Pro (€{0}, once)": "驾驶舱打印机 Pro（{0} 欧元，一次性）",
+"Copied": "已复制",
+"Free: {0} uses each of the OFP printed, the network check and the ATIS/METAR lookup. Pro: those without a limit, the live check in flight (only what changes along the route printed: a controller on or off, a new ATIS) and the arrival's latest weather printed at the descent. One payment, for this PC for good.": "免费：打印 OFP、检查网络和查询 ATIS/METAR 各 {0} 次。Pro：全部不限次数，飞行中的实时检查（只打印航路上的变化：管制员上线或下线、新的 ATIS），以及下降时打印目的地最新天气。一次付款，此电脑永久有效。",
+"I've paid: check": "我已付款：检查",
+"Or a key you were sent": "或输入收到的密钥",
+"Pay €{0} with PayPal": "用 PayPal 支付 {0} 欧元",
+"Payment not seen yet: checked again by itself for a few minutes.": "尚未检测到付款：几分钟内会自动再次检查。",
+"Pro unlocked on this PC. Thank you!": "此电脑已解锁 Pro。谢谢！",
+"That key isn't this PC's.": "该密钥不属于此电脑。",
+"The live check in flight is Pro: unlock it to carry on.": "飞行中的实时检查属于 Pro：解锁后继续。",
+"Unlocked on this PC. Thank you!": "此电脑已解锁。谢谢！",
+"You've used the 3 free uses of this: unlock Pro to carry on.": "此功能的 3 次免费使用已用完：解锁 Pro 以继续。",
+"Your PC's code:": "你的电脑代码："
 }

@@ -313,7 +313,7 @@ const Efb = {
   },
 
   /* --- the cockpit printer (ui/printer_api.py): the OFP, the network's controllers on the route, the ATIS or METAR --- */
-  printer: null, printerCfg: null, printerTimer: null, printerSearchTimer: null,
+  printer: null, printerCfg: null, printerTimer: null, printerSearchTimer: null, proTimer: null,
   /** The "printer" event: the page's state, redrawn where it's showing (its settings' inputs left alone). */
   printerUpdate(state) {
     this.printer = state;
@@ -329,7 +329,19 @@ const Efb = {
     const names = { general: "SID/STAR, route, levels, times", fuel_weights: "Fuel and weights", alternate: "Alternate",
       weather_notam: "Weather and NOTAMs", metar_orig: "Departure METAR", metar_dest: "Arrival METAR",
       metar_altn: "Alternate METAR", airac_check: "AIRAC check" };
-    body.innerHTML = `<div class="efbgrid">
+    const pro = state.pro || {};
+    // Pro, as the SimBrief OFP Print app: the same PC code, server and price (an unlock bought there counts here).
+    const proCard = pro.licensed ? "" : `<div class="panel efbcard wide" id="pr-pro"><h3>Cockpit printer Pro (€${esc(pro.price)}, once)</h3>
+      <div class="small">Free: ${pro.free_uses} uses each of the OFP printed, the network check and the ATIS/METAR lookup. Pro: those without a limit, the live check in flight (only what changes along the route printed: a controller on or off, a new ATIS) and the arrival's latest weather printed at the descent. One payment, for this PC for good.</div>
+      <div class="row"><span class="small">Your PC's code:</span> <b translate="no" id="pr-pro-id">${esc(pro.machine_id)}</b>
+        <button class="btn small" id="pr-pro-copy">Copy</button></div>
+      <div class="small muted">Before paying, paste your PC's code into the PayPal payment's note: it ties the purchase to this computer.</div>
+      <div class="row"><a class="btn small primary" id="pr-pro-pay" href="${esc(pro.pay_url)}" target="_blank" rel="noopener">Pay €${esc(pro.price)} with PayPal</a>
+        <button class="btn small" id="pr-pro-check">I've paid: check</button></div>
+      <div class="row"><input type="text" id="pr-pro-key" placeholder="Or a key you were sent" spellcheck="false">
+        <button class="btn small" id="pr-pro-activate">Activate</button></div>
+      <div class="small" id="pr-pro-note"></div></div>`;
+    body.innerHTML = `<div class="efbgrid">${proCard}
       <div class="panel efbcard"><h3>OFP</h3><div id="pr-ofp"></div>
         <div class="row"><button class="btn small" id="pr-newflight">New Flight…</button>
         <button class="btn small" id="pr-print-ofp">Print OFP</button></div>
@@ -353,7 +365,7 @@ const Efb = {
         ${check("recessed", "Printer set into the panel (more paper before the cut)")}${check("auto_print", "Print at once (OFP imported, network checked, airport looked up)")}
         ${check("local_time", "Local times on the OFP")}</div>
       <div class="panel efbcard"><h3>Live check in flight</h3>
-        ${check("live_updates", "After the first check, print only what changes")}
+        ${check("live_updates", pro.licensed ? "After the first check, print only what changes" : "After the first check, print only what changes (Pro)")}
         ${check("paper_saver", "Paper saver: print only the ATIS updates, not the controllers'")}
         <div class="efbform">${num("check_interval_min", "Every (minutes)", 5, 60)}</div>
         ${check("departure_atis", "Follow the departure")}<div class="efbform">${num("departure_cutoff_min", "Until STD + (minutes, 45 at most)", 0, 45)}</div>
@@ -378,10 +390,36 @@ const Efb = {
         if (!r.printers.length) toast("No printers found on this PC");
       } catch (e) { fail(e); }
     };
+    const showPro = () => $("#pr-pro")?.scrollIntoView({ behavior: "smooth", block: "start" });
     const act = (id, path, args = {}, ok = "") => ($(id).onclick = async () => {
       $(id).disabled = true;
-      try { this.printerUpdate(await api(path, args)); if (ok) toast(ok); } catch (e) { fail(e); } finally { $(id).disabled = false; }
+      try { this.printerUpdate(await api(path, args)); if (ok) toast(ok); } catch (e) { fail(e); if (/Pro/.test(e?.message || "")) showPro(); } finally { $(id).disabled = false; }
     });
+    if ($("#pr-pro")) {
+      const proCheck = async () => {
+        try {
+          const st = await api("printer/pro/check", {});
+          if (st.pro?.licensed) { clearInterval(this.proTimer); toast("Pro unlocked on this PC. Thank you!"); this.render_printer(body); return; }
+          this.printerUpdate(st);
+        } catch (e) { fail(e); }
+      };
+      $("#pr-pro-copy").onclick = async () => {
+        try { await navigator.clipboard.writeText(pro.machine_id); toast("Copied"); } catch (_) { /* shown: copied by hand */ }
+      };
+      $("#pr-pro-check").onclick = proCheck;
+      $("#pr-pro-pay").addEventListener("click", () => {  // checked by itself every 20 s for 5 minutes after paying
+        clearInterval(this.proTimer);
+        let tries = 0;
+        this.proTimer = setInterval(() => { if (++tries > 15 || this.section !== "printer") clearInterval(this.proTimer); else proCheck(); }, 20000);
+      });
+      $("#pr-pro-activate").onclick = async () => {
+        try { await api("printer/pro/key", { key: $("#pr-pro-key").value.trim() }); toast("Pro unlocked on this PC. Thank you!"); this.render_printer(body); }
+        catch (e) { fail(e); }
+      };
+    }
+    $$('[data-pset="live_updates"]', body).forEach((el) => el.addEventListener("click", (e) => {
+      if (!pro.licensed && el.checked) { e.preventDefault(); showPro(); }  // Pro: the unlock shown instead
+    }));
     $("#pr-newflight").onclick = () => $("#btn-newflight")?.click();  // the plan and its OFP: imported there, once
     act("#pr-print-ofp", "printer/print", {}, "Sent to the printer");
     act("#pr-check", "printer/check");
@@ -437,6 +475,7 @@ const Efb = {
     $("#pr-preview").textContent = s.preview || "";
     $("#pr-log").innerHTML = (s.log || []).slice().reverse().map((l) => `<div>${esc(l)}</div>`).join("") || `<span class="muted">Nothing printed yet.</span>`;
     $("#pr-stop").disabled = !s.monitor;
+    if ($("#pr-pro-note")) $("#pr-pro-note").textContent = s.pro?.note || "";
     this.printerMonitor();
   },
 

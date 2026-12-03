@@ -208,7 +208,16 @@ a new minor version adds features, a patch fixes them.
 - **COM2 on 122.800 at the start of a flight**, unless it's already there.
 - **The arrival's latest weather when the descent comes:** when ATC clears the descent (or the flight starts down),
   the destination's ATIS (the network's first) or METAR is fetched again, and the copilot reads its runway, wind,
-  visibility, ceiling, temperature and QNH for the FMS's PERF page.
+  visibility, ceiling, temperature and QNH for the FMS's PERF page, as the arrival briefing (the approach, minimums,
+  Vref and missed approach follow; not briefed again after).
+- **Cockpit printer Pro**, as in the SimBrief OFP Print app: free, 3 uses each of the OFP printed, the network check
+  and the ATIS/METAR lookup (counted by the license server for this PC); Pro, a one-time PayPal payment of €4.99 for
+  this PC for good, has them without a limit, plus the live check in flight and the arrival's weather printed at the
+  descent. Same PC code, server and price as the original app: a PC unlocked there is Pro here too, by itself. The
+  Printer page shows the PC's code, the PayPal button, "I've paid: check" (checked by itself every 20 s for five
+  minutes after paying) and a field for a key.
+- **The arrival's weather printed at the descent** (Pro): when ATC clears the descent (or the flight starts down), the
+  destination's ATIS (the network's first) or METAR is fetched fresh and printed, for the FMS's PERF page.
 - **Printer paper saver** (EFB > Printer): only the ATIS and METAR updates are printed, not the controllers coming on
   or going off.
 

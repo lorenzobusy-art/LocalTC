@@ -816,7 +816,12 @@ class WatchMixin:
         self.tod_weather_due, self.tod_weather_said = None, True
         if info is None:
             return
-        self._call(f"tod_wx:{icao}", ROUTINE, t, descent_weather_words(info, self._name(icao), icao), again_s=None)
+        latest = descent_weather_words(info, self._name(icao), icao)
+        if "approach" not in self.f.briefed:
+            # The arrival briefing, opening with the latest weather: it counts as the briefing, not said again after it.
+            self.briefing("approach", t, latest=latest)
+            return
+        self._call(f"tod_wx:{icao}", ROUTINE, t, latest, again_s=None)
 
     def _offer(self: Any, kind: str, value: str, until: float) -> Any:
         from localtc.crew.monitor import Offer

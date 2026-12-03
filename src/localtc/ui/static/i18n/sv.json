@@ -1776,5 +1776,21 @@
 "Paper saver: print only the ATIS updates, not the controllers'": "Pappersbesparing: skriv bara ut ATIS-uppdateringarna, inte flygledarnas",
 "Pressed, the readback owed goes out on the radio as if typed, as the Readback button on the ATC tab and the Live Map.": "Nedtryckt går den skyldiga readbacken ut på radion som om den skrivits, som Readback-knappen på ATC-fliken och Live Map.",
 "Readback key": "Readback-tangent",
-"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "Språkmodellen körs i Ollama, ett eget program som inte finns på den här datorn än. Installera Ollama också? (Utan det förstår LocalTC dig bara med sin grammatik; du kan installera det senare under Inställningar.)"
+"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "Språkmodellen körs i Ollama, ett eget program som inte finns på den här datorn än. Installera Ollama också? (Utan det förstår LocalTC dig bara med sin grammatik; du kan installera det senare under Inställningar.)",
+"Activate": "Aktivera",
+"After the first check, print only what changes (Pro)": "Efter första kontrollen, skriv bara ut det som ändras (Pro)",
+"Before paying, paste your PC's code into the PayPal payment's note: it ties the purchase to this computer.": "Klistra in datorns kod i PayPal-betalningens meddelande innan du betalar: den knyter köpet till den här datorn.",
+"Cockpit printer Pro (€{0}, once)": "Cockpitskrivare Pro ({0} €, en gång)",
+"Copied": "Kopierat",
+"Free: {0} uses each of the OFP printed, the network check and the ATIS/METAR lookup. Pro: those without a limit, the live check in flight (only what changes along the route printed: a controller on or off, a new ATIS) and the arrival's latest weather printed at the descent. One payment, for this PC for good.": "Gratis: {0} användningar var av OFP-utskrift, nätverkskontroll och ATIS/METAR-sökning. Pro: allt utan gräns, live-kontrollen under flygningen (bara det som ändras längs rutten skrivs ut: en flygledare som loggar in eller ut, en ny ATIS) och det senaste vädret på destinationen utskrivet vid nedstigningen. En betalning, för alltid på den här datorn.",
+"I've paid: check": "Jag har betalat: kontrollera",
+"Or a key you were sent": "Eller en nyckel du fått",
+"Pay €{0} with PayPal": "Betala {0} € med PayPal",
+"Payment not seen yet: checked again by itself for a few minutes.": "Betalningen syns inte än: kontrolleras igen automatiskt i några minuter.",
+"Pro unlocked on this PC. Thank you!": "Pro upplåst på den här datorn. Tack!",
+"That key isn't this PC's.": "Den nyckeln hör inte till den här datorn.",
+"The live check in flight is Pro: unlock it to carry on.": "Live-kontrollen under flygningen är Pro: lås upp den för att fortsätta.",
+"Unlocked on this PC. Thank you!": "Upplåst på den här datorn. Tack!",
+"You've used the 3 free uses of this: unlock Pro to carry on.": "Du har använt de 3 gratis användningarna: lås upp Pro för att fortsätta.",
+"Your PC's code:": "Din dators kod:"
 }

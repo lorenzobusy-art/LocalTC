@@ -980,6 +980,9 @@ class AppController:
             if isinstance(ev, AtcTransmission):
                 self._last_atc = ev
                 self.companion.on_event(ev)
+                self.printer.atc_said(ev.instruction_id)  # the descent: the arrival's weather printed
+            elif isinstance(ev, PhaseChanged) and ev.previous == "CRUISE" and ev.phase == "ARRIVAL":
+                self.printer.descent_started()  # down without LocalTC's clearance (the network's): printed all the same
             if isinstance(ev, RadioTuned) and ev.controller is None and not self.cfg.ground.enabled \
                 and not self._told_ramp_off and on_ramp(ev.frequency_mhz):
                 self._told_ramp_off = True

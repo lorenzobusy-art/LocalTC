@@ -1776,5 +1776,21 @@
 "Paper saver: print only the ATIS updates, not the controllers'": "Экономия бумаги: печатать только обновления ATIS, без обновлений диспетчеров",
 "Pressed, the readback owed goes out on the radio as if typed, as the Readback button on the ATC tab and the Live Map.": "При нажатии положенное подтверждение уходит в эфир, как набранное, как кнопка Readback на вкладке ATC и на Live Map.",
 "Readback key": "Клавиша подтверждения",
-"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "Языковая модель работает в Ollama, отдельной программе, которой на этом ПК ещё нет. Установить и Ollama? (Без неё LocalTC понимает вас только по своей грамматике; установить её можно позже в Настройках.)"
+"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "Языковая модель работает в Ollama, отдельной программе, которой на этом ПК ещё нет. Установить и Ollama? (Без неё LocalTC понимает вас только по своей грамматике; установить её можно позже в Настройках.)",
+"Activate": "Активировать",
+"After the first check, print only what changes (Pro)": "После первой проверки печатать только изменения (Pro)",
+"Before paying, paste your PC's code into the PayPal payment's note: it ties the purchase to this computer.": "Перед оплатой вставьте код вашего ПК в примечание к платежу PayPal: он привязывает покупку к этому компьютеру.",
+"Cockpit printer Pro (€{0}, once)": "Принтер кабины Pro ({0} €, один раз)",
+"Copied": "Скопировано",
+"Free: {0} uses each of the OFP printed, the network check and the ATIS/METAR lookup. Pro: those without a limit, the live check in flight (only what changes along the route printed: a controller on or off, a new ATIS) and the arrival's latest weather printed at the descent. One payment, for this PC for good.": "Бесплатно: по {0} раза печать OFP, проверка сети и поиск ATIS/METAR. Pro: всё без ограничений, проверка в полёте (печатается только то, что меняется по маршруту: диспетчер подключился или отключился, новый ATIS) и свежая погода аэропорта назначения, напечатанная при снижении. Один платёж, навсегда на этом ПК.",
+"I've paid: check": "Я оплатил: проверить",
+"Or a key you were sent": "Или полученный ключ",
+"Pay €{0} with PayPal": "Оплатить {0} € через PayPal",
+"Payment not seen yet: checked again by itself for a few minutes.": "Оплата ещё не видна: проверка повторится сама в течение нескольких минут.",
+"Pro unlocked on this PC. Thank you!": "Pro разблокирован на этом ПК. Спасибо!",
+"That key isn't this PC's.": "Этот ключ не для этого ПК.",
+"The live check in flight is Pro: unlock it to carry on.": "Проверка в полёте — функция Pro: разблокируйте, чтобы продолжить.",
+"Unlocked on this PC. Thank you!": "Разблокировано на этом ПК. Спасибо!",
+"You've used the 3 free uses of this: unlock Pro to carry on.": "Вы использовали 3 бесплатных раза: разблокируйте Pro, чтобы продолжить.",
+"Your PC's code:": "Код вашего ПК:"
 }

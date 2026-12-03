@@ -1776,5 +1776,21 @@
 "Paper saver: print only the ATIS updates, not the controllers'": "Papierbesparing: alleen de ATIS-updates printen, niet die van de verkeersleiders",
 "Pressed, the readback owed goes out on the radio as if typed, as the Readback button on the ATC tab and the Live Map.": "Ingedrukt gaat de verschuldigde readback de radio op alsof hij getypt is, zoals de Readback-knop op het ATC-tabblad en de Live Map.",
 "Readback key": "Readback-toets",
-"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "Het taalmodel draait in Ollama, een apart programma dat nog niet op deze pc staat. Ollama ook installeren? (Zonder begrijpt LocalTC je alleen met zijn grammatica; je kunt het later installeren via Instellingen.)"
+"The language model runs in Ollama, a program of its own that isn't on this PC yet. Install Ollama too? (Without it LocalTC understands you with its grammar only; you can install it later from Settings.)": "Het taalmodel draait in Ollama, een apart programma dat nog niet op deze pc staat. Ollama ook installeren? (Zonder begrijpt LocalTC je alleen met zijn grammatica; je kunt het later installeren via Instellingen.)",
+"Activate": "Activeren",
+"After the first check, print only what changes (Pro)": "Na de eerste controle alleen afdrukken wat verandert (Pro)",
+"Before paying, paste your PC's code into the PayPal payment's note: it ties the purchase to this computer.": "Plak vóór het betalen de code van je pc in de notitie van de PayPal-betaling: die koppelt de aankoop aan deze computer.",
+"Cockpit printer Pro (€{0}, once)": "Cockpitprinter Pro (€ {0}, eenmalig)",
+"Copied": "Gekopieerd",
+"Free: {0} uses each of the OFP printed, the network check and the ATIS/METAR lookup. Pro: those without a limit, the live check in flight (only what changes along the route printed: a controller on or off, a new ATIS) and the arrival's latest weather printed at the descent. One payment, for this PC for good.": "Gratis: elk {0} keer de OFP afdrukken, het netwerk controleren en ATIS/METAR opzoeken. Pro: alles zonder limiet, de live controle tijdens de vlucht (alleen wat langs de route verandert wordt afgedrukt: een verkeersleider die in- of uitlogt, een nieuwe ATIS) en het actuele weer op de bestemming, afgedrukt bij de daling. Eén betaling, voorgoed op deze pc.",
+"I've paid: check": "Ik heb betaald: controleren",
+"Or a key you were sent": "Of een ontvangen sleutel",
+"Pay €{0} with PayPal": "Betaal € {0} met PayPal",
+"Payment not seen yet: checked again by itself for a few minutes.": "Betaling nog niet gezien: wordt een paar minuten vanzelf opnieuw gecontroleerd.",
+"Pro unlocked on this PC. Thank you!": "Pro ontgrendeld op deze pc. Bedankt!",
+"That key isn't this PC's.": "Die sleutel hoort niet bij deze pc.",
+"The live check in flight is Pro: unlock it to carry on.": "De live controle tijdens de vlucht is Pro: ontgrendel die om verder te gaan.",
+"Unlocked on this PC. Thank you!": "Ontgrendeld op deze pc. Bedankt!",
+"You've used the 3 free uses of this: unlock Pro to carry on.": "Je hebt de 3 gratis keren gebruikt: ontgrendel Pro om verder te gaan.",
+"Your PC's code:": "Code van je pc:"
 }

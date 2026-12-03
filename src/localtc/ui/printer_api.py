@@ -1,5 +1,9 @@
 """The EFB's Printer page: the cockpit printer's routes, and the live check in flight (``printer.monitor``).
 
+Pro (``printer.license``, as the SimBrief OFP Print app): free, 3 uses each of the OFP printed, the network check and
+the ATIS/METAR lookup, counted by the license server for this PC; unlocked (one PayPal payment), those without a limit,
+the live check in flight and the arrival's weather printed at the descent.
+
 The OFP is SimBrief's whole one (``flightplan.fetch_simbrief_data``), kept in ``simbrief_ofp.json`` when its plan is
 saved as the flight's (New Flight: the one import, never another here). The live check starts with the flight (or the
 first network check) and stops at its end. The network is the ATC tab's (VATSIM or IVAO hybrid; Only LocalTC, or the integration off:
@@ -11,6 +15,7 @@ import logging
 import time
 from datetime import datetime
 
+from localtc.printer import license as lic
 from localtc.printer import network as net
 from localtc.printer import ofp as ofp_mod
 from localtc.printer.escpos import FEED_NORMAL, FEED_RECESSED, ReceiptBuilder
@@ -20,6 +25,9 @@ from localtc.ui.server import HttpError
 log = logging.getLogger(__name__)
 
 LOG_KEEP = 30
+PRO_WANTED = 402  # a free use refused: the page shows how to unlock Pro
+DESCENT_PRINT_WAIT_S = 8.0  # the arrival's weather printed this long after the descent (fetched fresh meanwhile)
+DESCENT_IDS = ("center.descend", "center.checkin_descend", "common.descend_now")  # the descent given (as the copilot's)
 
 
 class PrinterRoutes:
@@ -39,6 +47,12 @@ class PrinterRoutes:
         self._task: asyncio.Task | None = None
         self.log: list[str] = []
         self.message = ""
+        self.machine_id = lic.machine_id()
+        self.licensed = self._signature_ok(self.c.cfg.printer.license_signature) or \
+            self._signature_ok(lic.original_app_signature())  # bought for the SimBrief OFP Print app: Pro here too
+        self.pro_note = ""  # the last unlock check's answer, for the page
+        self._ofp_used = ""  # the OFP whose free use was taken (printed again: no second use)
+        self._descent_printed = False
 
     def routes(self) -> dict:
         get, post = "GET", "POST"
@@ -52,6 +66,8 @@ class PrinterRoutes:
             (post, "printer/print_search"): self.api_print_search,
             (post, "printer/test"): self.api_test,
             (post, "printer/monitor"): self.api_monitor,
+            (post, "printer/pro/check"): self.api_pro_check,
+            (post, "printer/pro/key"): self.api_pro_key,
         }
 
     # --- settings and state -----------------------------------------------------------------------------------
@@ -95,6 +111,8 @@ class PrinterRoutes:
                         "network": self.monitor_network} if self.monitor is not None else None,
             "log": self.log[-12:], "message": self.message, "sections": list(ofp_mod.SECTIONS),
             "plan_matches": self.matches_plan(),
+            "pro": {"licensed": self.licensed, "machine_id": self.machine_id, "price": lic.PRICE_EUR,
+                    "pay_url": lic.payment_url(), "free_uses": lic.FREE_USES, "note": self.pro_note},
         }
 
     def push(self) -> None:
@@ -118,6 +136,58 @@ class PrinterRoutes:
         self._note(f"{job}: printed on {self.cfg.printer}")
         return True
 
+    # --- Pro ------------------------------------------------------------------------------------------------------
+
+    def _signature_ok(self, signature: str) -> bool:
+        return bool(signature) and lic.verify(self.machine_id, signature)
+
+    async def _free_use(self, feature: str) -> None:
+        """Pro, or one of the free uses of ``feature`` left (the server counts them): else an error for the page."""
+        if self.licensed:
+            return
+        try:
+            answer = await asyncio.to_thread(lic.consume, self.machine_id, feature)
+        except lic.LicenseError as exc:
+            raise HttpError(503, f"Couldn't check the free uses left (an internet connection is needed): {exc}") from None
+        if answer.get("unlocked"):
+            self.licensed = True
+            return
+        if not answer.get("allowed"):
+            self._note(f"{feature}: the {lic.FREE_USES} free uses are used up")
+            raise HttpError(PRO_WANTED, f"You've used the {lic.FREE_USES} free uses of this: unlock Pro to carry on.")
+        self._note(f"{feature}: free use {answer.get('used', '?')} of {answer.get('limit', lic.FREE_USES)}")
+
+    async def _activate(self, signature: str) -> None:
+        self.licensed, self.pro_note = True, "Unlocked on this PC. Thank you!"
+        self._note("Pro unlocked")
+        try:
+            await self.c.api_save_settings({"settings": {"printer": {"license_signature": signature}}})
+        except Exception:  # noqa: BLE001 - kept for this run; the server answers again next time
+            log.warning("The printer's unlock couldn't be saved", exc_info=True)
+
+    async def api_pro_check(self, args: dict) -> dict:
+        """Paid? The server's signature for this PC once PayPal's payment is confirmed (the page asks every 20 s)."""
+        if not self.licensed:
+            try:
+                signature = await asyncio.to_thread(lic.check_unlock, self.machine_id)
+            except lic.LicenseError as exc:
+                self.pro_note = f"Couldn't check the unlock: {exc}"
+            else:
+                if signature and self._signature_ok(signature):
+                    await self._activate(signature)
+                else:
+                    self.pro_note = "Payment not seen yet: checked again by itself for a few minutes."
+        self.push()
+        return self.state()
+
+    async def api_pro_key(self, args: dict) -> dict:
+        signature = str(args.get("key", "")).strip()
+        if not self._signature_ok(signature):
+            raise HttpError(400, "That key isn't this PC's.")
+        await self._activate(signature)
+        self.push()
+        return self.state()
+
     # --- the OFP ----------------------------------------------------------------------------------------------
 
     async def ofp_imported(self, data: dict) -> None:
@@ -135,8 +205,25 @@ class PrinterRoutes:
         summary = ofp_mod.summary(data)
         self._note(f"OFP {summary['callsign']} {summary['origin']}-{summary['destination']} loaded")
         if self.cfg.auto_print and self.cfg.printer:
-            await asyncio.to_thread(self._print, self._ofp_receipt(), "OFP", quiet=True)
+            try:
+                await self._ofp_use()
+            except HttpError as exc:
+                self._note(f"OFP not printed: {exc}")
+            else:
+                await asyncio.to_thread(self._print, self._ofp_receipt(), "OFP", quiet=True)
         self.push()
+
+    def _ofp_id(self) -> str:
+        params = ofp_mod.section(self.ofp, "params") if self.ofp is not None else None
+        return str(ofp_mod.g(params, "request_id") or ofp_mod.g(params, "static_id")
+                   or ofp_mod.g(params, "time_generated")) if params is not None else ""
+
+    async def _ofp_use(self) -> None:
+        """The OFP printed: one free use for each OFP (printed again, the same one)."""
+        if self.licensed or (self._ofp_used and self._ofp_used == self._ofp_id()):
+            return
+        await self._free_use("ofp_import")
+        self._ofp_used = self._ofp_id()
 
     def _ofp_receipt(self) -> ReceiptBuilder:
         if self.ofp is None:
@@ -162,9 +249,10 @@ class PrinterRoutes:
         self.push()
 
     def flight_started(self) -> None:
-        """The flight under way with its OFP: the live check on from now, by itself, if it's on and not running yet.
-        With VATSIM or IVAO chosen, what's online along the route now is printed first (print at once on)."""
-        if self.cfg.live_updates and self.ofp is not None and self.monitor is None and self.matches_plan():
+        """The flight under way with its OFP: the live check on from now, by itself, if it's on and not running yet
+        (Pro). With VATSIM or IVAO chosen, what's online along the route now is printed first (print at once on)."""
+        self._descent_printed = False
+        if self.licensed and self.cfg.live_updates and self.ofp is not None and self.monitor is None and self.matches_plan():
             asyncio.ensure_future(self._first_check())
 
     async def _first_check(self) -> None:
@@ -189,6 +277,7 @@ class PrinterRoutes:
 
     async def api_print_ofp(self, args: dict) -> dict:
         receipt = self._ofp_receipt()
+        await self._ofp_use()
         await asyncio.to_thread(self._print, receipt, "OFP")
         self.push()
         return self.state()
@@ -245,6 +334,7 @@ class PrinterRoutes:
         live check (live updates on) and prints (auto print on)."""
         if self.ofp is None:
             raise HttpError(409, "no OFP yet: import the plan from SimBrief with New Flight")
+        await self._free_use("network_check")
         return await self._check(printing=True)
 
     async def _check(self, *, printing: bool) -> dict:
@@ -257,7 +347,7 @@ class PrinterRoutes:
         self.coverage, self.weather = found, list(weather.values())
         self.checked_at, self.checked_network = time.time(), network
         self._note(f"network checked ({network.upper() or 'none: METAR only'}): {len(found)} controllers on the route")
-        if self.cfg.live_updates and self.monitor is None:
+        if self.licensed and self.cfg.live_updates and self.monitor is None:
             self.start_monitor(found, {k: (v["source"], v["text"]) for k, v in weather.items()}, network)
         if printing and self.cfg.auto_print and self.cfg.printer:
             if self.cfg.paper_saver:  # the ATIS (or METAR) only
@@ -287,6 +377,8 @@ class PrinterRoutes:
         icao = str(args.get("icao", "")).strip().upper()
         if len(icao) != 4 or not icao.isalnum():
             raise HttpError(400, "an airport's ICAO code, four letters")
+        if not args.get("quiet") or not self.search or self.search.get("icao") != icao:
+            await self._free_use("metar_search")  # (the page's own refresh of the airport looked up: no new use)
         network = self.network()
 
         def look() -> dict | None:
@@ -313,6 +405,42 @@ class PrinterRoutes:
         await asyncio.to_thread(self._print, receipt, "ATIS/METAR")
         self.push()
         return self.state()
+
+    # --- the arrival's weather at the descent ------------------------------------------------------------------
+
+    def atc_said(self, instruction_id: str | None) -> None:
+        """ATC's transmission: the descent given, the arrival's latest weather printed (Pro, once a flight)."""
+        if instruction_id and (instruction_id.startswith(DESCENT_IDS[:2]) or instruction_id in DESCENT_IDS[2:]):
+            self.descent_started()
+
+    def descent_started(self) -> None:
+        if not self.licensed or self._descent_printed or self.ofp is None or not self.matches_plan():
+            return
+        self._descent_printed = True
+        asyncio.ensure_future(self._print_descent_weather())
+
+    async def _print_descent_weather(self, wait_s: float = DESCENT_PRINT_WAIT_S) -> None:
+        """The destination's ATIS (the network's first) or METAR, fresh, for the FMS's PERF page: the copilot reads it
+        as the arrival briefing meanwhile."""
+        await asyncio.sleep(wait_s)
+        dest = ofp_mod.route_codes(self.ofp)[1] if self.ofp is not None else ""
+        if not dest:
+            return
+        try:
+            _, weather = await asyncio.to_thread(self._look, self.network(), [(dest, "arrival")])
+        except Exception as exc:  # noqa: BLE001 - offline: nothing to print
+            self._note(f"arrival weather not fetched ({exc})")
+            return
+        entry = weather.get(dest)
+        if entry is None:
+            self._note(f"arrival weather: nothing found for {dest}")
+            return
+        self._note(f"descent: {dest} {entry['source']}")
+        if self.cfg.printer:
+            receipt = net.atis_update_receipt([(dest, entry["source"], entry["text"])], datetime.now().strftime("%H:%M:%S"),
+                                              **self._layout())
+            await asyncio.to_thread(self._print, receipt, f"{dest} for the descent", quiet=True)
+        self.push()
 
     # --- the live check ---------------------------------------------------------------------------------------
 
@@ -344,6 +472,8 @@ class PrinterRoutes:
         if args.get("on") is False or args.get("on") in ("0", "false"):
             self.stop_monitor("by the pilot")
         elif self.monitor is None:
+            if not self.licensed:
+                raise HttpError(PRO_WANTED, "The live check in flight is Pro: unlock it to carry on.")
             return await self.api_check({})  # the manual check starts it
         self.push()
         return self.state()
