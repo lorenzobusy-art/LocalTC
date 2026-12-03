@@ -1714,5 +1714,7 @@
 "Surface": "Покрытие",
 "These are the frequencies LocalTC's ATC uses here. Data:": "Эти частоты здесь использует УВД LocalTC. Данные:",
 "openAIP": "openAIP",
-"{0} m ({1} ft)": "{0} м ({1} фт)"
+"{0} m ({1} ft)": "{0} м ({1} фт)",
+"DIRECT {0} · then your route": "НАПРЯМУЮ {0} · затем ваш маршрут",
+"STAR {0} ({1})": "STAR {0} ({1})"
 }

@@ -170,8 +170,6 @@ def test_never_over_atc_but_safety_cuts_in():
 
 
 @pytest.mark.parametrize("verbosity, heard", [("quiet", 0), ("standard", 1), ("chatty", 1)])
-
-
 def test_verbosity(verbosity, heard):
     engine = FakeEngine()
     engine.clear("landing")
@@ -650,3 +648,15 @@ def test_an_engine_reading_stopped_for_a_second_isnt_a_failure():
     assert not [w for w in said(out) if "Engine failure" in w]
     out = pm.observe(systems(20, engines_running=0, piston=True)) + fly(pm, [air(21 + i) for i in range(8)])
     assert "Engine failure!" in said(out)  # (no further systems reading: the sim sends them only on a change)
+
+
+def test_the_flaps_just_set_are_confirmed_not_the_next_ones():
+    """Setting a notch got "speed checked for flaps" and the next notch's name."""
+    pm = crew()
+    pm.observe(PhaseChanged(t=0.5, previous="ARRIVAL", phase="APPROACH"))
+    pm.observe(systems(0.6, flaps_positions=4))
+    descent = dict(on_ground=False, gear_down=False, vs_fpm=-700, ias_kt=170, alt_agl_ft=3000)
+    out = fly(pm, [own(1 + i, flaps_index=1, **descent) for i in range(4)])
+    assert not [w for w in said(out) if "flaps" in w.lower()]  # (as found: nothing set)
+    out = fly(pm, [own(5 + i, flaps_index=2, **descent) for i in range(4)])
+    assert "Speed checked, flaps 2." in said(out), said(out)

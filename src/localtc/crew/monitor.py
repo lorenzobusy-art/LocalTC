@@ -141,6 +141,9 @@ DOORS_DUE_S = 5 * 60  # this long before off-block: said
 LATE_CALLS = ((60, "An hour"), (30, "Half an hour"), (15, "Fifteen minutes"), (5, "Five minutes"))  # how late: said, once each
 
 
+FLAPS_SETTLED_S = 2.0  # the flap lever this long in a detent: set (a quick run from 3 to full says only full)
+
+
 @dataclass
 class Call:
     key: str
@@ -1367,10 +1370,26 @@ class Monitor(WatchMixin):
         if self.phase in ("APPROACH", "LANDING") and own.vs_fpm < 0:
             positions = self.c.flap_positions
             flaps = self.c.flaps_index
-            nxt = flaps + 1 if flaps is not None else positions + 1
-            vfe = p.vfe_for(nxt) if nxt <= positions else 0
-            if vfe and own.ias_kt < vfe - 5 and agl < 6000 and t - self.commanded.get("flaps", -1e9) > 20:
-                self._call(f"flaps_ext:{n}:{nxt}", ROUTINE, t, f"Speed checked for flaps {self._flaps(nxt)}.")
+            # The flaps the pilot has just set, confirmed as a PM does on "flaps 2": "Speed checked, flaps 2" (or not:
+            # over its speed). It named the next one before, said when the speed allowed it, which sounded like a
+            # wrong answer to the flaps just set.
+            if flaps is not None:
+                seen = getattr(self, "_flaps_seen", None)
+                if seen is None:
+                    self._flaps_seen, self._flaps_said = (flaps, t), flaps  # (as found: nothing was set)
+                elif seen[0] != flaps:
+                    self._flaps_seen = (flaps, t)
+                elif t - seen[1] >= FLAPS_SETTLED_S and flaps > getattr(self, "_flaps_said", 0) and 0 < flaps <= positions \
+                        and t - self.commanded.get("flaps", -1e9) > 20:
+                    self._flaps_said = flaps
+                    vfe = p.vfe_for(flaps)
+                    if vfe and own.ias_kt > vfe + 3:
+                        self._call(f"flaps_fast:{n}:{flaps}", SAFETY, t, f"Speed! {round(own.ias_kt)} knots, flaps {self._flaps(flaps)} "
+                                   f"limit {round(vfe)}.")
+                    else:
+                        self._call(f"flaps_set:{n}:{flaps}", ROUTINE, t, f"Speed checked, flaps {self._flaps(flaps)}.")
+                if flaps < getattr(self, "_flaps_said", 0):
+                    self._flaps_said = flaps  # (taken back: the next one set is said again)
             if own.gear_down is False and prev_agl > 2000 >= agl:
                 self._call(f"gear_prompt:{n}", ROUTINE, t, "Two thousand. Gear down?")
             if own.gear_down and flaps is not None and flaps >= p.landing_index(positions) and agl < 3000:

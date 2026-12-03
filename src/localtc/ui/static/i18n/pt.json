@@ -1714,5 +1714,7 @@
 "Surface": "Superfície",
 "These are the frequencies LocalTC's ATC uses here. Data:": "São as frequências que o ATC do LocalTC usa aqui. Dados:",
 "openAIP": "openAIP",
-"{0} m ({1} ft)": "{0} m ({1} ft)"
+"{0} m ({1} ft)": "{0} m ({1} ft)",
+"DIRECT {0} · then your route": "DIRETO {0} · depois a sua rota",
+"STAR {0} ({1})": "STAR {0} ({1})"
 }

@@ -357,8 +357,11 @@ def test_turned_back_in_the_cruise_no_direct_to_a_fix_behind_and_asked_for_inten
     assert points[engine._next_fix(back, points)][0] != "ALPHA"  # turned round: ALPHA is ahead, but long flown
     off = _own(engine, 70.0, lat=48.5, lon=-117.0, hdg_true=250.0, on_ground=False, alt=36000.0)  # 100 miles north
     engine.state.aircraft = off
+    assert not engine._off_course(off, CENTER)  # (off for a while first: not a turn's swing)
+    off = _own(engine, 70.0 + 91, lat=48.5, lon=-117.0, hdg_true=250.0, on_ground=False, alt=36000.0)
+    engine.state.aircraft = off
     assert engine._off_course(off, CENTER)
-    assert engine._scheduled[-1].instruction_id == "center.off_course"
+    assert engine._scheduled[-1].instruction_id == "center.off_course"  # (no fix of the route ahead: intentions)
     assert not engine._off_course(off, CENTER)  # (not again straight away)
 
 

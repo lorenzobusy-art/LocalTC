@@ -1714,5 +1714,7 @@
 "Surface": "Belag",
 "These are the frequencies LocalTC's ATC uses here. Data:": "Diese Frequenzen verwendet LocalTCs ATC hier. Daten:",
 "openAIP": "openAIP",
-"{0} m ({1} ft)": "{0} m ({1} ft)"
+"{0} m ({1} ft)": "{0} m ({1} ft)",
+"DIRECT {0} · then your route": "DIREKT {0} · dann Ihre Route",
+"STAR {0} ({1})": "STAR {0} ({1})"
 }

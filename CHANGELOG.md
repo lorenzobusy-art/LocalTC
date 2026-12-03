@@ -7,6 +7,12 @@ a new minor version adds features, a patch fixes them.
 ## [0.6.1] - Upcoming
 
 ### Added
+- **Every direct on the Live Map:** a direct asked for, a shortcut or a way back to the route is drawn from where it was
+  given to its fix, labelled "DIRECT KPT · then your route", gone once the fix is passed or another direct replaces it.
+  A STAR ATC changes (another runway: Fiumicino's ELKA3C for the plan's ELKA3A) is drawn in its own colour, labelled
+  "STAR ELKA3C (was ELKA3A, for runway 34R)".
+- **The map's zoom follows the flight:** with Follow on, close in on the ground (the taxiways from the stand to the
+  holding point and back), out to the route once airborne; a zoom of your own stays until that changes.
 - **The airports' real frequencies, from openAIP:** with your openAIP key (Settings > Real-world data, free), ATC works
   each airport's real tower, ground, delivery, approach, departure and ATIS frequencies in place of the sim's, which
   are often old or rounded ("Malpensa Planning Tower 120.9" and Fiumicino's 118.705, where the charts, ChartFox and
@@ -207,6 +213,21 @@ a new minor version adds features, a patch fixes them.
   of your call contradicts your words and the script has one that fits, the script's is used, not a second try.
 
 ### Fixed
+- **The callsign is no fix:** "direct to Itarrow 1128" (a readback with the fix cut out) sounded like IDOVI, 400 miles
+  down the route, and the flight was cleared there. Now "say again".
+- **Off the route, brought back to it:** after a direct to the SID's last fix the flight flew on 20 miles off its route
+  for half an hour and nobody said a word. In the climb (above 10,000 ft) and the cruise, 12 miles off the route or the
+  direct given for a minute and a half: "proceed direct" the route's next fix, "you're 15 miles off your route" (never
+  a fix already flown past: then "say intentions").
+- **A shortcut goes on from the direct being flown:** "direct KPT, saves 20 miles" came to a flight cleared direct to a
+  fix beyond KPT; the miles saved are counted from where the flight is going. Any direct now moves the route on from its
+  fix.
+- **The flaps just set are confirmed:** "speed checked, flaps 2" once the lever is in 2 (or "Speed!" over its limit);
+  it was said when the speed allowed the next notch, naming that one, which sounded like the wrong answer.
+- **No runway exit that turns back:** the tower gave the first taxiway off the runway, often a high-speed exit for the
+  other direction, turning back against the landing; those are never given now.
+- **"Brussels Approach", not "Brussels Arr Approach":** "ARR" and "INFO" in a frequency's name (openAIP's) are no part
+  of the station's.
 - **The copilot reads back what ATC said:** "descend FL140" over Europe was read back "descend to one four thousand",
   the readback (and the silent readback's words) worded as in the US; the flight went below FL140. Now worded where
   the controller is.

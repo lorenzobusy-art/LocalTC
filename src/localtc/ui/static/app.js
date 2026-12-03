@@ -3177,7 +3177,17 @@ const MapView = {
     const min = ops && ops.minimum_altitude_ft;
     $("#map-mva").textContent = min ? `MIN ALT ${Number(min).toLocaleString()}` : "";
   },
+  /* Following the aircraft, the zoom goes with what it's doing: close in on the ground (the taxiways to follow, from the
+     stand to the holding point and back), out to the route once airborne. Only when that changes: a zoom of the
+     pilot's own stays until then. */
+  zoomFor(o) {
+    const where = o.ground ? "ground" : "air";
+    if (where === this.zoomedFor) return;
+    this.zoomedFor = where;
+    this.map.setZoom(where === "ground" ? 16 : 9, { animate: false });
+  },
   setFollow(on) {
+    this.zoomedFor = null;  // (followed again: the zoom for where it is)
     this.follow = on;
     $("#map-follow").setAttribute("aria-pressed", String(on));
     if (on && S.own) this.map.panTo([S.own.lat, S.own.lon]);
@@ -3205,6 +3215,7 @@ const MapView = {
     const icon = L.divIcon({ className: "own-icon", html: `<div style="transform:rotate(${o.hdg}deg)">${AtcMap.PLANE(AtcMap.COLOURS.own, 30, kind)}</div>`, iconSize: [30, 30], iconAnchor: [15, 15] });
     if (!this.ownMarker) { this.ownMarker = L.marker(at, { icon, zIndexOffset: 1000 }).addTo(this.map); this.map.setView(at, 11); }
     else { this.ownMarker.setLatLng(at); this.ownMarker.setIcon(icon); }
+    if (this.follow) this.zoomFor(o);
     if (this.follow) this.map.panTo(at, { animate: false });
     this.weather();
     $("#map-info").textContent = `${o.alt.toLocaleString()} ft  ${o.gs} kt  HDG ${String(o.hdg_mag).padStart(3, "0")}  VS ${o.vs > 0 ? "+" : ""}${o.vs}`;

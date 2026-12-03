@@ -112,7 +112,7 @@ from localtc.atc_core.conditions import BEHIND_LANDING_NM, CROSS_HOLD_NM, EXPEDI
     WAKE_DEPARTURE_S, ConditionBook, ConditionsMixin
 from localtc.atc_core.holding import HoldsMixin
 from localtc.atc_core.gate_requests import GateRequestsMixin
-from localtc.atc_core.routing import RoutingMixin, hazards_from
+from localtc.atc_core.routing import Amendment, RoutingMixin, hazards_from
 from localtc.atc_core.terrain import TerrainModel
 from localtc.atc_core.weather import (
     AtisBoard,
@@ -5316,6 +5316,10 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if not self._airborne_controller(facility, own) or "approach" in st.clearances:
             self._schedule(t, "common.unable", {}, facility)
             return
+        callsign_words = {w.lower() for w in speech.callsign_display(self._callsign()).split() if w.isalpha()} \
+            if self._callsign() is not None else set()
+        if fix and set(str(fix).lower().split()) <= callsign_words | {"to", "the"}:
+            fix = None  # "Direct to Itarrow 1128": the callsign, no fix (it sounded like IDOVI, 400 miles down the route)
         if not fix:
             self._schedule(t, "common.say_again", {}, facility)
             return
@@ -5347,6 +5351,22 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                 a.state = "done"
                 self._ops_changed = True
         self._schedule(t, "common.direct", {"fix": str(fix)}, facility)
+
+    def _direct_amendment(self, t: float, fix: str, points: list, note: Phrase | None) -> None:
+        """Every direct, for the maps: a line from here to the fix, and the route on from it (a direct asked for left
+        the map's route as filed). The one before it, to another fix, is over."""
+        own = self.state.aircraft
+        for a in self.amendments:
+            if a.state == "active" and a.kind in ("direct", "shortcut") and a.fix.upper() != fix:
+                a.state = "done"
+        if any(a.state == "active" and a.kind in ("direct", "shortcut") and a.fix.upper() == fix for a in self.amendments):
+            return  # (the shortcut's own, just made)
+        to = next(((lat, lon) for ident, lat, lon in points if ident.upper() == fix), None)
+        if own is None or to is None:
+            return
+        self.amendments.append(Amendment("direct", t, fix=fix, reason=note.display if note is not None else "then your route",
+                                         line=[(own.lat, own.lon), to]))
+        self._ops_changed = True
 
     def _known_fixes(self) -> set[str]:
         """The fixes this flight knows: its route's, its departure's and arrival's, the destination's approaches'."""
@@ -7514,6 +7534,11 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                                          f"the {chosen.name} instead" if chosen is not None else "vectors, no STAR")
         self.route = Route(tuple(head + new + tail))
         self.cfg = replace(self.cfg, star=chosen.name if chosen is not None else "")
+        if chosen is not None and len(new) >= 2:
+            # For the maps: the arrival to fly now, not the filed one (Fiumicino's ELKA3C for 34R, the plan's ELKA3A).
+            self.amendments.append(Amendment("star", self._t, fix=chosen.name, reason=f"was {filed}, for runway {runway}",
+                                             line=[(f.lat, f.lon) for f in new]))
+            self._ops_changed = True
         self._route_reached = 0 if not hasattr(self, "_route_reached") else min(self._route_reached, len(head))
 
     def _star_floor(self) -> int | None:
@@ -7922,6 +7947,15 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
     ) -> None:
         if instruction_id == "common.direct" and slots.get("fix"):
             self._direct_fix = str(slots["fix"]).upper()  # the route from there on is the flight's now
+            own = self.state.aircraft
+            self._direct_from = (own.lat, own.lon) if own is not None else None  # its leg: from here to the fix
+            points = self._route_points()
+            idents = [p[0].upper() for p in points]
+            if self._direct_fix in idents:
+                # The fixes before it are passed by: the route's progress goes on from it (and the off-route check
+                # measures from the direct's leg and the route after it).
+                self._route_reached = max(getattr(self, "_route_reached", 0), idents.index(self._direct_fix) - 1)
+            self._direct_amendment(t, self._direct_fix, points, note)
         if handoff_to is not None and self.cfg.online_network and "frequency" in slots \
                 and (online := self._online_for(handoff_to)) is not None:
             # The next airspace is the network's: "contact Milano Radar 126.750", where they are. The controller says

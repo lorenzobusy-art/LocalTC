@@ -35,7 +35,9 @@ SHORTCUT_EVERY_S = 1800.0
 SHORTCUT_MIN_FIXES = 2  # the fix skipped to is at least this many down the route
 HAZARD_AHEAD_NM = 150.0  # hazards on the route this far ahead are told
 FIX_REACHED_NM = 20.0  # this close to one of the route's fixes in the air: reached, the route's progress past it
-OFF_COURSE_NM = 30.0  # this far off the route in the cruise, nothing given to explain it: "say intentions"
+OFF_COURSE_NM = 12.0  # this far off the route (or the direct given), nothing to explain it: brought back to it
+OFF_COURSE_FOR_S = 90.0  # ... for this long
+OFF_COURSE_CLIMB_FT = 10000.0  # in the climb, above this (the SID's own turns below it)
 OFF_COURSE_AGAIN_S = 600.0
 OFF_COURSE_MAX = 3  # times one controller asks
 HAZARD_LEVEL_MARGIN_FT = 2000
@@ -97,7 +99,7 @@ class Hazard:
 
 @dataclass
 class Amendment:
-    kind: str  # shortcut, deviation, reroute, crossing
+    kind: str  # shortcut, direct (any other "proceed direct"), star (another arrival), deviation, reroute, crossing
     issued_t: float
     fix: str = ""
     heading: int | None = None
@@ -164,6 +166,8 @@ class RoutingMixin:
             ahead = abs(((_bearing(own.lat, own.lon, lat, lon) - own.hdg_true + 540) % 360) - 180) < 100
             if ahead and d < best_d:
                 best, best_d = i, d
+        if best is not None and not own.on_ground:
+            self._next_seen = max(getattr(self, "_next_seen", -1), best)  # the furthest of the route had ahead
         return best if best is None or best >= floor else None
 
     def _track_route(self, own: OwnshipState, points: list[tuple[str, float, float]] | None = None) -> int:
@@ -188,25 +192,54 @@ class RoutingMixin:
         legs = points[floor:]
         if len(legs) < 2:
             return None
-        return min(_leg_nm(own.lat, own.lon, a[1], a[2], b[1], b[2]) for a, b in zip(legs, legs[1:]))
+        off = min(_leg_nm(own.lat, own.lon, a[1], a[2], b[1], b[2]) for a, b in zip(legs, legs[1:]))
+        direct, start = getattr(self, "_direct_fix", None), getattr(self, "_direct_from", None)
+        to = next((p for p in legs if p[0].upper() == direct), None) if direct and start else None
+        if to is not None:  # on a direct: its leg is the route too
+            off = min(off, _leg_nm(own.lat, own.lon, start[0], start[1], to[1], to[2]))
+        return off
 
     def _off_course(self, own: OwnshipState, facility: "Facility") -> bool:
-        """In the cruise, well off the route with nothing given to explain it (no heading, direct, deviation or
-        reroute): "say intentions", and again every ``OFF_COURSE_AGAIN_S`` while it stays off."""
+        """Off the route (or the direct given) with nothing to explain it (no heading, deviation or reroute), in the
+        cruise or the climb above the SID: brought back with a direct to the route's next fix, the reason said ("you're
+        15 miles off your route"); "say intentions" where there's none to give, and again every
+        ``OFF_COURSE_AGAIN_S`` while it stays off. After a direct to the SID's last fix the flight flew on, 20 miles
+        off its route for half an hour, and nobody said a word."""
         st, t = self.state, own.t
-        if facility.controller != "center" or st.pending is not None or P(st.phase) is not P.CRUISE or self._vfr \
+        phase = P(st.phase) if st.phase else None
+        climbing_out = phase is P.DEPARTURE and own.alt_indicated_ft >= OFF_COURSE_CLIMB_FT
+        if facility.controller not in ("center", "departure") or st.pending is not None \
+                or not (phase is P.CRUISE or climbing_out) or self._vfr \
                 or st.assignments.heading is not None or self._holding() or self.diversion.target is not None \
-                or any(a.state == "active" for a in self.amendments) \
+                or any(a.state == "active" and a.kind not in ("shortcut", "direct", "star") for a in self.amendments) \
                 or t - getattr(self, "_off_course_t", -math.inf) < OFF_COURSE_AGAIN_S:
+            self._off_since = None
             return False
         off = self._off_route_nm(own)
         if off is None or off < OFF_COURSE_NM:
+            self._off_since = None
             return False
+        since = getattr(self, "_off_since", None)
+        if since is None:
+            self._off_since = t
+            return False
+        if t - since < OFF_COURSE_FOR_S:
+            return False  # (off for a while, not a turn's swing)
         told = self.__dict__.setdefault("_off_course_told", {})
         if told.get(facility.station, 0) >= OFF_COURSE_MAX:
             return False  # asked three times, nothing heard: left (it went on for hours)
         told[facility.station] = told.get(facility.station, 0) + 1
-        self._off_course_t = t
+        self._off_course_t, self._off_since = t, None
+        seen = getattr(self, "_next_seen", -1)  # (before this look: a turned-back flight's "next" is one it's passed)
+        points = self._route_points()
+        i = self._next_fix(own, points)
+        dest = (st.flight.destination or "").upper()
+        if i is not None and i >= seen and points[i][0].upper() not in (dest, "TOC", "TOD") \
+                and self._star_start_ok(points[i][0]):
+            n = int(round(off))
+            why = Phrase(f"you're {n} miles off your route", f"you're {speech.miles(n)} miles off your route")
+            self._schedule(t, "common.direct", {"fix": points[i][0]}, facility, delay=False, note=why)
+            return True
         self._schedule(t, "center.off_course", {"distance": int(round(off))}, facility, delay=False,
                        expects_readback=False)
         return True
@@ -240,6 +273,12 @@ class RoutingMixin:
         i = self._next_fix(own, points)
         if i is None:
             return False
+        idents = [p[0].upper() for p in points]
+        direct = getattr(self, "_direct_fix", None)
+        if direct in idents and idents.index(direct) > i:
+            # On a direct further down the route: where the flight is going, and the miles saved from that way (a
+            # "direct KPT, saves 20 miles" behind the IDOVI the flight was cleared to).
+            i = idents.index(direct)
         level = st.assignments.altitude_ft or own.alt_indicated_ft
         best = None
         # Never the destination itself (SimBrief's route ends with it, as the STAR's last fix: "cleared direct KDEN"
@@ -403,6 +442,14 @@ class RoutingMixin:
         """A reroute's way clear to its fix: "proceed direct"; a deviation going on a long time: asked about."""
         t = own.t
         for a in [a for a in self.amendments if a.state == "active"]:
+            if a.kind in ("direct", "shortcut") and a.fix and self._fix_passed(own, a.fix):
+                a.state = "done"  # there: the route on from it (the map's line goes)
+                self._ops_changed = True
+                continue
+            if a.kind == "star" and own.on_ground:
+                a.state = "done"
+                self._ops_changed = True
+                continue
             if a.kind == "reroute" and self._being_vectored(own):
                 a.state = "cancelled"  # approach has it: no "proceed direct" after the approach clearance
                 self._ops_changed = True

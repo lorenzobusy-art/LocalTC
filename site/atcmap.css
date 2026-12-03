@@ -98,3 +98,4 @@
 .notam-tip { font-size: 11px; margin-top: 3px; }
 .notam-tip.atc { border-left: 3px solid #ff9f1c; padding-left: 4px; }
 .sw-twy-closed { background: repeating-linear-gradient(90deg, #ff4d4d 0 6px, transparent 6px 10px); height: 4px; margin-top: 3px; }
+.zone-label.route-change { color: #f3b6ea; font-weight: 700; }

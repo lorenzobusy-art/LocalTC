@@ -426,9 +426,17 @@ const AtcMap = (() => {
     }
     for (const a of ops.routing || []) {
       if (a.state !== "active" || !a.line || a.line.length < 2) continue;
-      const style = { shortcut: ["#e978d6", "6 6"], reroute: ["#ff9f1c", "8 5"], deviation: ["#e2574c", "2 6"] }[a.kind] || ["#e9d38a", "4 4"];
-      L.polyline(chain(a.line), { color: style[0], weight: 2.4, dashArray: style[1] }).addTo(layer)
-        .bindTooltip(`${a.kind === "shortcut" ? "Direct" : a.kind === "reroute" ? "Vectors around" : "Deviation"} ${esc(a.fix || "")}: ${esc(a.reason || "")}`, { sticky: true });
+      const style = { shortcut: ["#e978d6", "6 6"], direct: ["#e978d6", "6 6"], star: ["#7fd1ff", "10 4"], reroute: ["#ff9f1c", "8 5"],
+        deviation: ["#e2574c", "2 6"] }[a.kind] || ["#e9d38a", "4 4"];
+      const what = { shortcut: "Direct", direct: "Direct", star: "Arrival", reroute: "Vectors around" }[a.kind] || "Deviation";
+      L.polyline(chain(a.line), { color: style[0], weight: a.kind === "star" ? 3 : 2.4, dashArray: style[1] }).addTo(layer)
+        .bindTooltip(`${what} ${esc(a.fix || "")}: ${esc(a.reason || "")}`, { sticky: true });
+      // What ATC gave, and what's expected after it, at a glance: "DIRECT KPT · then your route", "STAR ELKA3C (was ELKA3A)".
+      const end = a.kind === "star" ? a.line[0] : a.line[a.line.length - 1];
+      const label = a.kind === "star" ? `STAR ${esc(a.fix)} (${esc(a.reason || "")})`
+        : ["shortcut", "direct"].includes(a.kind) ? `DIRECT ${esc(a.fix)} · then your route` : "";
+      if (label) L.marker(at(end[0], end[1]), { icon: L.divIcon({ className: "", html: `<div class="zone-label route-change" data-rank="90">${label}</div>`,
+        iconSize: [0, 0] }), interactive: false, keyboard: false }).addTo(layer);
     }
   }
 

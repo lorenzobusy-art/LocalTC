@@ -34,7 +34,8 @@ def north_american(icao: str) -> bool:
     return icao[:1] in CLEARANCE_NAMED or icao[:2] in FAA_CARIBBEAN
 # A sector of the facility, not its callsign ("DUBAI ARRIVALS NORTH" is Dubai Approach), after the name's first word
 # (North Las Vegas is a name)
-SECTOR_WORDS = {"NORTH", "SOUTH", "EAST", "WEST", "VFR", "IFR", "ARRIVAL", "ARRIVALS", "DEPARTURES", "FINAL", "DIRECTOR",
+SECTOR_WORDS = {"NORTH", "SOUTH", "EAST", "WEST", "VFR", "IFR", "ARRIVAL", "ARRIVALS", "ARR", "DEPARTURES", "FINAL", "DIRECTOR",
+                "INFO", "INFORMATION",
                 "LOW", "HIGH", "SECTOR", "POSITION"}
 
 

@@ -42,6 +42,7 @@ class _Edge:
 TURN_AROUND_M = 1500.0  # what starting behind the aircraft costs: a long way round is better than a U-turn
 CLOSED_PENALTY = 100.0  # a closed taxiway (the ATIS's notice) is used only where there's no other way
 OFF_VIA_PENALTY = 25.0  # a route given by name (an online controller's "via M, C, H, GE"): other taxiways only to join it
+REVERSE_EXIT_COS = math.cos(math.radians(105.0))  # an exit turning back more than this from the landing direction
 TAXIWAY_CHANGE_M = 150.0  # going onto another taxiway costs this much more taxiing: a few taxiways, each followed
 
 
@@ -235,8 +236,10 @@ class TaxiGraph:
                 if edge.runway or not edge.name or self._on_runway(edge.to):
                     continue
                 vx, vy = self.positions[edge.to][0] - nx, self.positions[edge.to][1] - ny
+                cos = (vx * hx + vy * hy) / (math.hypot(vx, vy) or 1.0)
+                if cos < REVERSE_EXIT_COS:
+                    continue  # a high-speed exit for the other way, turning back against the landing: never given
                 if gs_kt:
-                    cos = (vx * hx + vy * hy) / (math.hypot(vx, vy) or 1.0)
                     turn_kt = FAST_EXIT_KT if cos > math.cos(math.radians(FAST_EXIT_DEG)) else SQUARE_EXIT_KT
                     v, v_exit = gs_kt * 0.5144, turn_kt * 0.5144
                     if along < max(0.0, v * v - v_exit * v_exit) / (2 * ROLLOUT_DECEL_MS2):
