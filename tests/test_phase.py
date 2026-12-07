@@ -86,6 +86,19 @@ def test_a_u_turn_onto_the_runway_at_30_knots_is_not_a_takeoff_roll():
     assert [p for _, p in run(det, ticks)] == [P.TAXI_OUT]
 
 
+def test_taxiing_fast_along_a_runway_is_not_a_takeoff_roll():
+    """Venice: along 04L at 30 to 40 knots, gaining under a knot a second, was a takeoff roll without a clearance. A
+    takeoff from the same speed picks up several knots a second."""
+    det = PhaseDetector()
+    ticks = [own(0, gs_kt=10), own(1, gs_kt=12)]
+    ticks += [own(2 + i * 0.5, gs_kt=min(40.0, 20 + 0.35 * i), on_runway=True) for i in range(120)]
+    assert [p for _, p in run(det, ticks)] == [P.TAXI_OUT]
+    rolling = PhaseDetector()
+    ticks = [own(0, gs_kt=10), own(1, gs_kt=12)] + [own(2 + i * 0.5, gs_kt=20, on_runway=True) for i in range(10)]
+    ticks += [own(7 + i * 0.5, gs_kt=20 + 1.5 * i, on_runway=True) for i in range(10)]
+    assert [p for _, p in run(rolling, ticks)] == [P.TAXI_OUT, P.TAKEOFF]
+
+
 def test_moved_at_the_gate_faster_than_any_taxi_is_not_the_taxi():
     """GSX moved an A350 at its gate in jumps "at 245 knots": not taxiing (nor "watch the speed, 234 knots")."""
     det = PhaseDetector()

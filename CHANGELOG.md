@@ -285,6 +285,14 @@ a new minor version adds features, a patch fixes them.
   Ollama, the language model's engine (`-Ollama` / `-NoOllama` answer for the script).
 
 ### Fixed
+- **"Ready for push and start" answered with the taxi:** the language model read it as ready for departure, and ground
+  gave the taxi with no push. A call that asks for the push is never read as ready for departure or for the taxi
+  (a push called complete, ready to taxi, still is).
+- **"Left turn approved" for a call that asked no turn:** "runway to the left, fully ready for departure" was taken
+  for a turn request. A turn asked for has to say "turn".
+- **Taxiing fast along a runway was a takeoff roll without a clearance:** along a runway at 30 to 40 knots, gaining
+  under a knot a second, counted as the takeoff roll. A takeoff roll now has to be picking up speed as one does (or be
+  past 50 knots).
 - **Taxied to the wrong end of the runway:** at an airport whose scenery tags the holding points by a runway's start to
   the parallel one (Venice's 04R: A and B tagged 04L/22R, only J at 22L's end tagged 04R), the taxi went the whole
   runway's length to J. The holding points at the runway's own threshold are used now.

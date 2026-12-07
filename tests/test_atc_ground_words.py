@@ -52,3 +52,19 @@ def test_a_plan_filed_with_the_flight_under_way_is_atcs_from_then_on():
     assert engine.state.flight.destination == "KLAS" and engine.state.flight.cruise_ft == 37000
     assert engine.cfg.star == "COKTL4" and engine.tracker.context_builder.destination == "KLAS"
     assert engine.tracker.detector.cruise_ft == 37000 and str(engine.state.flight.callsign.ident) == "FFT4204"
+
+
+def test_push_and_start_is_never_ready_for_departure_or_taxi():
+    """ "Ground, Itarrow 1128 ready for push and start" read by the model as ready for departure: ground gave the taxi
+    with no push. A push called complete and ready for the taxi still is ready to taxi."""
+    said = normalize("Ground Itarrow 1128 ready for push and start.")
+    assert missing_cue("ready_for_departure", said) and missing_cue("ready_to_taxi", said)
+    assert missing_cue("request_pushback", said) is None
+    assert missing_cue("ready_to_taxi", normalize("Pushback complete, ready to taxi, Itarrow 1128.")) is None
+
+
+def test_a_runway_to_the_left_is_no_turn_asked_for():
+    """ "Runway to the left, fully ready for departure" got "left turn approved" from the tower."""
+    said = normalize("I don't want to wait with you approaching holding point Juliet. Runway to the left. Fully ready for departure.")
+    assert missing_cue("request_turn", said)
+    assert missing_cue("request_turn", normalize("Holding short 04R, ready, request left turn out.")) is None

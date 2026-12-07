@@ -6,6 +6,7 @@ noisy data doesn't flip phases and replays are deterministic.
 """
 
 import enum
+from collections import deque
 
 import msgspec
 
@@ -33,6 +34,12 @@ MIN_JUMP_S = 1.0  # a position jump is measured over at least this long
 LEAVE_HOLD_M = 25.0  # farther than this from the runway than the aircraft has been since holding: it's taxiing away
 PUSH_AGAIN_MARGIN_KT = 1.0  # pushed and stopped: this much over "stopped" before it counts as moving again
 ROLL_TURN_DPS = 2.5  # turning faster than this (degrees a second) isn't a takeoff roll
+# A takeoff roll picks up speed: under ROLL_ACCEL_KT_S (knots a second, over the last ROLL_ACCEL_WINDOW_S) it's a taxi,
+# however fast, until ROLL_SURE_KT, which no taxi reaches. Taxiing along Venice's 04L at 30 to 40 knots, gaining under
+# a knot a second, was taken for a takeoff roll without a clearance.
+ROLL_ACCEL_KT_S = 1.2
+ROLL_ACCEL_WINDOW_S = 4.0
+ROLL_SURE_KT = 50.0
 ALIGNED_MAX_AGL_FT = 10000.0  # lined up with a runway counts as the approach only below this
 GROUND_MAX_KT = 60.0  # off a runway, faster than this on the ground isn't taxiing (the sim or GSX moving it)
 GROUND_PHASES = {FlightPhase.PARKED, FlightPhase.PUSHBACK, FlightPhase.TAXI_OUT, FlightPhase.RUNWAY_HOLD,
@@ -115,6 +122,7 @@ class PhaseDetector:
         self._timers: dict[str, float] = {}
         self._last: OwnshipState | None = None
         self._turn_dps = 0.0  # how fast the heading is changing (degrees a second)
+        self._speeds: deque[tuple[float, float]] = deque()  # (t, ground speed) over the last ROLL_ACCEL_WINDOW_S and more
         self._min_agl_in_phase = float("inf")
         self._flaps_in_phase = 0  # the most flap seen in the phase: one step less on the way up is a go-around's
         self._track_from: tuple[float, float] | None = None
@@ -133,6 +141,7 @@ class PhaseDetector:
         self._pushed = False
         self._timers.clear()
         self._last = None
+        self._speeds.clear()
         self._track_from = self._track_deg = None
         self._hold_runway, self._hold_closest_m = None, float("inf")
 
@@ -140,10 +149,16 @@ class PhaseDetector:
         """After a pause: restart dwell timers and forget the last position (a slew during pause isn't a teleport)."""
         self._timers.clear()
         self._last = None
+        self._speeds.clear()
         self._track_from = self._track_deg = None
 
     def update(self, own: OwnshipState, ctx: PositionContext) -> PhaseChanged | None:
         last, self._last = self._last, own
+        if self._speeds and own.t < self._speeds[-1][0]:
+            self._speeds.clear()
+        self._speeds.append((own.t, own.gs_kt))
+        while len(self._speeds) > 2 and own.t - self._speeds[1][0] >= ROLL_ACCEL_WINDOW_S:
+            self._speeds.popleft()
         if last is not None and own.t > last.t:
             turned = abs(((own.hdg_true - last.hdg_true + 540) % 360) - 180)
             self._turn_dps = turned / max(own.t - last.t, 0.1)
@@ -258,8 +273,15 @@ class PhaseDetector:
         kt = self.th.takeoff_gs_kt if min_kt is None else min_kt
         # Not while turning: a U-turn onto Montreal's 06L at 30 knots swung through 24R's heading and was a takeoff roll
         # (then "rejected takeoff", and the copilot's "wrong runway").
-        rolling = own.on_ground and ctx.aligned_on_runway and own.gs_kt >= kt and self._turn_dps < ROLL_TURN_DPS
+        rolling = own.on_ground and ctx.aligned_on_runway and own.gs_kt >= kt and self._turn_dps < ROLL_TURN_DPS             and (own.gs_kt >= ROLL_SURE_KT or self._speeding_up(own))
         return self._held("takeoff", rolling, own.t, self.th.takeoff_s)
+
+    def _speeding_up(self, own: OwnshipState) -> bool:
+        """Picking up speed as a takeoff does (True when there's too little behind to tell)."""
+        first_t, first_kt = self._speeds[0]
+        if own.t - first_t < ROLL_ACCEL_WINDOW_S / 2:
+            return True
+        return (own.gs_kt - first_kt) / (own.t - first_t) >= ROLL_ACCEL_KT_S
 
     def _arrival_due(self, own: OwnshipState, ctx: PositionContext) -> str | None:
         th = self.th

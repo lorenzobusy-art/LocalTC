@@ -128,7 +128,8 @@ INTENT_CUES: dict[str, tuple[set[str], ...]] = {  # every set needs at least one
     "traffic_report": ({"traffic", "looking", "contact", "sight"},),
     "request_crossing": ({"cross", "crossing"},),
     "need_time": ({"time", "minute", "minutes", "moment", "ready", "wait", "second"},),
-    "request_turn": ({"turn", "left", "right"},),
+    # A turn asked for says "turn": "Runway to the left, fully ready for departure" got "left turn approved".
+    "request_turn": ({"turn", "turning", "turns"},),
     "position_report": ({"downwind", "base", "crosswind", "upwind", "midfield", "pattern", "circuit"},),
     "request_option": ({"touch", "option", "low", "stop"},),
     "report_standard": ({"standard", "std", "qne"},),
@@ -156,6 +157,9 @@ def missing_cue(intent: str, tokens: list[Token]) -> str | None:
     if intent == "ready_for_departure" and "position" in words and not words & {"ready", "departure", "takeoff"}:
         # "Hold position, Frontier 4204": the readback of a hold, not ready (ground handed the flight to tower for it)
         return "ready_for_departure needs ready, departure or takeoff: \"hold position\" is a readback"
+    if intent in ("ready_for_departure", "ready_to_taxi") and words & {"push", "pushback"}             and not words & {"complete", "completed", "done", "finished"}:
+        # "Ready for push and start" at the gate, read as ready for departure: ground gave the taxi with no push.
+        return f"{intent} isn't a push: \"push and start\" is request_pushback"
     for cues in INTENT_CUES.get(intent, ()):
         if not words & cues:
             return f"{intent} needs a word like {', '.join(sorted(cues)[:5])}, and the pilot said none"
