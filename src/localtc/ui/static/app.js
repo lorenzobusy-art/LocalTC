@@ -42,6 +42,32 @@ function toast(text, error = false, ms = null) {
 }
 const fail = (e) => toast(e.message || String(e), true);
 
+/* ---------- the page's own switches, the same in every window ---------- */
+
+// The map's layers, the legend folded, the tuning mode: kept by the app (controller.view_prefs), so the main window,
+// its pop-outs and the sim's panel show them alike (each page's own storage was its own: another port, another
+// browser), and they're kept from one launch to the next. This page's storage only until the app's state is in.
+const Prefs = {
+  get(key, otherwise) {
+    const kept = S.state?.view_prefs?.[key];
+    if (kept != null) return kept;
+    try { return localStorage.getItem(key) ?? otherwise; } catch { return otherwise; }
+  },
+  set(key, value) {
+    if (S.state) S.state.view_prefs = { ...(S.state.view_prefs || {}), [key]: value };
+    try { localStorage.setItem(key, value); } catch { /* the app keeps it */ }
+    api("view/prefs", { key, value }).catch(() => {});
+  },
+  /** Another window changed one: shown here too. */
+  changed(prefs) {
+    if (!S.state) return;
+    S.state.view_prefs = prefs;
+    $("#map-freqs")?.classList.toggle("folded", Prefs.get("map-freqs") === "folded");
+    Tune.show();
+    MapView.prefsChanged?.();
+  },
+};
+
 /* ---------- live events ---------- */
 
 function connect() {
@@ -63,6 +89,7 @@ function connect() {
   on("efb", (d) => Efb.update(d));  // efb.js: the checklist, Airport Ops, ATC's hold and conditions, the notes
   on("printer", (d) => Efb.printerUpdate(d));  // efb.js: the cockpit printer's page (ui/printer_api.py)
   on("jobs", (jobs) => { S.state.jobs = jobs; Settings.jobs(jobs); Setup.jobs(jobs); });
+  on("view_prefs", (v) => Prefs.changed(v));
   on("update", (u) => { S.state.update = u; Settings.update(u); UpdatePopup.update(u); });
   on("account", (a) => { S.account = a; Settings.account(); });
   on("sharing", (v) => { if (S.account) { S.account.sharing = v; Settings.liveShare(); } });
@@ -86,6 +113,7 @@ function applyTheme(theme) {
 function setState(st) {
   applyTheme(st.theme);
   S.state = st;
+  Prefs.changed(st.view_prefs || {});  // (a map drawn before the state came in: its layers as the app keeps them)
   setStatus(st);
   if (typeof showSolo === "function") showSolo();  // (a popped-out view: drawn now, with the state in)
   if (st.flight && Object.keys(st.flight).length) setFlight(st.flight);
@@ -684,7 +712,7 @@ const FreqTable = {
       const now = !box.classList.contains("folded");
       box.classList.toggle("folded", now);
       box.querySelector(".fq-fold").setAttribute("aria-expanded", String(!now));
-      try { localStorage.setItem("map-freqs", now ? "folded" : "open"); } catch { /* kept for this window only */ }
+      Prefs.set("map-freqs", now ? "folded" : "open");
     };
     this.now();
   },
@@ -694,8 +722,7 @@ const FreqTable = {
   },
 };
 // Open until it's folded (folded at first, a new install's pilot never found it: only its title showed).
-try { $("#map-freqs").classList.toggle("folded", localStorage.getItem("map-freqs") === "folded"); }
-catch { /* open */ }
+$("#map-freqs").classList.toggle("folded", Prefs.get("map-freqs") === "folded");
 
 // The Live Map's box for the taxi the network's ground controller gave (VATSIM / IVAO hybrid only): the runway and the
 // taxiways typed, LocalTC routes along them from where the aircraft is and draws the route as it does its own.
@@ -735,7 +762,7 @@ const TaxiBox = {
 };
 // The ATC tab's button: the copilot sets the next frequency, on COM1 active or in standby (remembered).
 const Tune = {
-  mode() { try { return localStorage.getItem("tune-mode") || "swap"; } catch { return "swap"; } },
+  mode() { return Prefs.get("tune-mode", "swap") || "swap"; },
   show() { $$("#tune-mode [data-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === this.mode()))); },
   async go() {
     try {
@@ -781,7 +808,7 @@ $("#directs").addEventListener("click", (e) => {
 $("#btn-direct").onclick = () => { Directs.send($("#direct-fix").value); $("#direct-fix").value = ""; };
 $("#direct-fix").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#btn-direct").click(); });
 $$("#tune-mode [data-mode]").forEach((b) => (b.onclick = () => {
-  try { localStorage.setItem("tune-mode", b.dataset.mode); } catch { /* this window only */ }
+  Prefs.set("tune-mode", b.dataset.mode);
   Tune.show();
 }));
 Tune.show();
@@ -1070,7 +1097,13 @@ const Popups = {
   // account (after the third flight).
   ORDER: ["setup", "language", "welcome", "whatsnew", "model", "voices", "update", "account"],
   wanted: new Set(),
-  want(id) { this.wanted.add(id); this.next(); },
+  want(id) {
+    // A popped-out view or the sim's panel ("?view="): the main window asks them, once (a second copy of the welcome,
+    // the setup or the update there made it look like another LocalTC).
+    if (new URLSearchParams(location.search).has("view")) return;
+    this.wanted.add(id);
+    this.next();
+  },
   drop(...ids) { ids.forEach((id) => this.wanted.delete(id)); },
   /** The next one due, once nothing else is open (a dialog the pilot opened, or another of these). */
   next() {
@@ -3106,11 +3139,12 @@ const MapView = {
       legend.classList.toggle("folded", folded);
       legend.querySelector(".lg-fold").setAttribute("aria-expanded", String(!folded));
     };
-    try { fold(localStorage.getItem("map-legend") !== "open"); } catch { fold(true); } // folded until it's opened
+    fold(Prefs.get("map-legend") !== "open"); // folded until it's opened
+    this.foldLegend = fold;
     legend.querySelector(".lg-fold").onclick = () => {
       const folded = !legend.classList.contains("folded");
       fold(folded);
-      try { localStorage.setItem("map-legend", folded ? "folded" : "open"); } catch { /* kept for this window only */ }
+      Prefs.set("map-legend", folded ? "folded" : "open");
     };
     $$("#map-mode [data-mode]").forEach((b) => (b.onclick = () => this.setMode(b.dataset.mode)));
     this.syncRules();
@@ -3121,14 +3155,14 @@ const MapView = {
     this.notamLayer = L.layerGroup().addTo(this.map);  // the flight's airports' NOTAMs (with the weather toggle)
     this.map.createPane("apts").style.zIndex = 450;  // over the zones and routes, under the aircraft
     this.aptLayer = L.layerGroup().addTo(this.map);
-    try { this.aptOn = localStorage.getItem("map-airports") !== "off"; } catch { /* default on */ }
+    this.aptOn = Prefs.get("map-airports") !== "off";
     $("#map-airports").onclick = () => this.setAirports(!this.aptOn);
     this.setAirports(this.aptOn);
-    try { this.wxOn = localStorage.getItem("map-wx") !== "off"; } catch { /* default on */ }
+    this.wxOn = Prefs.get("map-wx") !== "off";
     $("#map-wx").onclick = () => this.setWx(!this.wxOn);
     this.setWx(this.wxOn);
     this.operations(this.atcOps);
-    try { this.zonesOn = localStorage.getItem("map-zones") !== "off"; } catch { /* storage unavailable: default on */ }
+    this.zonesOn = Prefs.get("map-zones") !== "off";
     this.setZones(this.zonesOn);
     $("#map-zones").onclick = () => this.setZones(!this.zonesOn);
     this.map.on("moveend", () => this.viewChanged());
@@ -3168,11 +3202,20 @@ const MapView = {
   },
   /* Real-world weather and restrictions (EFB → Data): SIGMETs, TFRs and restricted areas, and the radar, around
      the aircraft (or the map's middle before a flight), fetched again every few minutes or after a long move. */
+  /** The layers as another window set them (Prefs). */
+  prefsChanged() {
+    if (!this.map) return;
+    const want = (k) => Prefs.get(k) !== "off";
+    if (want("map-wx") !== this.wxOn) this.setWx(want("map-wx"));
+    if (want("map-airports") !== this.aptOn) this.setAirports(want("map-airports"));
+    if (want("map-zones") !== this.zonesOn) this.setZones(want("map-zones"));
+    this.foldLegend?.(Prefs.get("map-legend") !== "open");
+  },
   setWx(on) {
     this.wxOn = on;
     $("#map-wx").setAttribute("aria-pressed", String(on));
     $$("#map-legend .lg-wx").forEach((r) => (r.hidden = !on));
-    try { localStorage.setItem("map-wx", on ? "on" : "off"); } catch { /* not remembered */ }
+    if (Prefs.get("map-wx") !== (on ? "on" : "off")) Prefs.set("map-wx", on ? "on" : "off");
     if (!on) { this.wxLayer?.clearLayers(); this.notamLayer?.clearLayers(); if (this.radarLayer) { this.map.removeLayer(this.radarLayer); this.radarLayer = null; } }
     else { this.weather(true); this.drawNotams(); }
   },
@@ -3344,7 +3387,7 @@ const MapView = {
   setAirports(on) {
     this.aptOn = on;
     $("#map-airports").setAttribute("aria-pressed", String(on));
-    try { localStorage.setItem("map-airports", on ? "on" : "off"); } catch { /* not remembered */ }
+    if (Prefs.get("map-airports") !== (on ? "on" : "off")) Prefs.set("map-airports", on ? "on" : "off");
     this.aptView = null;
     if (on) this.airportsSoon(0); else this.aptLayer?.clearLayers();
   },
@@ -3398,7 +3441,7 @@ const MapView = {
     this.zonesOn = on;
     $("#map-zones").setAttribute("aria-pressed", String(on));
     $("#map-legend").hidden = !on;
-    try { localStorage.setItem("map-zones", on ? "on" : "off"); } catch { /* not remembered: fine */ }
+    if (Prefs.get("map-zones") !== (on ? "on" : "off")) Prefs.set("map-zones", on ? "on" : "off");
     if (on) this.zonesSoon(0); else this.zoneLayer?.clearLayers();
   },
   zonesSoon(delay = 400) {

@@ -12,6 +12,23 @@ from localtc.atc_core.airport.geometry import AirportGeometry, RunwayEndGeometry
 ROUTABLE = {"taxi", "path", "runway", "parking"}
 RUNWAY_EDGE_PENALTY = 4.0  # prefer taxiways over rolling along runways
 FULL_LENGTH_SLACK_M = 150.0  # hold points this much further from the threshold still give a full-length departure
+# A runway with no holding point of its own at its threshold: another runway's this near it (along the runway, before
+# or after the threshold, and to its side) holds for it.
+NEAR_THRESHOLD_M = 600.0
+NEAR_THRESHOLD_BEHIND_M = 300.0
+NEAR_THRESHOLD_OFF_M = 300.0
+
+
+def _along(xy: tuple[float, float], end: RunwayEndGeometry) -> float:
+    """Metres from ``end``'s threshold along its departure direction (negative: behind it)."""
+    h = math.radians(end.heading_true)
+    return (xy[0] - end.threshold[0]) * math.sin(h) + (xy[1] - end.threshold[1]) * math.cos(h)
+
+
+def _off(xy: tuple[float, float], end: RunwayEndGeometry) -> float:
+    """Metres to the side of ``end``'s centreline."""
+    h = math.radians(end.heading_true)
+    return (xy[0] - end.threshold[0]) * math.cos(h) - (xy[1] - end.threshold[1]) * math.sin(h)
 
 Node = tuple[str, int]  # ("point", index) or ("parking", index)
 
@@ -187,6 +204,15 @@ class TaxiGraph:
         """Route to the full-length hold-short point for a runway end; ``via``: along the taxiways named (an online
         controller's), to the holding point on the last of them where it has one."""
         candidates = [h for h in self.geometry.hold_shorts if h.runway is end.runway]
+        own_end = [h for h in candidates if _along(h.xy, end) <= end.runway.half_length]
+        if not own_end:
+            # Every holding point the scenery gives this runway is at its far end (Venice's 04R: only J, by 22L's
+            # threshold), the ones by this threshold tagged with the parallel runway (A and B, as 04L/22R's): those
+            # hold for it. "Holding point 04R via J" sent a flight 3 km the wrong way, to take off on 22L.
+            own_end = [h for h in self.geometry.hold_shorts if h.runway is not end.runway
+                       and -NEAR_THRESHOLD_BEHIND_M <= _along(h.xy, end) <= NEAR_THRESHOLD_M
+                       and abs(_off(h.xy, end)) <= NEAR_THRESHOLD_OFF_M]
+        candidates = own_end or candidates
         if not candidates:
             return None
         start = self.nearest_node(lat, lon, kinds=("point", "parking"))

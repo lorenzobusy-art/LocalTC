@@ -30,3 +30,24 @@ def test_the_descent_weather_has_what_the_perf_page_wants():
     words = descent_weather_words(info, "Frankfurt", "EDDF")
     assert words.startswith("Frankfurt latest, information Kilo")
     assert "runway 24" in words and "temperature 8" in words and "QNH" in words
+
+
+def test_a_runway_whose_holding_points_are_all_at_its_far_end_is_reached_at_its_threshold():
+    """Venice's scenery gives 04R/22L one holding point, J at 22L's end; the ones by 04R's threshold (A, B) are tagged
+    04L/22R's. "Holding point runway 04R via J" sent the flight 3 km the wrong way: it took off on 22L."""
+    import math
+    from pathlib import Path
+
+    from localtc.airports import load_airport
+    from localtc.atc_core.airport.geometry import AirportGeometry
+    from localtc.atc_core.airport.taxi_route import TaxiGraph
+
+    geo = AirportGeometry(load_airport(Path(__file__).parent / "fixtures" / "airports_real" / "LIPZ.json"))
+    graph = TaxiGraph(geo)
+    end = geo.end("04R")
+    for via in ((), ("M", "K", "T", "J")):
+        route = graph.departure_route(45.50396, 12.34348, end, via=via)
+        last = graph.positions[route.nodes[-1]]
+        assert math.dist(last, end.threshold) < 400, via  # by 04R's threshold, not 3 km away at 22L's
+    far = graph.departure_route(45.50396, 12.34348, geo.end("22L"))
+    assert math.dist(graph.positions[far.nodes[-1]], geo.end("22L").threshold) < 400  # 22L's own still J

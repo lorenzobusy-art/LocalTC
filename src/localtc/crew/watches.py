@@ -65,6 +65,15 @@ SHEAR_WINDOW_S = 5.0
 SHEAR_KT = 15.0
 SHEAR_AGL = 1500.0
 ICE_PCT = 5.0
+# Icing conditions as the Airbus and Boeing books have them: the OAT on the ground, the TAT in flight, at 10 degrees or
+# less with visible moisture (cloud, visibility under a mile, rain, snow), and not in a SAT under -40 (too cold for
+# ice). Held ICING_HOLD_S first (a wisp of cloud isn't icing conditions), and over ICING_CLEAR_S before "out of it".
+ICING_TAT_C = 10.0
+ICING_SAT_MIN_C = -40.0
+ICING_VIS_M = 1600.0
+ICING_HOLD_S = 20.0
+ICING_CLEAR_S = 180.0
+ICING_AGAIN_S = 900.0
 STEP_AHEAD_NM = 20.0
 STEP_BURN = 0.05  # of the weight, for 2,000 feet of optimum altitude (no steps in the plan)
 UNABLE_QUIET_S = 1200.0
@@ -306,8 +315,7 @@ class WatchMixin:
             self.turbulence.reset()
         if self.shear.add(t, own.ias_kt, own.gs_kt, own.vs_fpm, agl, airborne, departing):
             self._call("windshear", SAFETY, t, "Wind shear, wind shear!", again_s=60)
-        if airborne and s is not None and s.ice_pct >= ICE_PCT:
-            self._call("ice", ROUTINE, t, "Picking up ice." + ("" if s.anti_ice else " Anti-ice on?"), again_s=900)
+        self._watch_icing(own, t, agl)
         self._watch_steps(own, t)
         self._watch_restrictions(own, t)
         self._watch_sight(own, t, agl)
@@ -318,6 +326,52 @@ class WatchMixin:
         self._watch_weather(t)
         self._watch_tod_weather(t)
         self._watch_hold(own, t)
+
+    def _watch_icing(self: Any, own: OwnshipState, t: float, agl: float) -> None:
+        """Engine anti-ice in icing conditions (on the ground too: before the takeoff), the wing's when ice builds up,
+        and both off once out of them. Not on a piston (carb heat is its own), not on the takeoff roll or below 1,500
+        feet in the air (the hands are busy), not when the sim gives no temperature."""
+        s = self.c.systems
+        if s is None:
+            return
+        if not own.on_ground and s.ice_pct >= ICE_PCT and agl >= 1500:
+            if not s.wing_anti_ice:
+                self._call("icing:wing", ROUTINE, t, "Picking up ice. Wing anti-ice on?", again_s=ICING_AGAIN_S,
+                           valid=lambda: self.c.systems is None or not self.c.systems.wing_anti_ice)
+            else:
+                self._call("ice", ROUTINE, t, "Still picking up ice with the wing anti-ice on.", again_s=ICING_AGAIN_S)
+        if s.piston or own.temperature_c is None:
+            return
+        said = self.f.said
+        icing, why = icing_conditions(own, s.mach)
+        if icing:
+            said.pop("icing:clear_t", None)
+            since = said.setdefault("icing:since_t", t)
+            if t - since < ICING_HOLD_S:
+                return
+            said["icing:episode"] = 1.0
+        else:
+            said.pop("icing:since_t", None)
+            if said.get("icing:episode"):
+                clear = said.setdefault("icing:clear_t", t)
+                if t - clear >= ICING_CLEAR_S:
+                    said.pop("icing:episode", None)
+                    said.pop("icing:clear_t", None)
+                    on = [n for n, v in (("engine", s.eng_anti_ice), ("wing", s.wing_anti_ice)) if v]
+                    if on and self._quiet_enough(own, agl):
+                        self._call(f"icing:off:{t:.0f}", ROUTINE, t,
+                                   f"Out of icing conditions. {' and '.join(on).capitalize()} anti-ice off?")
+            return
+        if not self._quiet_enough(own, agl):
+            return
+        if not s.eng_anti_ice and not s.wing_anti_ice and s.engines_running:  # (after the engines' start)
+            self._call("icing:eng", ROUTINE, t, f"Icing conditions, {why}. Engine anti-ice on?", again_s=ICING_AGAIN_S,
+                       valid=lambda: self.c.systems is None or not self.c.systems.eng_anti_ice)
+
+    def _quiet_enough(self: Any, own: OwnshipState, agl: float) -> bool:
+        if own.on_ground:
+            return own.gs_kt < 40 and self.phase != "TAKEOFF"
+        return agl >= 1500
 
     def _maneuvering(self: Any, own: OwnshipState, t: float) -> bool:
         """Flown off the way it was climbing or descending lately, or that was a moment ago."""
@@ -933,3 +987,30 @@ def _taxiway_at(geo: Any, xy: tuple[float, float]) -> str:
         if d < best:
             best, name = d, path.name
     return name
+
+
+def icing_conditions(own: OwnshipState, mach: float) -> tuple[bool, str]:
+    """Icing conditions now, and why in words ("TAT 3 in cloud"): the OAT on the ground, the TAT in flight (the OAT
+    warmed by the speed: (SAT + 273.15) x (1 + 0.2 M^2)), 10 degrees or less, with visible moisture, not under a SAT of
+    -40."""
+    sat = own.temperature_c
+    if sat is None or sat < ICING_SAT_MIN_C:
+        return False, ""
+    if own.on_ground:
+        temp, name = sat, "OAT"
+    else:
+        temp, name = (sat + 273.15) * (1 + 0.2 * max(0.0, mach) ** 2) - 273.15, "TAT"
+    if temp > ICING_TAT_C:
+        return False, ""
+    if own.in_cloud:
+        moisture = "in cloud"
+    elif own.precip & 8:
+        moisture = "in snow"
+    elif own.precip & 4:
+        moisture = "in rain"
+    elif own.visibility_m is not None and 0 < own.visibility_m < ICING_VIS_M:
+        moisture = "in fog" if own.on_ground else "in low visibility"
+    else:
+        return False, ""
+    degrees = round(temp)
+    return True, f"{name} {'minus ' if degrees < 0 else ''}{abs(degrees)} {moisture}"

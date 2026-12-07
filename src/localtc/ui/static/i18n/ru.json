@@ -1792,5 +1792,7 @@
 "The live check in flight is Pro: unlock it to carry on.": "Проверка в полёте — функция Pro: разблокируйте, чтобы продолжить.",
 "Unlocked on this PC. Thank you!": "Разблокировано на этом ПК. Спасибо!",
 "You've used the 3 free uses of this: unlock Pro to carry on.": "Вы использовали 3 бесплатных раза: разблокируйте Pro, чтобы продолжить.",
-"Your PC's code:": "Код вашего ПК:"
+"Your PC's code:": "Код вашего ПК:",
+"Installing: LocalTC closes now, the update's window shows how it goes, and LocalTC opens again when it's done.": "Установка: LocalTC сейчас закроется, окно обновления покажет ход установки, а по окончании LocalTC откроется снова.",
+"The update couldn't start: {0}": "Не удалось запустить обновление: {0}"
 }

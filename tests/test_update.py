@@ -239,6 +239,45 @@ def test_an_update_on_closing_opens_localtc_again(monkeypatch, tmp_path):
     assert calls == [True]
 
 
+def test_install_now_starts_the_updates_window_before_localtc_closes(monkeypatch, tmp_path):
+    """The update's window up first, then LocalTC closes (and not again on exit); one that can't start keeps LocalTC
+    open and says why."""
+    import asyncio
+
+    import pytest
+
+    from localtc.ui.updates import Updates
+
+    monkeypatch.setattr(update, "staged", lambda: None)
+    monkeypatch.setattr(update, "can_apply", lambda: (True, ""))
+    events = []
+    monkeypatch.setattr(update, "launch_apply", lambda payload, *, relaunch: events.append("launched"))
+    ups = Updates(lambda: "notify", lambda *a: None, lambda: False)
+    ups.payload = tmp_path
+    ups.quit = lambda: events.append("quit")
+
+    async def go():
+        await ups.install_now()
+        await asyncio.sleep(1.7)
+
+    asyncio.run(go())
+    ups.on_exit()
+    assert events == ["launched", "quit"]
+
+    def broken(payload, *, relaunch):
+        raise OSError("no PowerShell")
+
+    monkeypatch.setattr(update, "launch_apply", broken)
+    again = Updates(lambda: "notify", lambda *a: None, lambda: False)
+    again.payload, again.quit = tmp_path, lambda: events.append("quit again")
+    with pytest.raises(RuntimeError, match="no PowerShell"):
+        asyncio.run(again.install_now())
+    assert again.state == "failed" and "quit again" not in events
+    monkeypatch.setattr(update, "can_apply", lambda: (False, "This is a git checkout"))
+    with pytest.raises(RuntimeError, match="git checkout"):
+        asyncio.run(again.install_now())
+
+
 def test_a_downloaded_release_of_this_build_is_found_again(tmp_path):
     payload = tmp_path / "online-atc-10" / "tree"
     payload.mkdir(parents=True)

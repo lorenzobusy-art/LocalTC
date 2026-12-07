@@ -311,6 +311,7 @@ def _more(raw: dict[str, Any]) -> dict[str, Any]:
         # To 0.05 g: turbulence shows in how it varies, and a level cruise doesn't send a new message every second.
         "g_force": round(raw["g_force"] * 20) / 20, "ice_pct": float(round(max(0.0, raw["ice_pct"]))),
         "anti_ice": bool(raw["eng_anti_ice"]) or bool(raw["wing_deice"]),
+        "eng_anti_ice": bool(raw["eng_anti_ice"]), "wing_anti_ice": bool(raw["wing_deice"]),
         "autobrake": int(raw["autobrake"]), "autobrake_active": bool(raw["autobrake_active"]),
         "reverser_pct": float(round(max(raw["rev1"], raw["rev2"], 0.0), -1)), "jet": int(raw["engine_type"]) == 1,
         "piston": int(raw["engine_type"]) == 0,

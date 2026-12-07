@@ -1792,5 +1792,7 @@
 "The live check in flight is Pro: unlock it to carry on.": "飞行中的实时检查属于 Pro：解锁后继续。",
 "Unlocked on this PC. Thank you!": "此电脑已解锁。谢谢！",
 "You've used the 3 free uses of this: unlock Pro to carry on.": "此功能的 3 次免费使用已用完：解锁 Pro 以继续。",
-"Your PC's code:": "你的电脑代码："
+"Your PC's code:": "你的电脑代码：",
+"Installing: LocalTC closes now, the update's window shows how it goes, and LocalTC opens again when it's done.": "正在安装：LocalTC 现在关闭，更新窗口会显示进度，完成后 LocalTC 会重新打开。",
+"The update couldn't start: {0}": "无法启动更新：{0}"
 }

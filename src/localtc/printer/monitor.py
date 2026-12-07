@@ -121,8 +121,24 @@ class Monitor:
         changes.added = {(n, c) for n, c in new - self.last if not self._gated(c, now)}
         changes.removed = {(n, c) for n, c in self.last - new if not self._gated(c, now)}
         for icao, entry in weather.items():
-            if self.last_weather.get(icao) != entry:
-                self.last_weather[icao] = entry
-                changes.weather.append((icao, entry[0], entry[1]))
+            if _same_report(self.last_weather.get(icao), entry):
+                continue
+            self.last_weather[icao] = entry
+            changes.weather.append((icao, entry[0], entry[1]))
         self.last, self.last_freq = new, changes.freq_now
         return changes
+
+
+def _report_key(entry: tuple[str, str] | None) -> str:
+    """A report's words, whatever its spacing, its "METAR"/"SPECI" in front or its closing "=": one report fetched twice
+    (or from two places) is one."""
+    if entry is None:
+        return ""
+    words = " ".join(entry[1].split()).rstrip("= ").upper()
+    for head in ("METAR ", "SPECI "):
+        words = words.removeprefix(head)
+    return words
+
+
+def _same_report(seen: tuple[str, str] | None, entry: tuple[str, str]) -> bool:
+    return seen is not None and _report_key(seen) == _report_key(entry)

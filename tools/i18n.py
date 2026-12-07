@@ -211,6 +211,8 @@ EXTRA = ("Restricted, danger and prohibited areas", "{0} · {1} nm, {2} min", "{
          "LocalTC {0} is ready: install it now, or it goes in the next time LocalTC closes.",
          "LocalTC {0} is ready to install.", "Restarting to install the update ...",
          "LocalTC {0} is downloaded and ready to install.",
+         "Installing: LocalTC closes now, the update's window shows how it goes, and LocalTC opens again when it's done.",
+         "The update couldn't start: {0}",
          # The cockpit printer's Pro (ui/printer_api.py): its answers, shown on the Printer page.
          "You've used the 3 free uses of this: unlock Pro to carry on.",
          "The live check in flight is Pro: unlock it to carry on.", "That key isn't this PC's.",

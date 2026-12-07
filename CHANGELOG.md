@@ -220,6 +220,14 @@ a new minor version adds features, a patch fixes them.
   destination's ATIS (the network's first) or METAR is fetched fresh and printed, for the FMS's PERF page.
 - **Printer paper saver** (EFB > Printer): only the ATIS and METAR updates are printed, not the controllers coming on
   or going off.
+- **The copilot and anti-ice:** in icing conditions (the OAT on the ground or the TAT in flight at 10 degrees or less,
+  with visible moisture: cloud, rain, snow, or under a mile's visibility; not in a SAT below -40) it asks for engine
+  anti-ice ("Icing conditions, TAT minus 2 in cloud. Engine anti-ice on?"), on the ground before the takeoff too; when
+  ice builds up on the airframe, wing anti-ice; and once out of them for three minutes, both off. Never on the takeoff
+  roll or below 1,500 feet, and not on a piston (carb heat is its own).
+- **Map switches the same in every window:** the Live Map's layers (airports, weather, zones), its legend and the
+  frequencies folded, and the tuning mode are kept by LocalTC, not by each window: the main window, a view popped out
+  and the sim's panel show them alike, change together, and keep them from one launch to the next.
 
 ### Changed
 - **On the ground, the airport's own traffic first:** the live aircraft at the gates and taxiing out get the places
@@ -277,6 +285,20 @@ a new minor version adds features, a patch fixes them.
   Ollama, the language model's engine (`-Ollama` / `-NoOllama` answer for the script).
 
 ### Fixed
+- **Taxied to the wrong end of the runway:** at an airport whose scenery tags the holding points by a runway's start to
+  the parallel one (Venice's 04R: A and B tagged 04L/22R, only J at 22L's end tagged 04R), the taxi went the whole
+  runway's length to J. The holding points at the runway's own threshold are used now.
+- **The arrival's weather printed twice at top of descent:** the descent's print and then the live check, once the
+  arrival's window opened, printed the same METAR again. A report already printed (its spacing, "METAR" in front or
+  "=" at the end aside) isn't printed again.
+- **Updating from Settings closed LocalTC with nothing on screen:** the update's window now opens first and shows how
+  it goes, then LocalTC closes and opens again when it's done. If the update can't start, LocalTC stays open and says
+  why.
+- **The AI profile picked in the app was lost on reinstall:** installing again (Install LocalTC.cmd) put the
+  recommended profile back over a Quality picked by hand. It's only picked by the hardware the first time now.
+- **LocalTC's icon on the taskbar:** the window showed Python's icon there; it has LocalTC's own now.
+- **A view popped out, or the sim's panel, looked like another LocalTC:** they showed the welcome, what's new, the
+  setup or the update again. Only the main window asks those now.
 - **A wrong frequency on the network:** on VATSIM or IVAO, tuning a frequency that isn't the controller's no longer
   takes you off the network: the copilot says the right one ("Wrong frequency, LIRF_APP is on 119.200"). Only 122.800,
   or LocalTC's own frequency once the network's controller has gone, leaves it.

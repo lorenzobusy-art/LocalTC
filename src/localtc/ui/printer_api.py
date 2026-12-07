@@ -436,6 +436,9 @@ class PrinterRoutes:
             self._note(f"arrival weather: nothing found for {dest}")
             return
         self._note(f"descent: {dest} {entry['source']}")
+        if self.monitor is not None:
+            # The live check counts it as seen: the arrival's window opening minutes later printed the same METAR again.
+            self.monitor.last_weather[dest] = (entry["source"], entry["text"])
         if self.cfg.printer:
             receipt = net.atis_update_receipt([(dest, entry["source"], entry["text"])], datetime.now().strftime("%H:%M:%S"),
                                               **self._layout())

@@ -402,13 +402,46 @@ def test_the_transition_is_called_and_the_altimeter_left_to_the_pilot():
     assert not any(getattr(o, "name", "") in ("KOHLSMAN_SET", "INSTRUMENT_QNH_CPT_PULL") for o in out)
 
 
-def test_no_anti_ice_question_in_cloud():
+def _cruising(temp: float, n: int, start: float = 1.0, **kw):
+    return [own(start + 10 * i, on_ground=False, alt_agl_ft=9000, alt_indicated_ft=9400, temperature_c=temp,
+                ias_kt=250, gs_kt=250, gear_down=False, flaps_index=0, **kw) for i in range(n)]
+
+
+def test_engine_anti_ice_is_asked_for_in_icing_conditions():
+    """TAT 10 or less with visible moisture: engine anti-ice, once the cloud is more than a wisp."""
     pm = crew()
     pm.observe(PhaseChanged(t=0.5, previous="DEPARTURE", phase="CRUISE"))
+    pm.observe(systems(0.6, mach=0.4))
+    words = said(fly(pm, _cruising(-1.0, 5, in_cloud=True)))  # SAT -1 at M0.4: TAT 8
+    assert "Icing conditions, TAT 8 in cloud. Engine anti-ice on?" in words
+
+
+def test_no_anti_ice_question_when_warm_dry_or_already_on():
+    for temp, kw, sys_kw in ((14.0, {"in_cloud": True}, {}), (-5.0, {}, {}), (-50.0, {"in_cloud": True}, {}),
+                             (1.0, {"in_cloud": True}, {"eng_anti_ice": True, "anti_ice": True})):
+        pm = crew()
+        pm.observe(PhaseChanged(t=0.5, previous="DEPARTURE", phase="CRUISE"))
+        pm.observe(systems(0.6, **sys_kw))
+        assert not any("anti-ice" in w for w in said(fly(pm, _cruising(temp, 5, **kw)))), (temp, kw, sys_kw)
+
+
+def test_wing_anti_ice_when_ice_builds_up_and_off_once_out_of_it():
+    pm = crew()
+    pm.observe(PhaseChanged(t=0.5, previous="DEPARTURE", phase="CRUISE"))
+    pm.observe(systems(0.6, eng_anti_ice=True, anti_ice=True, ice_pct=10.0))
+    words = said(fly(pm, _cruising(-3.0, 5, in_cloud=True)))
+    assert "Picking up ice. Wing anti-ice on?" in words
+    pm.observe(systems(60.0, eng_anti_ice=True, wing_anti_ice=True, anti_ice=True))
+    words = said(fly(pm, _cruising(-3.0, 25, start=61.0)))
+    assert "Out of icing conditions. Engine and wing anti-ice off?" in words
+
+
+def test_on_the_ground_the_oat_and_fog_count():
+    pm = crew()
+    pm.observe(PhaseChanged(t=0.5, previous="PARKED", phase="TAXI_OUT"))
     pm.observe(systems(0.6))
-    out = fly(pm, [own(1 + i, on_ground=False, alt_agl_ft=9000, alt_indicated_ft=9400, in_cloud=True,
-                       temperature_c=1.0, ias_kt=250, gs_kt=250, gear_down=False, flaps_index=0) for i in range(5)])
-    assert not any("anti-ice" in w for w in said(out))
+    words = said(fly(pm, [own(1 + 10 * i, temperature_c=-2.0, visibility_m=800, gs_kt=12) for i in range(5)]))
+    assert "Icing conditions, OAT minus 2 in fog. Engine anti-ice on?" in words
 
 
 def test_a_held_item_answered_with_what_the_aircraft_shows_goes_on():

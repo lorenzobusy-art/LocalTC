@@ -556,7 +556,14 @@ def _cmd_setup(args: argparse.Namespace) -> int:
     from localtc.stt.whisper import choose, default_models_dir, download
 
     cfg = load_config(args.config)
-    if args.profile:
+    from localtc.config import settings_path
+
+    saved = settings_path()
+    if args.profile == "auto" and saved is not None and saved.is_file():
+        # Installing again (a new version): the models the pilot chose in the app stay. "auto" put the recommended
+        # profile back over a Quality picked by hand at every install.
+        print(f"Keeping the models chosen in the app ({saved}): pick another profile there.")
+    elif args.profile:
         from localtc import models as catalog
         from localtc.config import save_settings
 

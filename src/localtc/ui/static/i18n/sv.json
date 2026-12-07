@@ -1792,5 +1792,7 @@
 "The live check in flight is Pro: unlock it to carry on.": "Live-kontrollen under flygningen är Pro: lås upp den för att fortsätta.",
 "Unlocked on this PC. Thank you!": "Upplåst på den här datorn. Tack!",
 "You've used the 3 free uses of this: unlock Pro to carry on.": "Du har använt de 3 gratis användningarna: lås upp Pro för att fortsätta.",
-"Your PC's code:": "Din dators kod:"
+"Your PC's code:": "Din dators kod:",
+"Installing: LocalTC closes now, the update's window shows how it goes, and LocalTC opens again when it's done.": "Installerar: LocalTC stängs nu, uppdateringsfönstret visar hur det går och LocalTC öppnas igen när det är klart.",
+"The update couldn't start: {0}": "Uppdateringen kunde inte starta: {0}"
 }

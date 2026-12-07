@@ -1792,5 +1792,7 @@
 "The live check in flight is Pro: unlock it to carry on.": "De live controle tijdens de vlucht is Pro: ontgrendel die om verder te gaan.",
 "Unlocked on this PC. Thank you!": "Ontgrendeld op deze pc. Bedankt!",
 "You've used the 3 free uses of this: unlock Pro to carry on.": "Je hebt de 3 gratis keren gebruikt: ontgrendel Pro om verder te gaan.",
-"Your PC's code:": "Code van je pc:"
+"Your PC's code:": "Code van je pc:",
+"Installing: LocalTC closes now, the update's window shows how it goes, and LocalTC opens again when it's done.": "Installeren: LocalTC sluit nu, het updatevenster laat zien hoe het gaat en LocalTC opent weer als het klaar is.",
+"The update couldn't start: {0}": "De update kon niet starten: {0}"
 }

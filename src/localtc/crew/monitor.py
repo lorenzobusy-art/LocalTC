@@ -1255,7 +1255,7 @@ class Monitor(WatchMixin):
                           valid=lambda: st.assignments.speed_kt == assigned_kt and not self._on_approach())
         else:
             self.f.said.pop("speed_off_t", None)
-        # (No "in cloud at 2 degrees; engine anti-ice?" questions: ice building up is called when there is some.)
+        # (Anti-ice in icing conditions: crew.watches' _watch_icing.)
         self._cruise(own, t)
         self._approach(own, prev, t, agl)
 

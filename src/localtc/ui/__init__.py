@@ -203,6 +203,12 @@ def _set_icon(window) -> None:
     if sys.platform != "win32" or not ICON.exists():
         return
     try:
+        from localtc.ui.taskbar import brand
+
+        brand(ICON, APP_ID)  # what the taskbar goes by: the form's icon alone left Python's there
+    except Exception as exc:  # noqa: BLE001 - cosmetic
+        log.debug("No taskbar identity: %s", exc)
+    try:
         from System import Action  # pythonnet, which pywebview's WinForms backend runs on
         from System.Drawing import Icon
 

@@ -9,7 +9,8 @@
 
         powershell -ExecutionPolicy Bypass -File install\install.ps1
 
-    The models are picked for this computer (-Quality auto): its RAM and graphics card decide between the
+    The models are picked for this computer (-Quality auto, the first time: run again, it keeps the ones chosen in
+    the app): its RAM and graphics card decide between the
     light, balanced and quality sets. Change them any time in the app's Quick Settings.
 
     It is safe to run again: finished steps are skipped. Nothing is sent anywhere; downloads come from

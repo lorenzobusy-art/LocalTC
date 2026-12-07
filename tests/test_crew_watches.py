@@ -95,7 +95,7 @@ def test_picking_up_ice():
     pm = crew()
     cruise(pm)
     out = fly(pm, [systems(1.0, ice_pct=12.0)] + [air(1.1 + 2 * i) for i in range(5)])
-    assert "Picking up ice. Anti-ice on?" in said(out)
+    assert "Picking up ice. Wing anti-ice on?" in said(out)
 
 
 # --- step climbs -------------------------------------------------------------------------------------------------------

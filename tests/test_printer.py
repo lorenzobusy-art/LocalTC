@@ -507,3 +507,21 @@ def test_the_signature_check_is_ecdsa_p256():
     forged = (s + 1).to_bytes(32, "big").hex()
     assert not REAL_VERIFY("AAAA-BBBB-CCCC-DDDD", signature[:64] + forged, public)
     assert not REAL_VERIFY("AAAA-BBBB-CCCC-DDDD", "", public) and not REAL_VERIFY("AAAA-BBBB-CCCC-DDDD", "zz", public)
+
+
+def test_the_descents_print_is_not_printed_again_by_the_live_check(monkeypatch):
+    """The arrival's METAR printed at the descent: the live check's arrival window opening minutes later printed it
+    again (the same report, fetched twice)."""
+    import asyncio
+
+    page, c = _free_page(monkeypatch, {})
+    page.licensed = True
+    c.cfg.printer.printer = "Thermal"
+    printed = []
+    monkeypatch.setattr(page, "_print", lambda receipt, job, quiet=False: printed.append(job) or True)
+    page.monitor = Monitor(page.ofp, page._windows())
+    asyncio.run(page._print_descent_weather(wait_s=0))
+    assert printed == ["LDZA for the descent"]
+    source, text = page.monitor.last_weather["LDZA"]
+    changes = page.monitor.check([], {"LDZA": (source, f"METAR {text} =")}, 0.0)  # the same report, written otherwise
+    assert not changes.weather

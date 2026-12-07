@@ -24,6 +24,7 @@ class Updates:
         self.payload: Path | None = None
         self.apply_on_exit = False
         self.relaunch = False  # (the update always starts LocalTC again now: kept for the page)
+        self.launched = False  # the update's script is running, waiting for LocalTC to close
         self.quit: Callable[[], None] | None = None  # set by the window: closes the app
         found = update.staged()
         if found is not None:
@@ -73,19 +74,31 @@ class Updates:
         return self.view()
 
     async def install_now(self) -> dict:
+        """The update's window first, then LocalTC closes: started only once LocalTC had closed, an update that couldn't
+        start left the app closed with nothing on screen, and nobody knew whether it was updating."""
         if self.flying():
             raise RuntimeError("Finish or stop the flight first: LocalTC never updates mid-flight.")
         if self.payload is None:
             raise RuntimeError("Nothing downloaded yet.")
-        self.apply_on_exit, self.relaunch = True, True
-        self._set("ready", "Restarting to install the update ...")
+        ok, why = update.can_apply()
+        if not ok:
+            raise RuntimeError(why)
+        try:
+            await asyncio.to_thread(update.launch_apply, self.payload, relaunch=True)
+        except Exception as exc:
+            log.warning("Couldn't start the update: %s", exc)
+            self._set("failed", f"The update couldn't start: {exc}")
+            raise RuntimeError(f"The update couldn't start: {exc}") from None
+        self.launched = self.apply_on_exit = self.relaunch = True
+        self._set("ready", "Installing: LocalTC closes now, the update's window shows how it goes, and LocalTC opens "
+                           "again when it's done.")
         if self.quit is not None:
-            asyncio.get_running_loop().call_later(0.5, self.quit)
+            asyncio.get_running_loop().call_later(1.5, self.quit)
         return self.view()
 
     def on_exit(self) -> None:
-        """The app is closing: a downloaded update goes in now (asked for, or in auto mode)."""
-        if self.payload is None or not (self.apply_on_exit or self.mode() == "auto"):
+        """The app is closing: a downloaded update goes in now (auto mode; "install now" has started it already)."""
+        if self.launched or self.payload is None or not (self.apply_on_exit or self.mode() == "auto"):
             return
         try:
             # LocalTC opens again once it's in, in auto mode too: closed to update, it stayed closed, and nobody could

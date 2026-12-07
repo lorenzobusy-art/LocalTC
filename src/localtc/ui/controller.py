@@ -174,6 +174,10 @@ class AppController:
         self.window_show: Callable[[], None] | None = None  # the same: brings it to the front
         # A view in a window of its own (ui/__init__.py, the app's window): (view, its name) -> opened
         self.window_popout: Callable[[str, str], bool] | None = None
+        # The page's own switches (the map's layers, the legend folded, the tuning mode): kept here, not in each page's
+        # storage, so the window, its pop-outs and the sim's panel (another browser, another port) show them alike,
+        # and a new launch (another port: another storage) keeps them.
+        self.view_prefs: dict[str, str] = _load_view_prefs()
         self.companion_server: CompanionServer | None = None
         self.pilot = PilotRoutes(lambda: self.cfg, self.publish, hub=self.companion,
                                  on_signed_in=self._companion_on, on_signed_out=self._companion_off)
@@ -204,6 +208,7 @@ class AppController:
             (post, "flight/start"): self.api_start,
             (post, "window/show"): self.api_window_show,
             (post, "window/popout"): self.api_window_popout,
+            (post, "view/prefs"): self.api_view_prefs,
             (post, "flight/stop"): self.api_stop,
             (post, "flight/plan"): self.api_plan,
             (post, "flight/simbrief"): self.api_simbrief,
@@ -413,6 +418,7 @@ class AppController:
 
     def state(self) -> dict:
         return {
+            "view_prefs": dict(self.view_prefs),
             "status": self.status, "detail": self.status_detail,
             "source": self.source_kind, "plan": msgspec.to_builtins(self.plan) if self.plan else None,
             "flight": self.flight, "copilot": self.live.copilot_mode if self.live else self.cfg.copilot.mode,
@@ -1209,6 +1215,17 @@ class AppController:
         if after < 0:
             out["language"] = self.state().get("language") or "en"  # (the first call: the page's words in it)
         return out
+
+    async def api_view_prefs(self, args: dict) -> dict:
+        """One of the page's switches changed in one window: kept, and sent to the others."""
+        key, value = str(args.get("key") or ""), str(args.get("value") or "")
+        if not VIEW_PREF_KEY.fullmatch(key) or len(value) > 40:
+            raise HttpError(400, "Not a view setting")
+        if self.view_prefs.get(key) != value:
+            self.view_prefs[key] = value
+            await asyncio.to_thread(_save_view_prefs, dict(self.view_prefs))
+            self.publish("view_prefs", dict(self.view_prefs))
+        return {"ok": True}
 
     async def api_window_popout(self, args: dict) -> dict:
         """One of the window's views in a window of its own (``view``: atc, map, efb, ...), to see ATC and the Live Map
@@ -2489,3 +2506,25 @@ def route_view(plan: FlightPlan | None) -> dict | None:
         return None
     return {"origin": plan.origin, "destination": plan.destination,
             "fixes": [{"ident": f.ident, "lat": f.lat, "lon": f.lon, "kind": f.kind} for f in plan.fixes]}
+
+
+VIEW_PREF_KEY = re.compile(r"[a-z][a-z0-9-]{0,30}")
+
+
+def _view_prefs_path() -> Path:
+    return data_dir() / "view_prefs.json"
+
+
+def _load_view_prefs() -> dict[str, str]:
+    try:
+        data = msgspec.json.decode(_view_prefs_path().read_bytes())
+    except (OSError, msgspec.DecodeError):
+        return {}
+    return {str(k): str(v) for k, v in data.items() if VIEW_PREF_KEY.fullmatch(str(k))} if isinstance(data, dict) else {}
+
+
+def _save_view_prefs(prefs: dict[str, str]) -> None:
+    try:
+        _view_prefs_path().write_bytes(msgspec.json.encode(prefs))
+    except OSError as exc:
+        log.debug("View settings not saved: %s", exc)
