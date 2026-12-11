@@ -525,3 +525,15 @@ def test_the_descents_print_is_not_printed_again_by_the_live_check(monkeypatch):
     source, text = page.monitor.last_weather["LDZA"]
     changes = page.monitor.check([], {"LDZA": (source, f"METAR {text} =")}, 0.0)  # the same report, written otherwise
     assert not changes.weather
+
+
+def test_the_sections_picked_are_kept_with_the_rest_after_a_restart(tmp_path):
+    from localtc.config import load_config, save_settings
+
+    path = tmp_path / "settings.toml"
+    cfg = load_config(settings=None)
+    cfg.printer.sections = {**cfg.printer.sections, "metar_orig": True, "alternate": False}
+    save_settings(cfg, base=load_config(settings=None), path=path)
+
+    assert load_config(settings=path).printer.sections == cfg.printer.sections
+    assert load_config(settings=path).printer.sections["general"] is True

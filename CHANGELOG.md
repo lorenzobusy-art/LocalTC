@@ -153,6 +153,7 @@ a new minor version adds features, a patch fixes them.
   empty).
 
 ### Fixed
+- **The cockpit printer keeps the OFP sections picked:** after a restart only the sections ever changed stayed ticked, and the rest (SID/STAR, route, levels and times, the alternate) came back unticked.
 - **"Ready for push and start" answered with the taxi:** the language model read it as ready for departure, and ground
   gave the taxi with no push. A call that asks for the push is never read as ready for departure or for the taxi
   (a push called complete, ready to taxi, still is).

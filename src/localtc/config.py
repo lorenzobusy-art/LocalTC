@@ -606,6 +606,11 @@ class UiConfig(_Section):
     replay_audio: bool = False
 
 
+# The OFP's sections the cockpit printer prints until the pilot says otherwise
+OFP_SECTIONS = {"general": True, "fuel_weights": False, "alternate": True, "weather_notam": False, "metar_orig": False,
+                "metar_dest": False, "metar_altn": False, "airac_check": False}
+
+
 class PrinterConfig(_Section):
     """The cockpit printer (EFB > Printer): a mini ESC/POS thermal printer installed as a Windows printer. The
     network it looks at is the ATC tab's (VATSIM or IVAO hybrid; Only LocalTC: METARs only)."""
@@ -625,11 +630,10 @@ class PrinterConfig(_Section):
     paper_saver: bool = False  # in flight only the ATIS's (or METAR's) updates printed, not the controllers'
     license_signature: str = ""  # Pro: the license server's signature of this PC's code (printer.license)
     # The OFP's sections printed
-    sections: dict[str, bool] = msgspec.field(default_factory=lambda: {
-        "general": True, "fuel_weights": False, "alternate": True, "weather_notam": False, "metar_orig": False,
-        "metar_dest": False, "metar_altn": False, "airac_check": False})
+    sections: dict[str, bool] = msgspec.field(default_factory=OFP_SECTIONS.copy)
 
     def __post_init__(self) -> None:
+        self.sections = {**OFP_SECTIONS, **self.sections}  # the settings file keeps only the ones changed
         self.width = min(64, max(16, self.width))
         self.check_interval_min = max(5, self.check_interval_min)
         self.departure_cutoff_min = min(45, max(0, self.departure_cutoff_min))
