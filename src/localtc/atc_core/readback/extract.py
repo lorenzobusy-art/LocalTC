@@ -1190,7 +1190,9 @@ def values_equal(element: str, heard: Any, expected: Any) -> bool:
         if " " in str(expected) and str(heard).split():
             # A navaid by its name ("Pisa VOR"): its name read back, with or without "VOR".
             return str(heard).split()[0].lower() == str(expected).split()[0].lower()
-        return str(heard).lower() == str(expected).lower() or fix_matches(str(heard).split()[0], str(expected))
+        word = str(heard).split()[0]
+        return str(heard).lower() == str(expected).lower() or fix_matches(word, str(expected)) \
+            or _heard_as_a_word(word, str(expected))
     if element == "procedure":
         return procedure_matches(str(heard), str(expected))
     return heard == expected
@@ -1211,6 +1213,15 @@ def _sounds_like(heard: str, expected: str) -> bool:
     heard, expected = heard.upper(), expected.upper()
     return len(expected) >= 5 and len(heard) == len(expected) and heard[:3] == expected[:3] \
         and heard.translate(SOUNDS) == expected.translate(SOUNDS)
+
+
+# Words of the radio that speech-to-text writes where a fix was said ("direct Descend" for "direct DESIG").
+FIX_HEARD_AS = ("DESCEND", "DESCENT")
+
+
+def _heard_as_a_word(heard: str, expected: str) -> bool:
+    """A readback's fix come back as one of the radio's own words that starts like it."""
+    return heard.upper() in FIX_HEARD_AS and len(expected) >= 5 and heard.upper()[:3] == expected.upper()[:3]
 
 
 def fix_matches(heard: str, expected: str) -> bool:

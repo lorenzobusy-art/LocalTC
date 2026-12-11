@@ -427,6 +427,13 @@ def is_report(heard: str) -> bool:
 _NEGATED = re.compile(r"\b(?:not|no|n't|isn't|aren't|can't|cannot|don't)\b")
 
 
+# A clearance is ATC's to give: the copilot only repeats one ATC gave ("Confirmed, 23R, cleared for takeoff" answering
+# a misheard checklist line).
+_CLEARANCE = re.compile(r"\bcleared (?:(?P<takeoff>(?:for )?(?:the )?take ?off)|(?P<land>(?:to land|for landing))|"
+                        r"(?P<lineup>to line up)|(?P<cross>to cross))\b")
+_NOT_YET = re.compile(r"\b(?:when|once|until|before|after|if|wait(?:ing)?|need|request|ask(?:ing)?)\b")
+
+
 def unsupported_claim(reply: str, facts: dict[str, str]) -> str | None:
     """Why ``reply`` says something about this flight the facts don't show (None: it doesn't)."""
     get = lambda k: str(facts.get(k, "")).lower()  # noqa: E731
@@ -437,6 +444,10 @@ def unsupported_claim(reply: str, facts: dict[str, str]) -> str | None:
         low = sentence.lower()
         if _NEGATED.search(low):
             continue
+        if (clearance := _CLEARANCE.search(low)) and not low.rstrip().endswith("?") and not _NOT_YET.search(low):
+            said = " ".join(str(v).lower() for v in facts.values())
+            if not any(m.lastgroup == clearance.lastgroup for m in _CLEARANCE.finditer(said)):
+                return f"claims we're cleared {clearance.group(0).split('cleared ', 1)[-1]} (ATC didn't say so)"
         if re.search(r"auto ?land", low) and re.search(r"armed|set|engaged|ready|on\b", low):
             return "claims the autoland is armed (nothing shows it)"
         if re.search(r"on (?:the )?(?:glide ?slope|glide ?path)|on profile|established", low) \

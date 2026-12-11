@@ -188,6 +188,7 @@ ONLINE_QUIET = (AtcTransmission, RadioChatter, AtcThinking, ReadbackEvaluated)
 ONLINE_RELEASED_S = 1200.0  # an online airspace that let the flight go isn't proposed again for this long
 ONLINE_TELL_AGAIN_S = 600.0  # a controller the pilot was told of and didn't call: said again after this long
 UNICOM_MHZ = 122.8  # the only way off an online network's controller who still has the flight: unicom
+ONLINE_COM2_S = 10.0  # transmitting on COM2 with COM1 still on the network's controller: off them only after this
 ONLINE_WRONG_AGAIN_S = 45.0  # on a wrong frequency with the network's controller still working the flight: said again
 ONLINE_GO_AROUND_S = 900.0  # gone around on the network's tower or approach: theirs to sequence again, this long at most
 # The calls to LocalTC's real flights (``traffic_call``), and the controller who makes each.
@@ -991,6 +992,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         # Off the network's frequency (a mistuned COM1) with their controller still working the flight: still theirs,
         # LocalTC quiet, the pilot told the right frequency. Only unicom (122.8), or their leaving, ends it.
         self.online_wrong: OnlineController | None = None
+        self._online_com2_t: float | None = None  # transmitting on COM2 since then, COM1 still on theirs
         self._online_go_around_t: float | None = None  # gone around with the network's tower or approach on COM1
         self._online_told: dict[str, float] = {}  # callsign: when the pilot was told to call them
         # The airspaces whose online controllers released the flight ("contact unicom"): none of that airspace's
@@ -2319,7 +2321,20 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         out: list[BusEvent] = []
         net = online_atc.network_name(self.cfg.online_network)
         was = self.online_tuned
-        self.online_tuned = tuned = online_atc.tuned_to(self.online, own)
+        tuned = online_atc.tuned_to(self.online, own)
+        if tuned is None and was is not None and own.tx_radio == 2 \
+                and online_atc.same_mhz(own.com1_mhz, was.frequency_mhz):
+            # A moment on COM2 (a word on unicom, a button on the audio panel) isn't leaving the network: a second of it
+            # at the gate had LocalTC take the flight over.
+            if self._online_com2_t is None:
+                self._online_com2_t = own.t
+            if own.t - self._online_com2_t < ONLINE_COM2_S:
+                return out
+        else:
+            self._online_com2_t = None
+        if tuned is None and not self._localtc_frequency(own.tx_mhz):
+            tuned = online_atc.far_centre(self.online, own, self._flight_path())
+        self.online_tuned = tuned
         phase = self.state.phase or P.PARKED.value
         self.online_best = best = online_atc.best(self.online, own, phase)
         needed = online_atc.need(phase, own)
@@ -2374,6 +2389,18 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                 out.append(self._alert(own.t, "online_gap", f"No {net} controller for this from {tuned.callsign}: "
                                                             f"LocalTC's {local.station}, set {local.mhz:.3f} on COM1"))
         return out
+
+    def _localtc_frequency(self, mhz: float) -> bool:
+        """One of LocalTC's controllers is on ``mhz``: the airports', the radar's so far, or the one the pilot is sent
+        to."""
+        theirs = [*self.facilities, *self._radar_seen.values(), self.state.comms.expected, self.online_back_to]
+        return any(f is not None and f.matches(mhz) for f in theirs)
+
+    def _flight_path(self) -> list[tuple[float, float]]:
+        """The flight's way: the origin, the route's fixes, the destination."""
+        ends = [self.geometry(self.state.flight.origin), self.geometry(self.state.flight.destination)]
+        first, last = ([(g.airport.lat, g.airport.lon)] if g is not None else [] for g in ends)
+        return [*first, *((f.lat, f.lon) for f in self.cfg.route), *last]
 
     def _online_still_theirs(self, left: OnlineController, own: OwnshipState, phase: str) -> bool:
         """COM1 just went off the network controller ``left`` (or is still off them): whether the flight is still theirs.

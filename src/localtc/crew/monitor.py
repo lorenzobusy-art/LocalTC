@@ -1086,6 +1086,8 @@ class Monitor(WatchMixin):
 
     def _runway_ahead(self, own: OwnshipState, t: float) -> None:
         """Closing on a runway without a clearance onto or across it: hold short."""
+        if getattr(self.engine, "online_muted", False):
+            return  # the network's controller clears it, and the copilot can't hear them
         st = self.engine.state
         icao = st.flight.destination if self.phase == "TAXI_IN" else st.flight.origin
         geo = self.engine.geometry(icao)
@@ -1114,7 +1116,10 @@ class Monitor(WatchMixin):
             if crossing is not None and str(crossing.slots.get("runway", "")) in idents and t - crossing.t < 600:
                 ok = True
             if not ok:
-                self._call(f"hold_short:{rwy.name}", SAFETY, t, f"Hold short, runway {min(idents)} ahead!", again_s=90)
+                # By the end the flight is using: lining up for 23R was "hold short, runway 05L".
+                used = st.assignments.arrival_runway if self.phase == "TAXI_IN" else st.assignments.departure_runway
+                name = used if used in idents else min(idents)
+                self._call(f"hold_short:{rwy.name}", SAFETY, t, f"Hold short, runway {name} ahead!", again_s=90)
 
     def _vfr_watch(self, own: OwnshipState, t: float) -> None:
         """Flying VFR: the cruising altitude for the direction of flight (14 CFR 91.159, SERA 5005: magnetic course 0 to

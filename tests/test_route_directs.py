@@ -69,3 +69,17 @@ def test_the_station_name_has_no_arr():
 
     airport = Airport(icao="EBBR", name="BRUSSELS", lat=0.0, lon=0.0, elev_ft=0.0)
     assert station_name(Frequency(kind="approach", mhz=118.255, name="BRUSSELS ARR"), airport, "approach") == "Brussels Approach"
+
+
+def test_on_the_way_to_the_routes_first_fix_the_flight_is_on_its_route():
+    """Climbing out towards DESIG, 12 miles short of it: "proceed direct DESIG, you're 12 miles off your route"."""
+    from localtc.atc_core.readback.extract import values_equal
+
+    engine = engine_at_kbfi()
+    _routed(engine)
+    engine.state.flight.origin = "KBFI"
+    here = engine.geometry("KBFI").airport
+    halfway = _own(engine, 50.0, lat=(here.lat + 45.0) / 2, lon=(here.lon - 122.0) / 2, hdg_true=180.0,
+                   on_ground=False, alt=15000.0)
+    assert engine._off_route_nm(halfway) < 1.0
+    assert values_equal("fix", "Descend", "DESIG") and not values_equal("fix", "Descend", "HUNQI")

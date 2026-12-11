@@ -628,3 +628,33 @@ def test_only_localtc_unless_a_network_is_picked(tmp_path, monkeypatch):
     assert online_network(controller.cfg) == ""  # the box ticked: still LocalTC's ATC until VATSIM or IVAO is picked
     controller.cfg.atc.online_network = ""  # (saved by the version that made you choose)
     assert online_network(controller.cfg) == ""
+
+
+def test_a_centre_on_the_flights_way_is_theirs_from_further_off_than_its_range():
+    """Bremen's radar (126.325) called the flight over the Dutch coast, a quarter of an hour before its airspace:
+    LocalTC had nobody on the frequency, left the calls unanswered and the copilot held the crew to its old level."""
+    bremen = ctl("EDWW_ALR_CTR", 126.325, 53.648, 8.957, "CTR")
+    own = msgspec.structs.replace(online_atc.point(52.79, 3.70, ground=False, alt_ft=36000, agl_ft=36000),
+                                  com1_mhz=126.325)
+    way = [(53.35, -2.27), (53.86, 7.35), (54.62, 8.70), (54.91, 8.34)]
+    assert online_atc.tuned_to([bremen], own) is None
+    assert online_atc.far_centre([bremen], own, way) == bremen
+    assert online_atc.far_centre([bremen], msgspec.structs.replace(own, on_ground=True), way) is None
+    seattle = ctl("ZSE_CTR", 126.325, kind="CTR")  # the same frequency, the other side of the world
+    assert online_atc.far_centre([seattle], own, way) is None
+
+
+def test_a_moment_on_com2_isnt_leaving_the_network():
+    """A second on COM2 (unicom) at the gate had "We're out of VATSIM coverage" and LocalTC's ATC back."""
+    engine, own = parked_engine(destination="KBFI", cruise_ft=12000, online_network="vatsim")
+    engine.handle(OnlineAtc(t=1, network="vatsim", controllers=(ctl("KPAE_DEL", 128.0),)))
+    on_theirs = msgspec.structs.replace(own, t=9, com1_mhz=128.0, com2_mhz=122.8)
+    engine.handle(on_theirs)
+    on_com2 = msgspec.structs.replace(on_theirs, com1_tx=False, com2_tx=True)
+    moment = engine.handle(msgspec.structs.replace(on_com2, t=10))
+    assert engine.online_muted and alerts(moment, "online_back") == []
+    engine.handle(msgspec.structs.replace(on_theirs, t=11))
+    engine.handle(msgspec.structs.replace(on_com2, t=60))
+    assert engine.online_muted  # (counted afresh each time)
+    stayed = engine.handle(msgspec.structs.replace(on_com2, t=75))
+    assert not engine.online_muted and alerts(stayed, "online_back")

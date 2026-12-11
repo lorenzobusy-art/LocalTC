@@ -51,6 +51,7 @@ TOWER_ZONE_AGL_FT = 3000.0  # ... below this above it
 APPROACH_MAX_FT = 24500.0  # an approach (or departure) controller below FL245
 TUNED_SLACK = 1.5  # COM1 on a controller's frequency counts as with them out to this times their range
 TUNED_AREA_NM = 40.0  # ... or this close outside their outline (the controller took the flight early, Milan at Turin)
+TUNED_FAR_NM = 250.0  # ... a centre off the route, in the air, this far off (``far_centre``)
 SAME_MHZ = 0.004  # 121.800 and 121.805 are one frequency (8.33 kHz spacing)
 RELEVANT_NM = 400.0  # the controllers kept around the aircraft and its route's points (beyond their own range)
 
@@ -305,6 +306,31 @@ def tuned_to(controllers: Iterable[OnlineController], own: OwnshipState) -> Onli
     mhz = own.tx_mhz
     near = [c for c in controllers if same_mhz(c.frequency_mhz, mhz) and _reaches(c, own)]
     return min(near, key=lambda c: (_specific(c), distance_nm(own.lat, own.lon, c.lat, c.lon))) if near else None
+
+
+def far_centre(controllers: Iterable[OnlineController], own: OwnshipState,
+               path: Iterable[tuple[float, float]] = ()) -> OnlineController | None:
+    """A centre COM1 is on from further off than ``tuned_to`` counts: in the air, the network's controllers call
+    flights to them well before their airspace. One whose airspace is on the flight's way (``path``) counts from
+    anywhere (Bremen's radar on 126.325 over the Dutch coast, the flight's own centre a quarter of an hour later);
+    any other within ``TUNED_FAR_NM``. Only for a frequency that's no LocalTC controller's (the caller's to say)."""
+    if own.on_ground:
+        return None
+    mhz = own.tx_mhz
+    on_it = [c for c in controllers if c.kind in ("CTR", "FSS") and same_mhz(c.frequency_mhz, mhz)]
+    if not on_it:
+        return None
+    points = along(list(path))
+
+    def counts(c: OnlineController) -> bool:
+        if distance_nm(own.lat, own.lon, c.lat, c.lon) <= TUNED_FAR_NM:
+            return True
+        area = area_of(c)
+        return area is not None and (any(area.contains(lat, lon) for lat, lon in points)
+                                     or _near_outline(area, own, TUNED_FAR_NM))
+
+    far = [c for c in on_it if counts(c)]
+    return min(far, key=lambda c: distance_nm(own.lat, own.lon, c.lat, c.lon)) if far else None
 
 
 def relevant(controllers: Iterable[OnlineController], points: Iterable[tuple[float, float]],

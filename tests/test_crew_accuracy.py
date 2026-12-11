@@ -179,3 +179,14 @@ def test_the_fslabs_fcu_is_pushed_and_pulled_and_its_seatbelt_sign_clicked():
     knob = [w for w in belt.writes if isinstance(w, TurnKnob)][0]
     assert knob.var == "L:VC_OVHD_SIGNS_SeatBelts_Switch" and knob.target == 20
     assert not plan(Command("heading", "190"), Cockpit(own=own(1.0, on_ground=True), profile=fsl)).after
+
+
+def test_a_clearance_is_atcs_to_give():
+    """A checklist answer misheard got "Confirmed, 23R, cleared for takeoff" from the copilot, with no clearance."""
+    facts = {"phase": "taxi out", "departure runway": "23R", "ATC last said": 'Ground: "taxi to runway 23R"'}
+    for words in ("Confirmed, 23R, cleared for takeoff.", "We're cleared to land.", "Cleared to line up."):
+        assert "cleared" in (unsupported_claim(words, facts) or ""), words
+    for words in ("Once we're cleared for takeoff.", "Are we cleared for takeoff?", "We're not cleared to land yet."):
+        assert unsupported_claim(words, facts) is None, words
+    given = {"ATC last said": 'Tower: "runway 23R, cleared for takeoff"'}
+    assert unsupported_claim("Cleared for takeoff, 23R.", given) is None

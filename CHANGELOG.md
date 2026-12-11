@@ -153,6 +153,12 @@ a new minor version adds features, a patch fixes them.
   empty).
 
 ### Fixed
+- **A VATSIM or IVAO centre that calls you early is recognised:** tuned to a centre whose airspace is further along your route (Bremen's radar over the Dutch coast), LocalTC found nobody on the frequency, left your calls unanswered and the copilot called "Altitude!" against LocalTC's old level. You're with them as soon as you tune them.
+- **A moment on COM2 isn't leaving the network:** a second transmitting on COM2 (unicom) brought LocalTC's ATC back. It takes ten seconds now, with COM1 still on the network's controller.
+- **No "hold short" with the network's tower:** the copilot can't hear their clearances, and said "hold short, runway 05L" lining up for 23R. With LocalTC's ATC it names the end of the runway you're using.
+- **The copilot never makes up a clearance:** a misheard checklist answer got "confirmed, cleared for takeoff". It only repeats one ATC gave.
+- **No "off your route" on the way to the first fix:** the leg from the airport to it counts as part of the route.
+- **"Direct DESIG" heard as "descend" is accepted** as the readback.
 - **The cockpit printer keeps the OFP sections picked:** after a restart only the sections ever changed stayed ticked, and the rest (SID/STAR, route, levels and times, the alternate) came back unticked.
 - **"Ready for push and start" answered with the taxi:** the language model read it as ready for departure, and ground
   gave the taxi with no push. A call that asks for the push is never read as ready for departure or for the taxi

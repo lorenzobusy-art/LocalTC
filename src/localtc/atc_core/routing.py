@@ -218,6 +218,11 @@ class RoutingMixin:
         legs = points[floor:]
         if len(legs) < 2:
             return None
+        origin = self.geometry(self.state.flight.origin) if floor == 0 else None
+        if origin is not None:
+            # Before the route's first fix, the way to it from the airport is the route too ("direct DESIG, you're 12
+            # miles off your route" to a flight still on its way to DESIG).
+            legs = [(origin.icao, origin.airport.lat, origin.airport.lon), *legs]
         off = min(_leg_nm(own.lat, own.lon, a[1], a[2], b[1], b[2]) for a, b in zip(legs, legs[1:]))
         direct, start = getattr(self, "_direct_fix", None), getattr(self, "_direct_from", None)
         to = next((p for p in legs if p[0].upper() == direct), None) if direct and start else None
