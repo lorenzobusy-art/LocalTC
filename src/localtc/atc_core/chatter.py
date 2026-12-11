@@ -25,9 +25,43 @@ from localtc.atc_core.values import Callsign, Phrase, Wind
 # (Never clearance delivery's, nor the ramp's: a delivery frequency is one aircraft at a time copying a clearance, and
 # a ramp's isn't ATC's.)
 GAP_S: dict[str, tuple[float, float]] = {
-    "ground": (45.0, 110.0), "tower": (35.0, 90.0), "departure": (45.0, 100.0),
-    "approach": (40.0, 95.0), "center": (70.0, 170.0),
+    # (Approach and tower the busiest: "approach is yet again so quiet", twenty arrivals into Fort Lauderdale)
+    "ground": (45.0, 110.0), "tower": (30.0, 75.0), "departure": (40.0, 90.0),
+    "approach": (28.0, 70.0), "center": (70.0, 170.0),
 }
+
+
+TERMINAL_NM = 80.0  # departure's flights come from within this, approach's are going to within it
+DESCENT_FROM_NM = 220.0  # a centre brings a flight down only this close to where it's going (FL390 is ~120 miles of it)
+STEP_CLIMB_TRIP_NM = 1500.0  # a step climb only on a flight this long ...
+STEP_CLIMB_LEFT_NM = 500.0  # ... with this far still to go
+DESCENT_FT_PER_NM = 300.0  # the lowest a descending flight is given: about this per mile still to fly (three to one)
+APPROACH_FT_PER_NM = 200.0
+
+
+def _far(nm: float | None, limit: float) -> bool:
+    return nm is not None and nm > limit
+
+
+def _near(nm: float | None, limit: float) -> bool:
+    return nm is not None and nm < limit
+
+
+def cruise_level(other: "Other") -> int:
+    """The highest it's climbed to: about a thousand feet for every ten miles of a short trip (a hop levels off low),
+    and never above what its type flies."""
+    top = other.ceiling_ft
+    if other.trip_nm is not None:
+        top = min(top, max(10000, int(round(other.trip_nm * 100 / 1000.0)) * 1000))
+    return top
+
+
+def descent_floor(other: "Other", ft_per_nm: float = DESCENT_FT_PER_NM) -> int:
+    """The lowest it's brought down to, by the miles it still has to fly (0: not known). Approach's arrivals lower:
+    their way in is longer than the straight line (``APPROACH_FT_PER_NM``)."""
+    if other.to_nm is None:
+        return 0
+    return int(other.to_nm * ft_per_nm // 1000 * 1000)
 
 
 @dataclass(frozen=True)
@@ -64,6 +98,16 @@ class Other:
     # from some other gate. Empty: not known (a route of the airport's is said then).
     route: tuple[str, ...] = ()
     final_nm: float | None = None  # on the final already, this far out
+    # Where it's going, when its route is known (the live traffic's, from adsbdb): the miles flown from its origin, still
+    # to fly to its destination, and the whole trip. A climb or descent it's given fits them: a Ryanair to Gatwick comes
+    # down, a long-haul climbs on, a short hop levels off low ("it seems like it's just random climbs and descents").
+    from_nm: float | None = None
+    to_nm: float | None = None
+    trip_nm: float | None = None
+    ceiling_ft: int = 41000  # its type's usual highest level
+    gs_kt: float = 0.0  # its speed over the ground (an arrival going faster than its leg's is slowed)
+    out_nm: float | None = None  # from approach's airport (an arrival still well out is held when the pilot's is)
+    gate: str = ""  # taxiing in: the stand the sim's AI was given ("Gate 22E"), its route the way there
 
 
 @dataclass
@@ -84,6 +128,9 @@ class Scene:
     approach: Any = None  # approach's arrivals: the approach in use (an Approach), as the pilot's own flight gets it
     approach_alt: int = 3000  # where the final is joined
     atis: str = ""  # the arrival ATIS letter the arrivals check in with
+    # The pilot's own flight held for the arrival traffic: {"fix", "heading", "turn", "altitude", "efc", "position"}.
+    # The others still well out are held there too, stacked above it, as the pilot's flight was told.
+    hold: dict[str, Any] | None = None
 
 
 class Chatter:
@@ -91,6 +138,11 @@ class Chatter:
         self.library = library
         self.rng = random.Random(seed or 1)
         self.last: Other | None = None  # who the last exchange was with
+        self.held: dict[str, tuple[int, int, str]] = {}  # others told to hold: ident -> (place in the stack, number said, EFC)
+        # Who has checked in with which controller, and who's been sent on from one: a flight checks in once, and once
+        # handed on it's gone from that frequency (Air Crete 923 checked in with Madrid Control four times).
+        self.checked_in: set[tuple[str, str]] = set()
+        self.sent_on: set[tuple[str, str]] = set()
 
     def gap(self, controller: str) -> float:
         low, high = GAP_S.get(controller, (60.0, 150.0))
@@ -106,9 +158,19 @@ class Chatter:
             return []
         other, (kind, iid, slots) = self.rng.choice(choices)
         self.last = other
+        if kind in ("checkin", "arrival_checkin"):
+            self.checked_in.add((scene.station, other.callsign.ident))
+        if iid == "common.contact":
+            self.sent_on.add((scene.station, other.callsign.ident))
+        if iid == "common.hold":
+            self.held[other.callsign.ident] = (slots["place"], slots["number"], slots["efc"])
+        elif iid == "common.hold_update":
+            place, _, efc = self.held[other.callsign.ident]
+            self.held[other.callsign.ident] = (place, slots["number"], efc)
         cs = other.callsign
         slots = {**slots, "callsign": cs}
         shown = cs.telephony + " " + cs.flight_number if cs.is_airline else cs.ident
+        shown = f"{shown} {cs.weight}" if cs.weight else shown  # "American 3184 heavy"
         atc = self.library.render(iid, slots, rng=self.rng)
         lines = []
         if kind == "checkin":  # the aircraft calls first: "Montreal Centre, Westjet 452, flight level 350"
@@ -153,7 +215,7 @@ class Chatter:
         station = scene.station if rng.random() < 0.8 else scene.station.split()[-1]  # "Phoenix Ground", "Ground"
         if iid.startswith("ground.pushback"):
             ask = rng.choice(("request pushback", "ready to push", "request push and start", "ready for pushback"))
-        elif iid.startswith("ground.taxi_in"):
+        elif iid.startswith(("ground.taxi_in", "ground.taxi_to_gate")):
             ask = rng.choice(("clear of the runway", "clear of the runway, taxi to the gate", "with you, clear of the runway"))
         elif iid.startswith("tower."):
             r = slots.get("runway", "")
@@ -170,6 +232,8 @@ class Chatter:
 
     def _options(self, scene: Scene, other: Other) -> list[tuple[str, str, dict[str, Any]]]:
         """What this controller would say to ``other``, given what it's doing."""
+        if (scene.station, other.callsign.ident) in self.sent_on:
+            return []  # handed on already: it's on the next controller's frequency
         rng = self.rng
         c, doing = scene.controller, other.doing
         out: list[tuple[str, str, dict[str, Any]]] = []
@@ -188,6 +252,10 @@ class Chatter:
                 out.append(("atc", "ground.handoff_tower", {"station": station, "frequency": mhz}))
             elif doing == "taxiing_out" and runway and route:
                 out.append(("request", "ground.taxi_out", {"runway": runway, "taxi_route": route}))
+            elif doing == "taxiing_in" and other.gate and other.route:
+                out.append(("request", "ground.taxi_to_gate", {"gate": other.gate, "taxi_route": other.route}))
+            elif doing == "taxiing_in" and other.gate:
+                out.append(("request", "ground.taxi_to_gate_no_route", {"gate": other.gate}))
             elif doing == "taxiing_in" and route:
                 out.append(("request", "ground.taxi_in", {"taxi_route": tuple(reversed(route))}))  # the way back in
         elif c == "tower" and runway and doing == "pattern" and wind is not None:
@@ -208,29 +276,41 @@ class Chatter:
                 out.append(("request", "tower.luaw", {"runway": runway}))
             elif doing == "landing" and wind is not None:
                 out.append(("atc", "tower.land", {"runway": other.runway or runway, "wind": wind}))
+        elif c == "approach" and doing in ("descending", "level") and (held := self._held(scene, other)) is not None:
+            return held  # (the pilot's flight in the hold: this one held, or told its number)
         elif c == "approach" and other.leg and scene.approach is not None and doing in ("descending", "level"):
             out += self._arrival(scene, other)
         elif c in ("departure", "approach") and doing in ("climbing", "descending", "level"):
-            if doing == "climbing":
-                out.append(("atc", "common.climb", {"altitude": min(17000, other.level_ft + rng.choice((2000, 4000, 6000)))}))
-            elif doing == "descending":
-                out.append(("atc", "common.descend", {"altitude": max(2000, other.level_ft - rng.choice((2000, 3000, 4000)))}))
-            if scene.handoff is not None and (doing != "climbing" or other.level_ft >= 10000):
+            # Departure climbs its departures and approach brings its arrivals down: "American 108, descend 2,000 feet"
+            # was Heathrow Departure's, to a flight landing there.
+            if c == "departure" and doing == "climbing" and not _far(other.from_nm, TERMINAL_NM):
+                top = min(17000, cruise_level(other))
+                out.append(("atc", "common.climb", {"altitude": min(top, other.level_ft + rng.choice((2000, 4000, 6000)))}))
+            elif c == "approach" and doing == "descending" and not _far(other.to_nm, TERMINAL_NM):
+                lowest = max(2000, descent_floor(other, APPROACH_FT_PER_NM))
+                out.append(("atc", "common.descend", {"altitude": max(lowest, other.level_ft - rng.choice((2000, 3000, 4000)))}))
+            theirs = doing != ("descending" if c == "departure" else "climbing")
+            if scene.handoff is not None and theirs and (doing != "climbing" or other.level_ft >= 10000):
                 station, mhz = scene.handoff
                 out.append(("atc", "common.contact", {"station": station, "frequency": mhz}))
         elif c == "center" and other.level_ft >= 10000:
             level = max(11000, min(41000, other.level_ft))
+            top = cruise_level(other)
             if doing == "level":
                 # Answered the way the pilot's own check-in is: mostly "roger" (its level known from the last
-                # controller), now and then "maintain FL350", and now and then a step climb.
+                # controller), now and then "maintain FL350", and now and then a step climb (only a long flight's, still
+                # far from where it's going, and never past what its type flies).
                 checkin = "center.checkin_level" if rng.random() < 0.25 else "center.checkin_ack"
-                out.append(("checkin", checkin, {"level": level, "station": scene.station, "altitude": level}))
-                if level <= 39000 and rng.random() < 0.4:
+                if (scene.station, other.callsign.ident) not in self.checked_in:
+                    out.append(("checkin", checkin, {"level": level, "station": scene.station, "altitude": level}))
+                long_way = (other.trip_nm is None or other.trip_nm >= STEP_CLIMB_TRIP_NM) and not _near(other.to_nm, STEP_CLIMB_LEFT_NM)
+                if long_way and level + 2000 <= other.ceiling_ft and rng.random() < 0.4:
                     out.append(("atc", "common.climb", {"altitude": level + 2000}))
             elif doing == "climbing":
-                out.append(("atc", "common.climb", {"altitude": min(41000, level + rng.choice((2000, 4000)))}))
-            else:
-                out.append(("atc", "common.descend", {"altitude": max(11000, level - rng.choice((2000, 4000, 6000)))}))
+                out.append(("atc", "common.climb", {"altitude": min(top, level + rng.choice((2000, 4000)))}))
+            elif not _far(other.to_nm, DESCENT_FROM_NM):
+                lowest = max(11000, descent_floor(other))
+                out.append(("atc", "common.descend", {"altitude": max(lowest, level - rng.choice((2000, 4000, 6000)))}))
             if scene.handoff is not None:
                 station, mhz = scene.handoff
                 out.append(("atc", "common.contact", {"station": station, "frequency": mhz}))
@@ -269,14 +349,54 @@ class Chatter:
                 "approach.intercept_cleared" if kind in ("ILS", "LOC", "LDA", "SDF") else "approach.intercept_course"
             out.append(("atc", iid, {**heading, "altitude": max(floor, min(level, floor + 1000)), "approach": approach}))
             return out
-        if level >= floor + 4000:
+        if level >= floor + 4000 and (scene.station, other.callsign.ident) not in self.checked_in:
             out.append(("arrival_checkin", "approach.descend", {"altitude": lower, "approach": approach,
                                                                 "station": scene.station}))
         if lower < level:
             out.append(("atc", "approach.turn_descend", {**heading, "altitude": lower}))
         out.append(("atc", "approach.heading" if other.leg in ("base", "downwind") else "approach.turn",
                     {**heading, "approach": approach}))
+        # Slowed for the sequence as it comes in, as the pilot's own flight is: 210 on the downwind, 180 on the base.
+        speed = {"downwind": 210, "base": 180}.get(other.leg, 250 if level > 10000 else 220)
+        if other.gs_kt > speed + 20 and level <= 12000:
+            out.append(("atc", "approach.speed", {"speed": speed}))
         return out
+
+    def _held(self, scene: Scene, other: Other) -> list[tuple[str, str, dict[str, Any]]] | None:
+        """With the pilot's own flight in the hold for the arrival traffic: one still well out held at the same fix, a
+        thousand feet above the last one, with a later EFC; one held already told its new number now and then. None:
+        not one of these (it's vectored, as before)."""
+        hold, ident = scene.hold, other.callsign.ident
+        if hold is None:
+            return None
+        if ident in self.held:
+            place, said, efc = self.held[ident]
+            number = hold["position"] + place  # behind the pilot's flight, each its place in the stack
+            if number >= said:
+                return []  # (nothing new to tell it)
+            return [("atc", "common.hold_update", {"efc": efc, "number": number,
+                                                    "message": Phrase(f"number {number}", f"number {speech.number_words(number)}")})]
+        if other.final_nm is not None or other.out_nm is None or other.out_nm < HOLD_OTHERS_NM or other.level_ft < hold["altitude"]:
+            return None
+        k = len(self.held) + 1
+        altitude, number = hold["altitude"] + 1000 * k, hold["position"] + k
+        efc = _later_clock(hold["efc"], 2 * k)
+        delay = max(1, 2 * (number - 1))
+        message = Phrase(f"number {number}, delay {delay} minutes due to arrival traffic",
+                         f"number {speech.number_words(number)}, delay {speech.number_words(delay)} minutes due to arrival traffic")
+        return [("atc", "common.hold", {"fix": hold["fix"], "heading": hold["heading"], "turn": hold["turn"],
+                                        "altitude": altitude, "efc": efc, "number": number, "place": k, "message": message})]
+
+
+HOLD_OTHERS_NM = 25.0  # an arrival still this far out is held with the pilot's flight; nearer, it's vectored in
+
+
+def _later_clock(efc: str, minutes: int) -> str:
+    """An EFC ("0432") so many minutes later ("0436")."""
+    if len(efc) != 4 or not efc.isdigit():
+        return efc
+    total = (int(efc[:2]) * 60 + int(efc[2:]) + minutes) % (24 * 60)
+    return f"{total // 60:02d}{total % 60:02d}"
 
 
 def readback_words(iid: str, slots: dict[str, Any], cs: Callsign, shown: str, rng: random.Random

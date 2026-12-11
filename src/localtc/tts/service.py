@@ -39,7 +39,7 @@ from localtc.sim_api import (
     RadioTuned,
     Transcript,
 )
-from localtc.tts.aviation import speakable
+from localtc.tts.aviation import said_thousands, speakable
 from localtc.tts.persona import Persona, persona_for
 from localtc.tts.player import Clip
 from localtc.tts.providers import PiperVoices, VoiceChain
@@ -156,7 +156,8 @@ class VoiceOut:
 
     async def _watch_radio(self) -> None:
         async for ev in self._radio:
-            if isinstance(ev, RadioTuned) and ev.radio == 1:
+            if isinstance(ev, RadioTuned):  # (ATC's: the radio transmitting, COM2 when that's selected; on COM1
+                # only, the station left on COM1 stayed "tuned" and every other flight's line was dropped as off it)
                 self.tuned, self._tunes_seen = ev.station, self._tunes_seen + 1
                 if hasattr(self.player, "tuned"):
                     self.player.tuned(ev.station)
@@ -318,7 +319,7 @@ class VoiceOut:
             role = "copilot" if kind in ("pilot", "intercom") else "atis" if kind == "atis" else "atc"
             who = self.persona(who, role, manner=manner or (kind if role == "atc" else ""))
         # (In another language its own voice reads the numbers: "viertausend", never "four zero zero zero".)
-        words = text if who.foreign else speakable(text)
+        words = text if who.foreign else speakable(said_thousands(text) if kind == "intercom" else text)
         if not words.strip():
             return None
         speech = self.voices.speak(words, who, local=local)

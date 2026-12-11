@@ -62,6 +62,7 @@ class Hold:
     ahead: frozenset[str] = frozenset()
     tas_kt: float = 230.0
     history: list[tuple[float, str]] = field(default_factory=list)
+    nearest_nm: float = 1e9  # the closest it's been to the fix since
 
     def racetrack(self, points: int = 24) -> list[tuple[float, float]]:
         """The racetrack's outline (lat, lon), for the maps."""
@@ -143,11 +144,11 @@ def clock(zulu_s: float | None, in_s: float) -> str:
 
 def nm(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dy = (lat2 - lat1) * 60.0
-    dx = (lon2 - lon1) * 60.0 * math.cos(math.radians((lat1 + lat2) / 2))
+    dx = ((lon2 - lon1 + 540.0) % 360.0 - 180.0) * 60.0 * math.cos(math.radians((lat1 + lat2) / 2))
     return math.hypot(dx, dy)
 
 
 def bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dy = lat2 - lat1
-    dx = (lon2 - lon1) * math.cos(math.radians((lat1 + lat2) / 2))
+    dx = ((lon2 - lon1 + 540.0) % 360.0 - 180.0) * math.cos(math.radians((lat1 + lat2) / 2))
     return math.degrees(math.atan2(dx, dy)) % 360

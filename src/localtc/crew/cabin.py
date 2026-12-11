@@ -93,6 +93,7 @@ class CabinSettings:
     chime: bool = True
     boarding_music: bool = True
     english_too: bool = True  # a crew whose language isn't English says each announcement in English too
+    repeat_in: str = ""  # ... in this language, not English: the radio's, when ATC is in another ("" English)
     interphone: bool = True  # the crew call the flight deck (boarding done, cabin secure, the service)
     captain: str = ""  # the pilot's name, for the welcome ("Captain Reyes"); "" the captain
 
@@ -133,9 +134,26 @@ START_BOARDING = re.compile(r"\b(?:start|begin|commence)\s+(?:the\s+|our\s+)?(de
                             # "Can we go boarding?", "let's do the boarding", "let's board": it went to the model, which
                             # answered "boarding hasn't been reported yet"
                             r"|\b(?:go|do)\s+(?:the\s+|with\s+(?:the\s+)?)?(de-?\s?)?boarding\b"
-                            r"|\blet'?s\s+(?:get\s+|go\s+)?(de-?\s?)?board(?:ing)?\b(?!\s+(?:pass|music))")
+                            r"|\blet'?s\s+(?:get\s+|go\s+)?(de-?\s?)?board(?:ing)?\b(?!\s+(?:pass|music))"
+                            # "alright, boarding time", "time to board"
+                            r"|\b(de-?\s?)?boarding\s+time\b|\btime\s+to\s+(de-?\s?)?board\b")
+# Agreeing to what they just said ("yes please start it" to "We're ready for boarding").
+AGREED = re.compile(r"^\W*(?:yes|yeah|yep|sure|ok(?:ay)?|alright|go\s+ahead|please\s+do|do\s+it|let'?s\s+do\s+it|"
+                    r"(?:please\s+)?(?:start|begin)\s+(?:it|them|now))\b", re.I)
+OFFER_S = 90.0  # their word about boarding answered this soon after: the answer's to it
 # Whisper's spellings of it ("Can we get the deborings started please?").
-DEBOARDING_HEARD = re.compile(r"\bde-?\s?bor(?:d)?ings?\b|\b(?:deep|dee|d)[\s-]boarding\b")  # ("deep boarding")
+DEBOARDING_HEARD = re.compile(r"\bde-?\s?bor(?:d)?ings?\b|\b(?:deep|dee|d)[\s-]boarding\b"  # ("deep boarding")
+                              r"|\bdeport(?:ing|ation)\b"  # ("let's get deporting started")
+                              # typed: "debarding please" (the cabin said "debarding now" and nobody got off), and
+                              # "disembarking", "deplaning", the words for it
+                              r"|\bde-?\s?b(?:a|oa|o)rding\b|\b(?:disembark|deplan)(?:ing|ment|e)?\b", re.I)
+PLEASE_TYPED = re.compile(r"\b(?:pls|plz|plse|pleez|plez)\b")
+# A reply saying the passengers are all off (or all on) before they are: the model's, not the cabin's ("We're proceeding
+# with deboarding. All passengers are safely off the aircraft." the moment the engines were off).
+EVERYONE_OFF = re.compile(r"\b(?:all\s+(?:the\s+)?passengers|everyone|everybody)\b[^.]*?\b(?:off|out|deplaned|disembarked)\b"
+                          r"|\bdeboarding\s+(?:is\s+)?(?:complete|completed|done|finished)\b", re.I)
+EVERYONE_ON = re.compile(r"\b(?:all\s+(?:the\s+)?passengers|everyone|everybody)\b[^.]*?\b(?:on\s*board|seated|boarded)\b"
+                         r"|\bboarding\s+(?:is\s+)?(?:complete|completed|done|finished)\b", re.I)
 ANNOUNCED = {  # what the radio log shows of an announcement (the voice says all of it)
     "boarding": "Boarding announcement", "welcome": "Welcome aboard", "safety": "Safety briefing", "safety_more": "Safety briefing",
     "exit_row": "Exit row briefing", "doors": "Doors to automatic", "night": "Cabin lights dimmed", "service": "Cabin service",
@@ -353,6 +371,9 @@ class _Later:
     data: dict = field(default_factory=dict)
 
 
+SAID_KEPT = 4  # the wordings of a line kept from the last flights, said another way while there's another
+
+
 class CabinCrew:
     def __init__(self, settings: CabinSettings | None = None, facts: Callable[[], Facts] | None = None, *,
                  seed: int = 1) -> None:
@@ -375,7 +396,33 @@ class CabinCrew:
         self._to_word: set[str] = set()  # the announcements it may word
         self._rolling_since: float | None = None
         self.model_wait_s = 10.0
+        self._said_path: Any = None  # where the wordings said on the last flights are kept (``remember``)
+        self._said_before: dict[str, list[str]] = {}  # key -> the wordings said last, newest last
         self._new_flight()
+
+    def remember(self, path) -> None:
+        """Where the wordings said on the last few flights are kept: a line heard last flight is said another way this
+        one ("'get home safely tonight', been too many times, it's getting stale")."""
+        self._said_path = path
+        try:
+            got = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(got, dict):
+                self._said_before = {str(k): [str(x) for x in v][-SAID_KEPT:] for k, v in got.items() if isinstance(v, list)}
+        except (OSError, ValueError):
+            self._said_before = {}
+
+    def _said(self, key: str, template: str) -> None:
+        """``template`` was said for ``key``: kept, so the next flights say it another way."""
+        said = [w for w in self._said_before.get(key, []) if w != template]
+        said.append(template)
+        self._said_before[key] = said[-SAID_KEPT:]
+        if self._said_path is None:
+            return
+        try:
+            self._said_path.parent.mkdir(parents=True, exist_ok=True)
+            self._said_path.write_text(json.dumps(self._said_before, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
 
     # ---- the flight ----
 
@@ -465,16 +512,18 @@ class CabinCrew:
 
     def languages(self) -> tuple[str, ...]:
         """The languages the announcements are made in, the first first: the airline's own, then the captain's
-        ([crew] language) when it isn't one of them, then English (unless the airline's own aren't English and English
-        isn't wanted too). Lufthansa with a Polish captain: German, Polish, English."""
+        ([crew] language) when it isn't one of them, then the language LocalTC's radio is in (``repeat_in``: German
+        with ATC in German; English otherwise). Lufthansa with a Polish captain: German, Polish, English; an English
+        airline with ATC in German: English, then German."""
         _, airline = self.airline()
         own = tuple(airline.languages) if airline is not None else ("en",)
         native = tuple(lang for lang in own if lang != "en")
         captains = (self.talks_in,) if self.talks_in and self.talks_in != "en" and self.talks_in in FOREIGN else ()
-        english = ("en",) if "en" in own and (self.settings.english_too or own[0] == "en") else ()
+        repeat = self.settings.repeat_in if self.settings.repeat_in in FOREIGN else "en"
+        again = (repeat,) if self.settings.english_too or own[0] == repeat else ()
         if own[0] == "en":  # (an English-speaking airline: English first, as it always is)
-            return tuple(dict.fromkeys(("en", *native, *captains)))
-        return tuple(dict.fromkeys((*native, *captains, *english))) or ("en",)
+            return tuple(dict.fromkeys(("en", *native, *captains, *again)))
+        return tuple(dict.fromkeys((*native, *captains, *again))) or ("en",)
 
     def passengers(self) -> int:
         """How many are on board: what GSX is boarding, else the flight plan's, else about what the aircraft would carry."""
@@ -636,22 +685,33 @@ class CabinCrew:
         return None, ""
 
     def _wording(self, key: str, values: dict[str, str]) -> str | None:
-        """``key``'s line in this crew member's manner, filled in; None when no wording can be filled. A line for the
-        moment (``cabin_when.WHEN``: night, a delay, the weather ...) most of the time when there's one."""
+        """``key``'s line in this crew member's manner, filled in; None when no wording can be filled."""
+        template = self._template(key, values)
+        return fill(template, values) if template is not None else None
+
+    def _template(self, key: str, values: dict[str, str]) -> str | None:
+        """``key``'s wording in this crew member's manner, one that can be filled; None when none can. A line for the
+        moment (``cabin_when.WHEN``: night, a delay, the weather ...) most of the time when there's one, and one not
+        said on the last few flights where there's another (``remember``)."""
         person = self.crew()[0]
         lines = LINES.get(key, {})
         options = [*lines.get(person.manner, ()), *lines.get("polished", ())]
         rng = random.Random(crc(f"{key}|{self.facts.callsign}|{self.seed}"))
+        said = set(self._said_before.get(key, ()))
         moment = [w for c in sorted(self._conditions(key)) for w in WHEN.get(key, {}).get(c, {}).get(person.manner, ())]
         fits = [o for o in moment if fill(o, values) is not None]
-        if fits and rng.random() < MOMENT_SHARE:
-            return fill(rng.choice(fits), values)
+        new_moment = [o for o in fits if o not in said]
+        if new_moment and rng.random() < MOMENT_SHARE:
+            return rng.choice(new_moment)
         first = options[: len(lines.get(person.manner, ()))] or options
-        for pool in (first, options):
-            ok = [o for o in pool if fill(o, values) is not None]
+        pools = [[o for o in pool if fill(o, values) is not None] for pool in (first, options)]
+        for ok in pools:  # one not said lately, in their own manner first
+            if new := [o for o in ok if o not in said]:
+                return rng.choice(new)
+        for ok in pools:  # (every one said lately: as before)
             if ok:
-                return fill(rng.choice(ok), values)
-        return None
+                return rng.choice(ok)
+        return rng.choice(fits) if fits else None
 
     def _english(self, key: str, *, landed: bool = False, extra: dict[str, str] | None = None) -> tuple[str, str] | None:
         text_values, said_values = self._values(landed=landed)
@@ -661,9 +721,12 @@ class CabinCrew:
             text_values[part] = ((self._wording(part, text_values) or "") + " ").lstrip()
             said_values[part] = ((self._wording(part, said_values) or "") + " ").lstrip()
         # The same wording for both (chosen by key and flight): the text is what was said.
+        template = self._template(key, text_values)
         text, said = self._wording(key, text_values), self._wording(key, said_values)
         if text is None or said is None:
             return None
+        if template is not None:
+            self._said(key, template)
         return text, said
 
     def _speech(self, text: str, spoken: str, channel: str, *, chime: str = "", language: str = "", summary: str = "") -> CabinSpeech:
@@ -787,6 +850,14 @@ class CabinCrew:
         elif isinstance(ev, WeatherReport):
             self._weather[ev.icao.upper()] = ev
         elif isinstance(ev, PhaseChanged):
+            if ev.previous is None and ev.phase in ("DEPARTURE", "CRUISE", "ARRIVAL", "APPROACH"):
+                # LocalTC started again in the air: the cabin carries on where it is, not as if just taken off ("free to
+                # move around the cabin" and "a word about your aircraft" again after a restart in the cruise)
+                for done in ("boarded", "begun", "safety", "secure_takeoff", "airborne", "seatbelt_off", "aircraft_talk"):
+                    self._mark(done, ev.t)
+                self._was_airborne = True
+                if ev.phase != "CRUISE":
+                    self._mark("service_call", ev.t)
             self._phase = ev.phase
         elif isinstance(ev, AircraftVars):
             self._vars.update(ev.values)
@@ -977,6 +1048,10 @@ class CabinCrew:
                 return f"another airline's name ({airline.name})"
         if to_captain and TO_PASSENGERS.match(reply):
             return "talking to the passengers, not the captain"
+        if EVERYONE_OFF.search(reply) and "deboarded" not in self.done and not EVERYONE_OFF.search(original):
+            return "everyone off before they are"
+        if EVERYONE_ON.search(reply) and "boarded" not in self.done and not EVERYONE_ON.search(original):
+            return "everyone on board before they are"
         return ""
 
     def _mark(self, key: str, t: float) -> None:
@@ -1226,6 +1301,8 @@ class CabinCrew:
         if later.what == "delivered":
             hot = later.data.get("hot") == "1"
             key = "meal_delivered" if later.data.get("meal") else "drink_delivered" if hot else "drink_delivered_cold"
+            if later.data.get("two") and not later.data.get("meal") and key not in cabin_words.REPLIES.get(self.talks_in, {}):
+                key = key.replace("drink_", "drinks_")
             return self.reply(key, {"drink": later.data.get("drink", "")}, channel="deck")
         if later.what == "announce":
             return self.announce(later.data["key"])
@@ -1246,7 +1323,11 @@ class CabinCrew:
         if not self.active or not text.strip():
             return False
         if to == "cabin":
-            return True
+            if t <= self._listening_until or t - self._called_t <= LISTENING_S:
+                return True  # on their key, answering them ("yes please start it" went to the copilot: "Copy.")
+            # On the cabin's key all the same, a command that's plainly the copilot's goes to the copilot ("Tune
+            # Novosibirsk Control 133.2" got "Sorry, Captain, I didn't quite catch that")
+            return not (copilot_command(text) and self._address(text) is None)
         if self.incidents.waiting_for_captain and decision_in(text) is not None and not copilot_command(text):
             return True
         if RAMP_CALL.match(ramp_words.as_english(text, self.talks_in)):
@@ -1476,10 +1557,18 @@ class CabinCrew:
         low = body.lower()
         reply = self.reply
         low = DEBOARDING_HEARD.sub("deboarding", low)
+        low = PLEASE_TYPED.sub("please", low)  # (typed "deboarding pls" went to the model: "All passengers are off")
+        last = self._last_said
+        if last is not None and t - last[0] <= OFFER_S and AGREED.match(low) and re.search(r"\bboard", last[1], re.I) \
+                and not START_BOARDING.search(low):
+            # "Yes please start it" to their "We're ready for boarding": went to the copilot ("Copy."), nobody boarded.
+            low = "start deboarding" if re.search(r"\bde-?\s?board", last[1], re.I) else "start boarding"
         if (said := self._incident_answer(body, t)) is not None:
             return said
         if self.turnaround is not None and self.turnaround.role == "departure" and re.search(
-                r"\b(?:how long|when|status|eta|how's|how is|are we|are the)\b.*\b(?:boarding|doors?|crew|on board|on time|schedule)\b", low):
+                r"\b(?:how long|how much (?:longer|more|time)|time left|how many (?:more )?minutes|when|status|eta|how's|"
+                r"how is|are we|are the)\b.*\b(?:boarding|doors?|crew|on board|on time|schedule)\b", low):
+            # ("How much time left do we have for boarding?" was "Sorry, Captain, I didn't quite catch that")
             if self.talks_in in cabin_words.REPLIES:  # (the plan's words are English: how it stands, in the captain's language)
                 return reply(*self._where_we_are(t))
             timing = self.turnaround.answer("cabin", low)
@@ -1504,7 +1593,7 @@ class CabinCrew:
             name, hot, both = drink
             delay = self._rng.uniform(*DRINK_S)
             self._later.append(_Later(t + delay, "delivered", {"drink": name if not both else f"{name}s",
-                                                               "hot": "1" if hot else ""}))
+                                                               "hot": "1" if hot else "", "two": "1" if both else ""}))
             return reply("drink_both" if both else "drink", {"drink": name})
         if re.search(r"\b(?:meals?|food|something\s+to\s+eat|sandwich|lunch|dinner|breakfast|snacks?)\b", low) \
                 and not re.search(r"\b(?:not|no|don't|dont)\s+(?:the\s+)?(?:crew\s+)?(?:meals?|food|dinner)\b", low) \
@@ -1569,6 +1658,13 @@ class CabinCrew:
             return reply("relay")
         if re.search(r"who(?:'s|\s+is)\s+(?:this|that|on|there)|what(?:'s|\s+is)\s+your\s+name", low):
             return reply("who")
+        if re.search(r"\b(?:not|no longer|aren't|are not|won't be) divert|\bcancel\w* (?:the |our )?diversion|"
+                     r"\bcontinu\w* (?:on )?to (?:our |the )?(?:original |intended |planned )?destination|\bwe(?:'re| are) continuing\b",
+                     low):
+            return reply("not_diverting")
+        if re.search(r"\b(?:descending now|start(?:ing)? (?:our |the )?descent|beginning (?:our |the )?descent|"
+                     r"on (?:the|our) way down|top of descent)\b", low):
+            return reply("descent_noted")
         if re.search(r"\bthank|\bcheers\b|appreciate", low):
             return reply("thanks")
         return reply("unclear")

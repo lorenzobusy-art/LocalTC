@@ -52,6 +52,7 @@ def flight_hints(engine: AtcEngine) -> VocabularyHints:
         callsign_spoken=(callsign.spoken if callsign and callsign.spoken
                          else f"{callsign.telephony} {callsign.flight_number}" if callsign and callsign.is_airline
                          else spoken_callsign(callsign.ident) if callsign else ""),
+        type_word=callsign.type_name if callsign and not callsign.is_airline else "",
         stations=tuple(dict.fromkeys(f.station for f in engine.facilities)),
         airports=tuple(dict.fromkeys(airports)),
         runways=tuple(dict.fromkeys(runways)),

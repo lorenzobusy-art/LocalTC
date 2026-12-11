@@ -230,7 +230,7 @@ class VoiceService:
                 log.info("%s: hearing it now, another way round (it sent nothing at first)", name)
                 return
         log.warning("%s isn't sending any audio to Windows at all: unplug it and plug it back in (or pick another in "
-                    "Quick Settings > Push-to-talk)", name)
+                    "Settings > Push-to-talk)", name)
 
     async def _stalled_microphone(self) -> None:
         """The microphone stopped sending audio without an error: reopened, so this press is heard."""
@@ -249,7 +249,7 @@ class VoiceService:
         await asyncio.sleep(DEAD_CHECK_S)
         if self.capture.idle_s >= DEAD_CHECK_S * 0.8:
             log.warning("%s isn't sending any audio to Windows at all: unplug it and plug it back in (or pick another "
-                        "in Quick Settings > Push-to-talk), then press again", getattr(self.capture, "name", "The microphone"))
+                        "in Settings > Push-to-talk), then press again", getattr(self.capture, "name", "The microphone"))
 
     async def _silent_microphone(self, audio_s: float) -> None:
         """The microphone sent silence. Reopen it: if the system default input was changed (Windows
@@ -312,7 +312,8 @@ class VoiceService:
             if code == self.radio_language and sure >= self._radio_sure():
                 log.info("The radio call was in %s (%.2f): ATC answers in it", code, sure)
                 self._said_in = self._radio_last = code
-                radio = VocabularyHints(callsign=hints.callsign, callsign_spoken="", stations=hints.stations,
+                radio = VocabularyHints(callsign=hints.callsign, callsign_spoken="", type_word=hints.type_word,
+                                        stations=hints.stations,
                                         airports=hints.airports, runways=hints.runways, taxiways=hints.taxiways,
                                         procedures=hints.procedures, fixes=hints.fixes,
                                         style=RADIO_STYLE_IN.get(code, " "))
@@ -350,6 +351,7 @@ class VoiceService:
             # Emirates 98." from 11 s of "... request IFR to Dubai as filed"). Heard again with only the callsign and
             # the stations to go on, and the longer kept.
             short = build_prompt(VocabularyHints(callsign=hints.callsign, callsign_spoken=hints.callsign_spoken,
+                                                 type_word=hints.type_word,
                                                  stations=hints.stations, style=" "))
             again = await asyncio.to_thread(transcriber.transcribe, speech, prompt=short.strip(), hotwords="", **kwargs)
             redone = match_names(fixup(again.text), hints) if again.no_speech < NO_SPEECH else ""

@@ -21,13 +21,13 @@ ALWAYS: Final = ("acknowledge", "say_again", "question", "emergency", "radio_che
 
 # intent -> (roles it's said to, phases it's said in)
 EXPECTED: Final[dict[str, tuple[frozenset[str], frozenset[str]]]] = {
-    # (The tower too: at a field with no delivery or ground (Genoa) it gives them; where there is one, the engine sends
-    # the pilot on. Taken as out of place, the model answered "unable, IFR clearance already issued".)
-    "request_ifr_clearance": (frozenset({"clearance", "ground", "tower"}), frozenset({"PARKED", "PUSHBACK", "TAXI_OUT"})),
+    # (From a centre or departure too: at a field with no tower, the clearance comes from them. "IFR to Memphis, request
+    # clearance" to Kansas City Center, parked at Claremore, got "unable, IFR not available at this time".)
+    "request_ifr_clearance": (ANY_ROLE, frozenset({"PARKED", "PUSHBACK", "TAXI_OUT", "RUNWAY_HOLD"})),
     "request_pushback": (frozenset({"ground", "clearance", "tower"}), frozenset({"PARKED", "PUSHBACK"})),
     "ready_to_taxi": (frozenset({"ground", "clearance", "tower"}), frozenset({"PARKED", "PUSHBACK", "TAXI_OUT"})),
     "request_crossing": (frozenset({"ground", "tower"}), frozenset({"TAXI_OUT", "RUNWAY_HOLD", "TAXI_IN", "LANDING"})),
-    "ready_for_departure": (frozenset({"tower", "ground"}), GROUND_PHASES),
+    "ready_for_departure": (frozenset({"tower", "ground"}) | RADAR, GROUND_PHASES),  # (the release, with no tower)
     "request_turn": (frozenset({"tower", "ground"}), GROUND_PHASES),
     "request_flight_following": (ANY_ROLE, ALL_PHASES - ARRIVED),
     "request_class_b": (ANY_ROLE, ALL_PHASES - ARRIVED),
@@ -44,6 +44,7 @@ EXPECTED: Final[dict[str, tuple[frozenset[str], frozenset[str]]]] = {
                                             "APPROACH", "LANDING"})),
     "request_return": (RADAR | {"tower"}, AIR_PHASES),
     "request_diversion": (RADAR | {"tower"}, AIR_PHASES),
+    "cancel_diversion": (RADAR | {"tower"}, AIR_PHASES),
     "report_conditions": (RADAR | {"tower"}, AIR_PHASES),
     "traffic_report": (RADAR | {"tower"}, AIR_PHASES),
     "report_standard": (RADAR, AIR_PHASES),

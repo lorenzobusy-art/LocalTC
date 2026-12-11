@@ -20,11 +20,13 @@ from localtc.sim_api import (
     SIM_EVENT_TYPES,
     AirportData,
     AtcAlert,
+    CrewSpeech,
     OnlineAtc,
     PttPressed,
     PttReleased,
     RequestAirportData,
     RequestApproaches,
+    RequestDepartures,
     SetComFrequency,
     SimSource,
     Transcript,
@@ -117,7 +119,12 @@ class AtcService:
                                             language=getattr(self.engine, "radio_language", "")))
             elif action.kind == "tune":
                 if self.source is not None:
-                    await self.source.send(SetComFrequency(hz=action.hz))
+                    # The radio the pilot transmits on: switched to COM2, the copilot set COM1 (which nobody was
+                    # listening to) and told the captain at every handoff that the frequency "didn't change".
+                    own = self.engine.state.aircraft
+                    await self.source.send(SetComFrequency(hz=action.hz, radio=own.tx_radio if own is not None else 1))
+            elif action.kind == "aside":
+                self.bus.publish(CrewSpeech(t=action.t, text=action.text, kind="callout"))
             elif action.kind == "note":
                 log.warning("Copilot: %s", action.text)
                 self.bus.publish(AtcAlert(t=action.t, kind="copilot", detail=action.text))
@@ -138,6 +145,10 @@ class AtcService:
                 log.info("Using cached airport data for %s", icao)
                 # Published on the bus so it's recorded and the engine picks it up like any airport data.
                 self.bus.publish(AirportData(t=t, airport=cached))
+                if self.source is not None:
+                    # The cache has the layout, not the SIDs: Paris's clearance gave "radar vectors" and no SID, its
+                    # departures from the sim coming half an hour later.
+                    await self.source.send(RequestDepartures(icao=icao))
             elif self.source is not None:
                 await self.source.send(RequestAirportData(icao=icao))
             else:
@@ -210,10 +221,14 @@ class AtcService:
         # ... and the airport whose ATIS is tuned: Claremore's was tuned on the way in, with no plan filed, and never
         # played (no METAR asked for, and none of the sim's weather seen there).
         tuned = getattr(self.engine, "_atis_tuned", None)
-        for icao in dict.fromkeys(a for a in (flight.origin, flight.destination, tuned) if a):
+        # ... and the airports a diversion might go to: one in fog is no place to send anyone.
+        around = getattr(self.engine, "weather_wanted", lambda: ())()
+        for icao in dict.fromkeys(a for a in (flight.origin, flight.destination, tuned, *around) if a):
             try:
                 report = self.weather_source(icao) if self.weather_source is not None else None
-                atis = self.atis_source(icao, max_age_s=ATIS_NEAR_S) if self.atis_source is not None and self._near(icao)                     else self.atis_source(icao) if self.atis_source is not None else None
+                atis = None if icao not in (flight.origin, flight.destination, tuned) \
+                    else self.atis_source(icao, max_age_s=ATIS_NEAR_S) if self.atis_source is not None and self._near(icao) \
+                    else self.atis_source(icao) if self.atis_source is not None else None
             except Exception:  # noqa: BLE001 - the weather is a nicety: never stops ATC
                 log.exception("METAR or ATIS for %s failed", icao)
                 continue

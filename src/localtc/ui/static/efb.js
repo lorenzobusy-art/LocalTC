@@ -5,8 +5,8 @@
 const Efb = {
   section: "briefing", state: {}, briefIcao: "", airportIcao: "", chartIcao: "", gateMap: null, chartfoxPoll: null,
   SECTIONS: [["briefing", "Briefing"], ["plan", "Plan & fuel"], ["airport", "Airport & gates"], ["charts", "Charts"],
-    ["checklists", "Checklists"], ["scratchpad", "Scratchpad"], ["ops", "Airport Ops"], ["docs", "Documents"],
-    ["achievements", "Achievements"], ["printer", "Printer"]],
+    ["checklists", "Checklists"], ["scratchpad", "Scratchpad"], ["ops", "Airport Ops"], ["lookup", "Airport Lookup"],
+    ["docs", "Documents"], ["achievements", "Achievements"], ["printer", "Printer"]],
 
   init() {
     $("#efb-nav").innerHTML = this.SECTIONS.map(([id, label]) =>
@@ -18,6 +18,10 @@ const Efb = {
     this.section = section;
     $$("#efb-nav [data-efb]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.efb === section)));
     const body = $("#efb-body");
+    // Airport Lookup (app.js's Lookup): its own page, kept as it is between visits, in place of the body
+    $("#efb-lookup").hidden = section !== "lookup";
+    body.hidden = section === "lookup";
+    if (section === "lookup") { Lookup.show(); return; }
     body.innerHTML = `<div class="muted pad">Loading ...</div>`;
     const render = this[`render_${section}`];
     Promise.resolve(render.call(this, body)).catch((e) => { body.innerHTML = `<div class="pad error">${esc(e.message || e)}</div>`; });
@@ -66,7 +70,8 @@ const Efb = {
         <div class="panel efbcard"><h3>TAF ${this.age(b.taf)}</h3><pre class="raw">${esc(b.taf?.raw || "None")}</pre></div>
         ${b.atis ? `<div class="panel efbcard"><h3>ATIS ${esc(b.atis.letter)} <span class="muted">${esc(b.atis.source)}</span></h3>
           <div>Runway ${esc(b.atis.runway)} · ${esc(b.atis.approach)} approach</div>
-          ${(b.atis.notices || []).map((n) => `<div class="small">• ${esc(n)}</div>`).join("")}</div>` : ""}
+          ${b.atis.text ? `<div class="small efb-atis-text">${esc(b.atis.text)}</div>`
+            : (b.atis.notices || []).map((n) => `<div class="small">• ${esc(n)}</div>`).join("")}</div>` : ""}
       </div>`;
     this.bindPicker(body, (a) => { this.briefIcao = a; this.show(); });
   },
@@ -138,12 +143,49 @@ const Efb = {
           <td class="small muted">${esc(Object.entries(r.approaches || {}).map(([e, l]) => `${e}: ${l.join(", ")}`).join("; "))}</td></tr>`).join("")}</table></div>
         <div class="panel efbcard"><h3>Frequencies</h3>${(a.all_frequencies || []).map((f) => `<div class="small">${esc(f.label)} <b>${mhz(f.mhz)}</b> <span class="muted">${esc(f.name || "")}</span></div>`).join("")}</div>
         <div class="panel efbcard wide"><h3>Gates</h3>${a.gates ? `<div class="row small"><span class="gk free">free</span><span class="gk taken">occupied</span><span class="gk mine">yours</span><span class="gk small">too small</span>
-          <span class="muted">Click a gate to ask Airport Ops for it (the arrival only; ATC sends you there).</span></div><div id="efb-gatemap" class="gatemap"></div>`
+          <span class="muted">Click a gate to ask Airport Ops for it (the arrival only; ATC sends you there).</span></div>
+          ${a.gates && a.origin === a.icao ? this.deiceRow(a.deice) : ""}<div id="efb-gatemap" class="gatemap"></div>`
           : `<div class="muted">Start a flight to see the gates.</div>`}</div></div>`;
     this.bindPicker(body, (x) => { this.airportIcao = x; this.show(); });
-    if (a.gates) this.drawGates(a.gates);
+    this.pinning = false;
+    if (a.gates) this.drawGates(a.gates, a.origin === a.icao ? a.deice : null, a.icao);
+    $("#efb-deice-pin")?.addEventListener("click", () => {
+      this.pinning = !this.pinning;
+      $("#efb-deice-pin").classList.toggle("on", this.pinning);
+      $("#efb-gatemap").classList.toggle("pinning", this.pinning);
+      if (this.pinning) toast("Click the map where you want to be de-iced.");
+    });
+    $("#efb-deice-clear")?.addEventListener("click", async () => {
+      try { await api("efb/deice", { icao: a.icao, clear: true }); toast("De-icing pin removed."); this.show("airport"); } catch (e) { fail(e); }
+    });
   },
-  drawGates(g) {
+  /* A de-icing spot pinned on the map: ground taxis you there first, the ramp crew (GSX, or their own trucks) de-ices
+     you there, then ask ground for taxi to the runway. */
+  deiceRow(d) {
+    const stage = {
+      set: "Pinned: ask ground for taxi, they'll send you there first.",
+      taxi: "Ground's sent you there.",
+      there: "At the spot: being de-iced.",
+      done: "De-iced: ask ground for taxi to the runway.",
+    }[d?.stage] || "";
+    return `<div class="row small deicerow"><button id="efb-deice-pin" class="small">${d ? "Move the de-icing pin" : "Pin a de-icing spot"}</button>
+      ${d ? `<button id="efb-deice-clear" class="small">Remove the de-icing pin</button><span class="muted">${stage}</span>`
+        : `<span class="muted">Where you want to be de-iced before the runway: a pad, an apron, a stand.</span>`}</div>`;
+  },
+  async pinDeice(icao, lat, lon) {
+    this.pinning = false;
+    const why = {
+      set: "De-icing spot pinned. Ask ground for taxi: they'll send you there first.",
+      moved: "De-icing spot moved. Ask ground for taxi again for the way there.",
+      no_flight: "Start a flight first.",
+      not_origin: "De-icing is before the departure: pin it at the airport you're leaving.",
+      airborne: "De-icing is before takeoff only.",
+      on_runway: "Not on a runway: pin it on a taxiway, an apron or a stand.",
+      too_far: "Too far from a taxiway or stand: pin it on one.",
+    };
+    try { const r = await api("efb/deice", { icao, lat, lon }); toast(why[r.why] || r.why, !r.ok); this.show("airport"); } catch (e) { fail(e); }
+  },
+  drawGates(g, deice = null, icao = "") {
     if (this.gateMap) { this.gateMap.remove(); this.gateMap = null; }
     const stands = g.stands || [];
     if (!stands.length) { $("#efb-gatemap").innerHTML = `<div class="muted">No stands in the sim's data.</div>`; return; }
@@ -155,10 +197,15 @@ const Efb = {
       const mine = s.index === g.assigned;
       const color = mine ? "#8a6cf0" : s.occupied || s.taken ? "#e2574c" : !s.fits ? "#7d858e" : "#2fb67c";
       pts.push([s.lat, s.lon]);
-      L.circleMarker([s.lat, s.lon], { radius: mine ? 7 : 5, color: "#000", weight: 1, fillColor: color, fillOpacity: 0.95 }).addTo(map)
+      L.circleMarker([s.lat, s.lon], { radius: mine ? 7 : 5, color: "#000", weight: 1, fillColor: color, fillOpacity: 0.95, bubblingMouseEvents: false }).addTo(map)
         .bindTooltip(`<b>${esc(s.name)}</b>${s.airline ? ` · ${esc(s.airline)}` : ""}${s.international ? " · international" : ""}<br>${mine ? "yours" : s.occupied ? "occupied" : s.fits ? "free" : "too small for your aircraft"}`)
-        .on("click", () => this.requestGate(s));
+        .on("click", () => (this.pinning ? this.pinDeice(icao, s.lat, s.lon) : this.requestGate(s)));
     }
+    if (deice) {
+      L.marker([deice.lat, deice.lon], { icon: L.divIcon({ className: "deicepin", html: "❄", iconSize: [24, 24] }) }).addTo(map)
+        .bindTooltip(deice.stage === "done" ? "De-iced" : "De-icing here");
+    }
+    map.on("click", (e) => { if (this.pinning) this.pinDeice(icao, e.latlng.lat, e.latlng.lng); });
     map.fitBounds(pts, { padding: [20, 20] });
   },
   async requestGate(s) {

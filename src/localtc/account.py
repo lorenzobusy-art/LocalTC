@@ -1,6 +1,6 @@
 """The optional LocalTC account: sign in, sync the logbook, and feed the companion app.
 
-Nothing here runs unless the pilot signs in (Quick Settings > Account). Without an account LocalTC is
+Nothing here runs unless the pilot signs in (Settings > Account). Without an account LocalTC is
 exactly the same, and the logbook is still kept on this computer.
 
 What an account sends to the LocalTC server (``[account] api_url``, a Cloudflare Worker, ``server/``):
@@ -161,6 +161,7 @@ class Account:
         # Live Flights: the account's sharing choices as the server last said (it's the one that decides), and the
         # shared flight's last heartbeat.
         self.sharing: dict = {"live_share": "off"}
+        self.display_name = ""  # the pilot's name on the account, as the server last said
         self._sky_sent = -math.inf
         self._sky_last: dict | None = None
         self.sky_on_map = False  # the last heartbeat put the flight on the map
@@ -197,7 +198,7 @@ class Account:
         self.store.delete("token")
         self.store.delete("email")
         self.email = None
-        self.sharing, self.sky_on_map = {"live_share": "off"}, False
+        self.sharing, self.sky_on_map, self.display_name = {"live_share": "off"}, False, ""
         self.logbook.forget_sync()  # a different account may sign in next: everything uploads again
 
     def start(self, email: str) -> str:
@@ -257,7 +258,7 @@ class Account:
         """A flight's replay (its track and radio transcript, gzipped), for localtc.tech and the phone. Only when
         the pilot asks: one flight's Upload, or the "upload replays" setting."""
         if not self.signed_in:
-            raise AccountError("Sign in to your LocalTC account first (Account, in Quick Settings).", 401)
+            raise AccountError("Sign in to your LocalTC account first (Account, in Settings).", 401)
         self._call("PUT", f"/v1/flights/{flight_id}/replay", replay)
 
     def share(self, body: dict) -> dict:
@@ -304,7 +305,17 @@ class Account:
     def _sharing_from(self, data: Any) -> dict:
         if isinstance(data, dict):
             self.sharing.update({k: data[k] for k in SHARING_KEYS if k in data})
+            if isinstance(data.get("display_name"), str):
+                self.display_name = data["display_name"]
         return dict(self.sharing)
+
+    def set_name(self, name: str) -> str:
+        """The pilot's name on the account (the dashboard's "display name"): on their shared flights, and the cabin
+        crew's welcome. What the server kept."""
+        data = self._call("PATCH", "/v1/me", {"display_name": name})
+        if isinstance(data, dict) and isinstance(data.get("display_name"), str):
+            self.display_name = data["display_name"]
+        return self.display_name
 
     def sharing_choices(self) -> dict:
         """The account's Live Flights choices, from the server: off, flight or always, and what's hidden."""

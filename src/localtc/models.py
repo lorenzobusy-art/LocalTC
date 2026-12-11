@@ -7,7 +7,7 @@ Three models, each a trade between quality and speed:
 
 ``PROFILES`` bundles one of each for light, balanced and quality setups. ``recommend``
 picks a profile from the hardware (RAM, NVIDIA GPU). The installer (``localtc setup --profile``)
-and the app's Quick Settings both use this module, and both download with ``install``.
+and the app's Settings both use this module, and both download with ``install``.
 """
 
 import ctypes
@@ -203,11 +203,10 @@ def status(cfg) -> list[ModelStatus]:
 def radio_model(cfg) -> str:
     """The model that hears the radio, English whatever the copilot is talked to in: the multilingual one of the same
     size heard "Frontier 603" as "Frontier 600 and 3", and "IFR" as "IFO"."""
-    from localtc.stt.whisper import cuda_libraries
+    from localtc.stt.whisper import auto_model, cuda_libraries
 
     return cfg.voice.model if cfg.voice.model != "auto" else \
-        "small.en" if cfg.voice.device == "cuda" or (cfg.voice.device == "auto" and _nvidia()[0] and cuda_libraries()) \
-        else "base.en"
+        auto_model(cfg.voice.device == "cuda" or (cfg.voice.device == "auto" and bool(_nvidia()[0]) and cuda_libraries()))
 
 
 def whisper_model(cfg) -> str:
@@ -309,7 +308,7 @@ def voice_update(cfg) -> dict | None:
     copilot's, or ATC's) with voices LocalTC has added since it was downloaded (some of its voices here, not all), and
     the voice library's files, when a new LocalTC carries new ones (an older model or voices file in its folder, not
     the current one). None: nothing new. Asked at every start until they're in (a pack never downloaded isn't new: it's
-    downloaded when it's first needed, or from Quick Settings)."""
+    downloaded when it's first needed, or from Settings)."""
     from localtc.languages import language, radio_language, voice_mb
     from localtc.tts.voices import default_voices_dir, installed
 

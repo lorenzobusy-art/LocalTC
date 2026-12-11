@@ -10,7 +10,7 @@ Each language has its own voices, a woman's and a man's, best first (``women``, 
 first of its sex, and the controllers, the cabin crew and the ramp are cast from the rest (``tts.providers``), so no two
 of them share a voice while another is free. A voice is ``"kokoro:<voice>"`` (the voice library reading the
 language) or a Piper voice native to it (rhasspy/piper-voices: ``"<voice>"``, ``"<voice>#<speaker>"`` for one of a
-voice's speakers), downloaded together once as the language's voice pack (Quick Settings, or when one is first
+voice's speakers), downloaded together once as the language's voice pack (Settings, or when one is first
 needed). Every voice here was chosen by Whisper small reading it back through the radio (the words it got, and how
 sure it was of the language) and by its pitch (a woman's voice is a woman's). Mandarin has only huayan of Piper's:
 its other Mandarin voices need a Chinese pronunciation model (g2pW, with PyTorch's tokenizers) far bigger than the
@@ -149,13 +149,13 @@ def cyrillic(word: str) -> str:
 
 
 def radio_language(cfg) -> str:
-    """The language ATC answers in when the pilot calls in it (``[atc] language``): "auto" the copilot's language,
-    else the window's; "" when it's English only."""
+    """The language ATC answers in when the pilot calls in it (``[atc] language``): "auto" the language the pilot
+    picked for LocalTC (the window's), else the copilot's; "" when it's English only."""
     choice = (getattr(cfg.atc, "language", "") or "").lower()
     if choice in ("", "en", "off", "english"):
         return ""
     if choice == "auto":
-        for code in (cfg.crew.language, cfg.ui.language):
+        for code in (cfg.ui.language, cfg.crew.language):
             if (lang := language(code)) is not None:
                 return lang.code
         return ""

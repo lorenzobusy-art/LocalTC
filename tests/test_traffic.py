@@ -1,6 +1,8 @@
 """LocalTC's traffic (localtc.traffic), without the sim or the network: the real flights flown in the sim with their
 own airline's model, the gates filled for the hour and kept clear for the user, and the traffic answering to ATC."""
 
+from dataclasses import replace
+
 from localtc.sim_api import (
     AiLights,
     AiObjectAssigned,
@@ -52,7 +54,7 @@ def flight(hex_="a1", callsign="UAL123", type_="B738", lat=0.05, lon=0.0, alt=30
 
 
 def manager(atc: AtcLink | None = None, **settings) -> TrafficManager:
-    m = TrafficManager(TrafficSettings(**{"parked": False, "live_delay_s": 0.0, **settings}), atc,
+    m = TrafficManager(TrafficSettings(**{"parked": False, "gates": "none", "live_delay_s": 0.0, **settings}), atc,
                        picker=ModelPicker(MODELS))
     m.on_airport(APT)
     m.on_own(own())
@@ -153,8 +155,12 @@ def test_a_real_flight_is_flown_in_the_sim_with_its_model_and_callsign():
     spawn = of(SpawnAiAircraft, out)[0]
     assert spawn.title == "FSLTL_FAIB_B738_UAL-United_NC" and not spawn.on_ground and spawn.kind == "parked"
     out = assign(m, out)
-    assert [c.text for c in of(SetAiVar, out) if c.text] == ["UAL123", "UAL", "123"]  # who it is, for ATC
-    assert [(c.name, c.value) for c in of(SetAiVar, out) if not c.text] == [("GEAR HANDLE POSITION", 1.0)]  # its gear too (low, coming in)
+    # Who it is, for ATC: its airline as it's said ("United", as the sim's own traffic has it), not "UAL"
+    assert [c.text for c in of(SetAiVar, out) if c.text] == ["UAL123", "United", "123"]
+    numbers = [(c.name, c.value) for c in of(SetAiVar, out) if not c.text]
+    assert ("GEAR HANDLE POSITION", 1.0) in numbers  # its gear too (low, coming in)
+    squawk = next(v for n, v in numbers if n == "TRANSPONDER CODE:1")  # and a code of its own, the same every time
+    assert all(c in "01234567" for c in f"{int(squawk):04x}") and f"{int(squawk):04x}"[0] not in "07"
     track = of(AiTrack, out)[0]
     assert not track.on_ground and track.gs_kt == 180 and abs(track.hdg - 180) < 1e-9
     assert of(AiLights, out)[0].gear_down and of(AiLights, out)[0].landing  # low, on the way in
@@ -162,6 +168,16 @@ def test_a_real_flight_is_flown_in_the_sim_with_its_model_and_callsign():
     m.on_feed([flight(lat=0.046, alt=1900.0, t=NOW + 5)], "adsb.lol", NOW + 5)
     out = m.tick(NOW + 5)
     assert of(AiTrack, out) and abs(of(AiTrack, out)[0].lat - 0.046) < 1e-6
+
+
+def test_its_transponder_squawks_the_real_flights_code_and_1200_for_a_registration():
+    m = manager()
+    real = flight(alt=2000.0)
+    m.on_feed([replace(real, squawk="4512")], "adsb.lol", NOW)
+    out = assign(m, m.tick(NOW))
+    assert ("TRANSPONDER CODE:1", float(0x4512)) in [(c.name, c.value) for c in of(SetAiVar, out)]
+    plane = next(iter(m.planes.values()))
+    assert m._squawk_for(replace(plane, callsign="N172SP", key="parked:KTST:1")) == "1200"
 
 
 def test_one_out_of_the_area_or_lost_is_taken_away():
@@ -873,24 +889,17 @@ def test_gear_that_should_be_down_and_isnt_is_told_again():
 
 def test_taxiing_out_past_a_parked_user_it_doesnt_wait_forever():
     """A Horizon jet stood 25 minutes beside the user's gate, holding up the line: a user standing at a stand beside
-    its way isn't in it, and one standing on it is waited for three minutes at most."""
-    from types import SimpleNamespace
-
+    its way isn't in it; one standing on it is (it waits behind them, ATC's decision, never driven through them)."""
+    from localtc.atc_core.ground_priority import Mover, Pilot, assess
     from localtc.sim_api.geo import advance
-    from localtc.traffic.ground import Follower
-    from localtc.traffic.manager import GIVE_WAY_MAX_S, Local, TrafficManager
 
     start = (32.7330, -117.1900)
     ahead = [advance(*start, 270.0, 100.0 / 1852 * 3600, 0.0, 1.0)[:2], advance(*start, 270.0, 200.0 / 1852 * 3600, 0.0, 1.0)[:2]]
-    loc = Local(*start, 0.0, 270.0, 0.0, 0.0, True)
-    loc.follow = Follower([start, *ahead], gs_kt=0.0, exit_index=-1)
-    manager = SimpleNamespace(_closing=TrafficManager._closing, _route_passes=TrafficManager._route_passes)
-    beside = SimpleNamespace(gs_kt=0.0, lat=start[0] + 80 / 111_320, lon=start[1] - 0.0005, hdg_true=90.0)
-    assert not TrafficManager._user_in_way(manager, loc, beside, 0.0)
-    on_it = SimpleNamespace(gs_kt=0.0, lat=ahead[0][0], lon=ahead[0][1], hdg_true=90.0)
-    assert TrafficManager._user_in_way(manager, loc, on_it, 0.0)
-    assert TrafficManager._user_in_way(manager, loc, on_it, GIVE_WAY_MAX_S - 1)
-    assert not TrafficManager._user_in_way(manager, loc, on_it, GIVE_WAY_MAX_S + 1)
+    mover = Mover(1, "QXE1", "E75L", *start, 270.0, 15.0, tuple(ahead), span_m=26.0)
+    beside = Pilot(start[0] + 80 / 111_320, start[1] - 0.0005, 90.0, 0.0)
+    assert assess(beside, mover) is None
+    on_it = Pilot(ahead[0][0], ahead[0][1], 270.0, 0.0)
+    assert assess(on_it, mover)[0] == "traffic_follows"
 
 
 def test_an_urgent_call_straight_after_the_users_is_break_break_and_waits_for_no_readback():
@@ -998,58 +1007,7 @@ def test_the_old_gates_switch_is_the_gates_fill():
     assert _migrate({"traffic": {"fill_gates": False}}) == {"traffic": {}}
 
 
-# --- jetways ---------------------------------------------------------------------------------------------------------
+def test_the_old_jetways_switch_is_dropped_from_a_saved_file():
+    from localtc.config import _migrate
 
-
-def _at(m: TrafficManager, object_id: int, spot) -> None:
-    from localtc.sim_api import TrafficSnapshot, TrafficTarget
-
-    m.on_snapshot(TrafficSnapshot(t=NOW, targets=(TrafficTarget(object_id=object_id, lat=spot.lat, lon=spot.lon, alt_ft=100.0,
-                                                                hdg_true=spot.heading_true, gs_kt=0.0, on_ground=True),)))
-
-
-def test_the_gates_airliners_are_parked_by_the_sims_atc_and_take_the_stand_it_picks():
-    m = manager(parked=True, gates="fixed", max_gates=1, parked_fill="fixed", max_parked=0)
-    m.on_own(own(zulu_h=3.0))
-    out = []
-    for i in range(3):
-        tick = m.tick(NOW + i * PARKED_EVERY_S)
-        out += tick + assign(m, tick, NOW + i * PARKED_EVERY_S)
-    [spawn] = [s for s in of(SpawnAiAircraft, out) if s.kind == "parked_atc"]
-    assert spawn.airport == "KTST"
-    plane = next(p for p in m.planes.values() if p.jetway)
-    assert not of(AiTrack, out)  # never moved off the sim's stand
-    other = next(g for g in GATES if (APT.icao, g.index) != plane.spot)
-    _at(m, plane.object_id, other)
-    assert plane.located and plane.spot == (APT.icao, other.index)
-
-
-def test_one_the_sim_parks_on_another_aircraft_is_placed_by_localtc_instead():
-    m = manager(parked=True, gates="fixed", max_gates=2, parked_fill="fixed", max_parked=0)
-    m.on_own(own(zulu_h=3.0))
-    for i in range(4):
-        tick = m.tick(NOW + i * PARKED_EVERY_S)
-        assign(m, tick, NOW + i * PARKED_EVERY_S)
-    assert len([p for p in m.planes.values() if p.object_id is not None]) == 2
-    first, second = [p for p in m.planes.values() if p.object_id is not None][:2]
-    _at(m, first.object_id, GATES[first.spot[1]])
-    made = second.object_id
-    _at(m, made, GATES[first.spot[1]])  # the sim put the second on the first's stand
-    out = m.tick(NOW + 20) + m.tick(NOW + 30)
-    assert RemoveAiAircraft(object_id=made) in out and not second.jetway and second.jetway_tried
-    assert [s.kind for s in of(SpawnAiAircraft, out)] == ["parked"]
-
-
-def test_no_stand_from_the_sim_and_it_is_placed_by_localtc():
-    m = manager(parked=True, gates="fixed", max_gates=1, parked_fill="fixed", max_parked=0)
-    m.on_own(own(zulu_h=3.0))
-    first = m.tick(NOW) + m.tick(NOW + PARKED_EVERY_S)
-    assert [s.kind for s in of(SpawnAiAircraft, first)] == ["parked_atc"]  # never answered
-    again = m.tick(NOW + 30)
-    assert [s.kind for s in of(SpawnAiAircraft, again)] == ["parked"]
-
-
-def test_without_jetways_they_are_placed_as_before():
-    m = manager(parked=True, gates="fixed", max_gates=1, parked_fill="fixed", max_parked=0, ai_jetways=False)
-    m.on_own(own(zulu_h=3.0))
-    assert [s.kind for s in of(SpawnAiAircraft, m.tick(NOW) + m.tick(NOW + PARKED_EVERY_S))] == ["parked"]
+    assert _migrate({"traffic": {"ai_jetways": True, "gates": "auto"}}) == {"traffic": {"gates": "auto"}}

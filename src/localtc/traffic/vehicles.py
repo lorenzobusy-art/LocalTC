@@ -40,12 +40,15 @@ GATES_PER_VEHICLE = 6  # one for every six gates (stands), at least MIN_VEHICLES
 MIN_VEHICLES = 2
 MAX_VEHICLES = 10  # ... and never more (each is a model the sim draws)
 SPAWN_EVERY_S = 4.0  # one at a time
+NOT_MADE_S = 30.0  # asked for and not made in this long: the sim won't
 STEP_M = 10.0  # the route's points: one every 10 m (where a runway starts and ends is found on them)
 RUNWAY_MARGIN_M = 45.0  # held this far off a runway's side: its hold line
 WAIT_AT_STAND_S = (45.0, 240.0)  # parked a while at the end of each trip
 CALL_WAIT_S = 20.0  # waited this long for the radio (the tower's frequency busy) before going on by the rules alone
 BUSY_NM = 4.0  # an aircraft of LocalTC's landing or taking off on the runway within this: the runway's busy
 USER_GAP_M = 40.0  # stopped short of the user's aircraft
+AIRCRAFT_GAP_M = 90.0  # ... and of any aircraft moving on the ground ahead of it (theirs is the right of way)
+AIRCRAFT_AVOID_M = 120.0  # a trip planned clear of the user's aircraft and LocalTC's taxiing, where there's a way
 
 
 @dataclass
@@ -76,6 +79,7 @@ class Vehicle:
     crossings: list[Crossing] = field(default_factory=list)
     wait_until: float = 0.0
     stand: int = -1
+    asked_t: float = 0.0  # when the sim was asked to make it
 
     @property
     def ident(self) -> str:
@@ -90,6 +94,7 @@ class VehicleFleet:
         self.vehicles: dict[str, Vehicle] = {}
         self.by_request: dict[int, Vehicle] = {}
         self._spawn_next = 0.0
+        self._unmade: set[str] = set()  # titles the sim never made: not asked for again
 
     # --- the sim's answers --------------------------------------------------------------------------------------
 
@@ -101,6 +106,7 @@ class VehicleFleet:
         if self.vehicles.get(v.key) is not v:
             return [RemoveAiAircraft(object_id=object_id)]  # gone while it was being made
         v.object_id = object_id
+        log.info("Vehicles: %s %d (%s) made at %s", v.telephony, v.number, v.title, self.icao)
         return [AiTrack(object_id=object_id, lat=v.lat, lon=v.lon, hdg=v.hdg, gs_kt=0.0, on_ground=True)]
 
     # --- every second -------------------------------------------------------------------------------------------
@@ -113,7 +119,7 @@ class VehicleFleet:
             self.icao = here
         if not here:
             return out
-        geo, graph = self.m._geo(here), self.m._graph(here)
+        geo, graph = self.m._geo(here), self._roads(here)
         if geo is None or graph is None:
             return out
         wanted = self._how_many(geo)
@@ -123,6 +129,13 @@ class VehicleFleet:
         for v in list(self.vehicles.values()):
             if v.object_id is not None:
                 out += self._drive(v, geo, graph, now)
+            elif now - v.asked_t > NOT_MADE_S:
+                # Never made: the sim hasn't that vehicle (its title isn't installed), or refused it there. Said in the
+                # log (none showed on the map at Montreal, and nothing said why), and another tried in its place.
+                log.info("Vehicles: the sim never made %s (%s) at %s", v.key, v.title, self.icao)
+                self.vehicles.pop(v.key, None)
+                self.by_request.pop(v.request_id, None)
+                self._unmade.add(v.title)
         return out
 
     def clear(self) -> list[Any]:
@@ -141,7 +154,12 @@ class VehicleFleet:
         return max(MIN_VEHICLES, min(MAX_VEHICLES, round(stands / GATES_PER_VEHICLE)))
 
     def _make(self, geo, now: float) -> list[Any]:
-        stands = [p for p in geo.airport.parking if p.kind.startswith(("gate", "ramp"))]
+        # Never made in the user's view once the first lot is in (one appearing on the stand just pushed back from was
+        # taken for an aircraft popping up there), nor on the user's own stand.
+        stands = [p for p in geo.airport.parking if p.kind.startswith(("gate", "ramp"))
+                  and not self.m._pops_in(p.lat, p.lon, now) and not self.m._reserved_at(p.lat, p.lon)]
+        if not stands:
+            return []
         n = len(self.vehicles)
         rng = random.Random(zlib.crc32(f"{self.icao}:{n}:{self.m.seed}".encode()))
         kind, telephony, titles, _ = rng.choices(KINDS, weights=[k[3] for k in KINDS])[0]
@@ -154,24 +172,46 @@ class VehicleFleet:
         if self.m.own is not None and haversine_nm(lat, lon, self.m.own.lat, self.m.own.lon) * 1852 < 60:
             return []  # not right by the user
         v = Vehicle(key=f"veh:{self.icao}:{n}:{now:.0f}", kind=kind, telephony=telephony, number=number,
-                    title=rng.choice(titles), lat=lat, lon=lon, hdg=stand.heading_true, stand=stand.index,
+                    title=rng.choice([t for t in titles if t not in self._unmade] or titles), lat=lat, lon=lon, hdg=stand.heading_true, stand=stand.index,
                     wait_until=now + rng.uniform(5.0, 60.0))
-        v.request_id = self.m._request()
+        v.request_id, v.asked_t = self.m._request(), now
         self.vehicles[v.key] = v
         self.by_request[v.request_id] = v
+        log.info("Vehicles: asking the sim for %s %d (%s) at %s, %d of %d", v.telephony, v.number, v.title, self.icao,
+                 len(self.vehicles), self._how_many(geo))
         return [SpawnVehicle(request_id=v.request_id, title=v.title, lat=lat, lon=lon, heading=v.hdg)]
 
     # --- driving ------------------------------------------------------------------------------------------------
 
+    def _roads(self, icao: str):
+        """The vehicles' own graph of the airport: its service roads first, the taxiways only where they don't go (Las
+        Vegas: vehicles drove the taxiways the aircraft were using, 869 road stretches unused)."""
+        cache = self.__dict__.setdefault("_road_graphs", {})
+        if icao not in cache:
+            from localtc.atc_core.airport.taxi_route import TaxiGraph
+
+            geo = self.m._geo(icao)
+            cache[icao] = TaxiGraph(geo, vehicles=True) if geo is not None else None
+        return cache[icao]
+
     def _trip(self, v: Vehicle, geo, graph, now: float) -> None:
         """Off to another stand, on the taxiways: its runway crossings found along the way."""
         rng = random.Random(zlib.crc32(f"{v.key}:{now:.0f}".encode()))
-        stands = [p.index for p in geo.airport.parking if p.kind.startswith(("gate", "ramp")) and p.index != v.stand]
+        # Never the user's own stand, nor the gate ATC gave them: a catering truck drove onto Heathrow's 402 as the
+        # flight taxied in to it, and parked where the aircraft was to stop.
+        stands = [p.index for p in geo.airport.parking if p.kind.startswith(("gate", "ramp")) and p.index != v.stand
+                  and not self.m._reserved_at(p.lat, p.lon)]
         if not stands:
             return
         to = rng.choice(stands)
         start = graph.nearest_node(v.lat, v.lon)
-        route = graph.route(start, {("parking", to)}) if start is not None else None
+        own = self.m.own
+        route = None
+        if start is not None and own is not None and own.on_ground:
+            with graph.avoiding(geo.xy(own.lat, own.lon), AIRCRAFT_AVOID_M):  # (not across the user's way)
+                route = graph.route(start, {("parking", to)})
+        elif start is not None:
+            route = graph.route(start, {("parking", to)})
         if route is None or len(route.nodes) < 2:
             v.wait_until = now + 60.0
             return
@@ -181,6 +221,13 @@ class VehicleFleet:
             steps = max(1, int(math.dist((ax, ay), (bx, by)) // STEP_M))
             dense += [(ax + (bx - ax) * k / steps, ay + (by - ay) * k / steps) for k in range(steps)]
         dense.append(xy[-1])
+        # Beside the stand at the end, not on it where an aircraft stops (as it's made: ``_make``).
+        stand = next(p for p in geo.airport.parking if p.index == to)
+        centre = geo.xy(stand.lat, stand.lon)
+        while len(dense) > 2 and math.dist(dense[-1], centre) < stand.radius_m:
+            dense.pop()
+        side = math.radians((stand.heading_true + 90) % 360)
+        dense.append((centre[0] + math.sin(side) * (stand.radius_m + 6), centre[1] + math.cos(side) * (stand.radius_m + 6)))
         v.crossings = []
         i = 0
         while i < len(dense):
@@ -194,7 +241,7 @@ class VehicleFleet:
             v.crossings.append(Crossing(runway=runway, hold=max(0, i - 1), off=j))
             i = j
         points = [geo.frame.to_latlon(*p) for p in dense]
-        v.follow = Follower([(v.lat, v.lon), *points], gs_kt=0.0, exit_index=-1, smooth=False)
+        v.follow = Follower([(v.lat, v.lon), *points], gs_kt=0.0, exit_index=-1, smooth=False, wheelbase_m=3.5)
         for c in v.crossings:  # (the vehicle's own position is the path's first point)
             c.hold, c.off = c.hold + 1, c.off + 1
         v.stand = to
@@ -205,36 +252,56 @@ class VehicleFleet:
             if v.follow is not None and v.follow.done:  # there: a while at the stand
                 v.follow = None
                 v.wait_until = now + random.Random(v.key).uniform(*WAIT_AT_STAND_S)
-            if now < v.wait_until:
-                return out
+            if now < v.wait_until and not self.m._reserved_at(v.lat, v.lon):
+                return out  # (at the gate the user's been given since: off it now)
             self._trip(v, geo, graph, now)
             if v.follow is None:
                 return out
         limit: float | None = None
         index = v.follow.index
+        v.follow.hold_at = None
         for c in v.crossings:
             if c.cleared or index > c.off:
                 if c.cleared and index >= c.off and not c.said_vacated:
                     c.said_vacated = True
                     out += self._call(v, "vehicle_vacated", c.runway, now)
                 continue
+            v.follow.hold_at = c.hold  # slowing for the line in time, never past it until cleared
             if index >= c.hold - 2:  # at its hold line: not on until it's free and cleared
                 out += self._ask(v, c, now)
-                if not c.cleared:
-                    limit = 0.0
-                    if index >= c.hold:
-                        v.follow.index = c.hold  # (never past the line)
+                if c.cleared:
+                    v.follow.hold_at = None
             break
         own = self.m.own
         if own is not None and haversine_nm(v.lat, v.lon, own.lat, own.lon) * 1852 < USER_GAP_M + 30:
             ahead = math.degrees(math.atan2(own.lon - v.lon, own.lat - v.lat)) % 360
             if abs((ahead - v.hdg + 180) % 360 - 180) < 60:
                 limit = 0.0  # the user's aircraft in front: waits
-        lat, lon, hdg, gs = v.follow.step(v.lat, v.lon, 1.0, limit_kt=limit)
+        if limit is None and self._aircraft_ahead(v, own):
+            limit = 0.0  # an aircraft moving on the ground in front of it, or coming its way: it gives way
+        lat, lon, hdg, gs = v.follow.step(v.lat, v.lon, 1.0, limit_kt=limit, hdg=v.hdg)
         v.lat, v.lon, v.hdg = lat, lon, hdg
         out.append(AiTrack(object_id=v.object_id, lat=lat, lon=lon, hdg=hdg, gs_kt=gs, on_ground=True,
-                           turn_dps=v.follow.turn_dps))
+                           turn_dps=v.follow.turn_dps, steer_deg=v.follow.steer_deg))
         return out
+
+    def _aircraft_ahead(self, v: Vehicle, own) -> bool:
+        """An aircraft moving on the ground (the user's, or one of LocalTC's taxiing) within ``AIRCRAFT_GAP_M`` ahead of
+        the vehicle: aircraft have the right of way on the taxiways."""
+        movers = []
+        if own is not None and own.on_ground and own.gs_kt >= 2:
+            movers.append((own.lat, own.lon))
+        for plane in self.m.planes.values():
+            loc = plane.local
+            if loc is not None and loc.on_ground and loc.gs_kt >= 2:
+                movers.append((loc.lat, loc.lon))
+        for lat, lon in movers:
+            if haversine_nm(v.lat, v.lon, lat, lon) * 1852 >= AIRCRAFT_GAP_M:
+                continue
+            bearing = math.degrees(math.atan2((lon - v.lon) * math.cos(math.radians(v.lat)), lat - v.lat)) % 360
+            if abs((bearing - v.hdg + 180) % 360 - 180) < 70:
+                return True
+        return False
 
     def _ask(self, v: Vehicle, c: Crossing, now: float) -> list[Any]:
         """At the hold line: asked, then cleared when the runway is free (and said so on the tower's frequency, or

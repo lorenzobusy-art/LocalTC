@@ -58,6 +58,11 @@ class LiveConfig(_Section):
     connect_timeout_s: float = 0.0  # 0 = wait indefinitely
     nearest_airport_interval_s: float = 60.0  # 0 disables automatic airport data fetches
     traffic_identity: bool = False  # ask who the sim's own AI traffic is (model, livery, destination): debug traffic
+    # Which simulator: "auto" (whichever is running: MSFS 2020/2024 or X-Plane 12), "msfs" or "xplane".
+    sim: Literal["auto", "msfs", "xplane"] = "auto"
+    xplane_port: int = 8086  # X-Plane's web API (its --web_server_port)
+    xplane_path: str = ""  # X-Plane's folder, where it can't be found from x-plane_install_12.txt
+    xplane_autotune_off: bool = True  # X-Plane's own ATC kept from retuning COM1 while LocalTC is connected
 
 
 class ReplayConfig(_Section):
@@ -96,7 +101,7 @@ class AccountConfig(_Section):
     companion_remote_map: bool = True
     # After each flight, also upload its replay (the track and the radio transcript, never audio) so it plays on
     # localtc.tech and the phone. Off: only the flights the pilot uploads from the Logbook.
-    upload_replays: bool = False
+    upload_replays: bool = True
     # Stats and metrics: each flight's line also gets a few numbers for the dashboard's Stats page (the path's
     # northernmost and southernmost points, equator and date-line crossings, fuel burned, top ground speed, night
     # takeoffs and landings, time in cloud, the coldest air, the strongest wind), and the page is on. Off: they
@@ -258,7 +263,7 @@ class LlmConfig(_Section):
     # off, a reply saying anything the facts don't is turned away. Instructions are never allowed either way. On by
     # default.
     beyond_facts: bool = True
-    timeout_s: float = 4.0  # per model call (Quick Settings → ATC → Language model timing)
+    timeout_s: float = 4.0  # per model call, until its pace on this PC is known (then ``waits``)
     budget_s: float = 6.0  # per transmission, including one retry (at least timeout_s)
     # A question or anything off the script that the model couldn't answer in time: the app shows the controller
     # thinking and the model gets this long, once. The sim shares the machine, and a model that answers in 2 s idle
@@ -300,6 +305,12 @@ class CloudConfig(_Section):
     # The services to try, first to last: Mistral (the most generous free limits), then the one needing no key. A service that needs a key and has none is skipped.
     order: list[str] = msgspec.field(default_factory=lambda: list(CLOUD_ORDER))
     models: dict[str, list[str]] = msgspec.field(default_factory=dict)  # a service's models, replacing its own list
+    # Your own service speaking the OpenAI chat-completions API (OpenAI, OpenRouter, LM Studio, vLLM ...): its address
+    # up to the version (".../v1"; https, or http on this PC or your network), its models, first to last, and a name
+    # for it. Its key (if it needs one) is kept with the others. Tried first unless ``order`` has "custom" elsewhere.
+    custom_url: str = ""
+    custom_models: list[str] = msgspec.field(default_factory=list)
+    custom_name: str = ""
     # The copilot on the intercom asks the cloud too, with its own connection to it (its waits and rests are its
     # own, never holding up ATC's calls). Off: the copilot uses the model on this PC.
     copilot: bool = True
@@ -323,17 +334,25 @@ class TrafficConfig(_Section):
     # traffic shows it today, up to ``max_parked``), or "fixed" (``max_parked`` of them, the hour aside)
     parked_fill: Literal["auto", "fixed"] = "auto"
     # Parked airliners at the gates too, the airport's airlines: "none" (only the real ones are at the gates), "auto"
-    # (as busy as the airport is at that hour, the real ones counted, never every gate) or "fixed" (``max_gates``)
-    gates: Literal["none", "auto", "fixed"] = "none"
+    # (as busy as the airport is at that hour, the real ones counted, never every gate) or "fixed" (``max_gates``).
+    # "auto" by default: with the real ones only, Heathrow at half past six "felt too empty" (few transponders on at
+    # the gates, the first departures not out yet)
+    gates: Literal["none", "auto", "fixed"] = "auto"
     max_gates: int = 12
-    # Jetways to the parked airliners at the gates (MSFS 2024): each is parked by the sim's own ATC, which docks the
-    # jetway, and so the sim picks its gate (one it picks where another aircraft or your gate is: placed as before)
-    ai_jetways: bool = True
     # The sim's own ground vehicles driving between the stands at the airport you're on the ground at, as many as it's
     # big; one crossing a runway asks the tower first, and never crosses with anyone landing or taking off on it
     ground_vehicles: bool = False
     live_delay_s: float = 30.0  # each real flight shown this far behind, between two positions known
+    # Where the live feed has nobody moving on the airport's ground (most airports: the receivers don't hear that low),
+    # today's real departures from it are replayed 75 minutes late: each at a gate 45 minutes before its push, then
+    # pushed, taxied and flown out like the live ones (traffic/replayed.py). "auto" there, "on" at every airport, "off".
+    replay_departures: Literal["auto", "on", "off"] = "auto"
     atc_control: bool = True  # real flights sent around, held short or stopped to give way for the user
+    # On the ground (fixed, not the pilot's): LocalTC's traffic always gives way to you; a standoff got out of within
+    # this long at each step (held, round another way, into a stand, pushed back, taken away); nose to tail this far
+    yield_to_me: bool = True
+    standoff_s: float = 30.0
+    gap_m: float = 20.0
     control: str = ""
     max_reinjected: int = 0
 
@@ -346,7 +365,7 @@ class OpsConfig(_Section):
     are sent; nothing about the flight."""
 
     weather: bool = True  # TAFs, SIGMETs/AIRMETs, the weather radar on the map
-    restrictions: bool = True  # TFRs (the US) and restricted, danger and prohibited areas (openAIP key: Settings > Real-world data)
+    restrictions: bool = True  # TFRs (the US) and restricted, danger and prohibited areas (openAIP: with a key already saved)
     terrain: bool = True  # terrain tiles: ATC's vectors and altitudes above the ground, minimum safe altitudes
     max_age_h: float = 6.0  # data older than this isn't used for a live flight (shown as stale)
 
@@ -371,10 +390,13 @@ class VoiceConfig(_Section):
     hush_key: str = ""  # keyboard
     hush_joystick: str = ""  # joystick, as MSFS names it
     input_device: str = ""  # blank = the system default microphone; or part of its name, or its number
-    model: str = "auto"  # auto: small.en with an NVIDIA GPU, base.en otherwise
+    model: str = "auto"  # auto: small.en with an NVIDIA GPU, tiny.en on a small computer, base.en otherwise
     device: Literal["auto", "cpu", "cuda"] = "auto"
     compute_type: str = "auto"
     models_dir: str = ""  # blank = %LOCALAPPDATA%\LocalTC\models
+    # Whisper on the graphics card only with room left there for the sim (``stt.whisper.CARD_RESERVE_GB``): a call the
+    # card has no room for is heard on the CPU. False: the card whatever it has free.
+    card_check: bool = True
     beam_size: int = 5
     vocabulary: bool = True  # prompt Whisper with aviation words and this flight's names
     pre_roll_ms: int = 300  # audio kept from just before the key went down
@@ -392,7 +414,8 @@ class TtsConfig(_Section):
     provider: Literal["library", "piper"] = "library"
     kokoro_model: Literal["fp32", "int8"] = "fp32"  # fp32 310 MB (the quicker on the CPUs tried); int8 88 MB
     kokoro_threads: int = 4  # CPU threads for Kokoro (the sim needs the rest)
-    timeout_s: float = 8.0  # the longest a provider may take for a line before the next is asked
+    timeout_s: float = 20.0  # the longest a provider may take for a line before the next is asked (a voice changing
+    # mid-flight is worse than a few seconds more: Kokoro once ran out of 8 s beside a busy sim)
     regional: bool = True  # stations speak their region's English (British in the UK, Australian in Australia) where a provider can
     voice: str = "en_US-libritts_r-medium"  # a Piper voice; multi-speaker voices give each controller its own
     voices_dir: str = ""  # blank = %LOCALAPPDATA%\LocalTC\voices
@@ -474,6 +497,10 @@ class CrewConfig(_Section):
     # The checklists (the aircraft's own, else its family's normal checklist; none for an aircraft without): "offer"
     # each when it's due ("Before start checklist?"), "run" it straight away, or "off" only when asked for.
     checklists: Literal["offer", "run", "off"] = "offer"
+    callouts: bool = True  # the standard callouts ("eighty knots", "rotate", "positive rate", "minimums" ...)
+    # The copilot speaking first, beyond the callouts, checklists and warnings: the greeting, reminders ("we still need
+    # our clearance"), what it heard, offers and small talk. Off: it answers, and does what it's asked.
+    talks_first: bool = True
     # How it reads them: "challenge" (challenge and response: it asks, you answer; its own side it answers itself),
     # "read" (it reads each line and says what's wrong), "auto" (as read, and it sets what it can).
     checklist_mode: Literal["challenge", "read", "auto"] = "challenge"
@@ -536,6 +563,7 @@ class UiConfig(_Section):
     """The LocalTC app window."""
 
     dev_mode: bool = False  # record every flight (with audio) and show the tools for sending one in
+    map_mark: bool = True  # with developer mode: the Mark box over the Live Map too
     discord: bool = False  # the flight and its frequency on the pilot's Discord profile (discord_rpc.py)
     port: int = 0  # 0 = any free port on 127.0.0.1
     panel_port: int = 47810  # the sim's toolbar panel (VR) reads LocalTC here; 0: no panel server
@@ -686,6 +714,10 @@ def load_config(path: str | Path | None = None, env: Mapping[str, str] = os.envi
     except msgspec.ValidationError as exc:
         raise ConfigError(f"{config_path}: {exc}") from exc
 
+    # The phone's direct line on this network and the map through the server go with showing the flight in the
+    # companion app: on with it, off with it (no longer settings of their own)
+    cfg.account.companion_lan = cfg.account.companion_remote_map = cfg.account.companion
+
     if kind := env.get("LOCALTC_SOURCE"):
         if kind not in ("live", "replay"):
             raise ConfigError(f"LOCALTC_SOURCE must be 'live' or 'replay', got {kind!r}")
@@ -697,14 +729,40 @@ def load_config(path: str | Path | None = None, env: Mapping[str, str] = os.envi
 # LLM), not a setting the pilot has to understand. A choice the app saved before is dropped; the copilot's "off" (the
 # app's "None: the listed commands only") is a choice of whether, not how much, and stays.
 MANAGED = (("llm", "mode"), ("crew", "mode"), ("cabin", "llm"), ("ground", "llm"))
+# Always so, the app's saved settings never otherwise (no longer settings in the app): the radio range, the controllers'
+# personalities and natural speech; announcements repeated in the radio's language; the copilot on the main language
+# model, answering beyond the sim's data; the language model's waits, from its pace on this PC (``waits``). And what
+# LocalTC manages for everyone: ATC's unscripted moments and callsign check, the flight stopped at the gate, the
+# phraseology by region and ATC's language by the pilot's, LocalTC's own traffic under ATC with the runways the sim's
+# traffic uses, the other flights on the frequency (whoever's traffic they are), the copilot never repeating ATC's
+# words first, the cabin crew's words in the radio log, each airline's own turnaround (a balanced one for an airline
+# not known), the radio effect, the ATIS read aloud and the copilot's calls spoken; the built-in SimConnect, speakers
+# (no sidetone) and the controllers' speaking speed. Only this file, for working on LocalTC, can set another.
+FIXED = (("atc", "radio_range"), ("atc", "personalities"), ("atc", "humanize"), ("cabin", "english_too"),
+         ("cloud", "copilot"), ("crew", "beyond_facts"), ("crew", "timeout_s"), ("crew", "patience_s"),
+         ("llm", "timeout_s"), ("llm", "budget_s"), ("llm", "patience_s"),
+         ("account", "companion_lan"), ("account", "companion_remote_map"),
+         ("atc", "unscripted"), ("atc", "callsign_check"), ("session", "auto_stop_at_gate"), ("atc", "phraseology"),
+         ("atc", "language"), ("atc", "chatter"), ("traffic", "atc_control"), ("atc", "traffic_runways"),
+         ("crew", "repeat_atc"), ("cabin", "show_log"), ("turnaround", "profile"), ("tts", "radio_effect"), ("tts", "atis"),
+         ("tts", "copilot"), ("live", "connection"), ("mixer", "sidetone"), ("tts", "rate"),
+         ("traffic", "yield_to_me"), ("traffic", "standoff_s"), ("traffic", "gap_m"))
 
 
 def _managed(data: dict) -> dict:
-    """The app's saved settings without what LocalTC decides itself (``MANAGED``)."""
+    """The app's saved settings without what LocalTC decides itself (``MANAGED``, ``FIXED``)."""
     for section, key in MANAGED:
         table = data.get(section)
         if isinstance(table, dict) and key in table and table[key] != "off":
             data = {**data, section: {k: v for k, v in table.items() if k != key}}
+    for section, key in FIXED:
+        table = data.get(section)
+        if isinstance(table, dict) and key in table:
+            data = {**data, section: {k: v for k, v in table.items() if k != key}}
+    crew = data.get("crew")
+    if isinstance(crew, dict) and crew.get("llm") == "off":
+        # (The copilot's "None: the listed commands only" is gone: it's on the language model whenever there is one)
+        data = {**data, "crew": {k: v for k, v in crew.items() if k != "llm"}}
     return data
 
 
@@ -733,7 +791,8 @@ def _migrate(data: dict) -> dict:
     # The schedule and NOTAM sources that needed an account of the pilot's own are gone, and their switches with them;
     # so are the traffic's limits, which LocalTC manages itself.
     for section, key in (("traffic", "scheduled"), ("ops", "notams"), ("traffic", "ground_nm"), ("traffic", "taxiing_out"),
-                         ("traffic", "mix"), ("traffic", "max_live"), ("traffic", "radius_nm"), ("cabin", "applause")):
+                         ("traffic", "mix"), ("traffic", "max_live"), ("traffic", "radius_nm"), ("cabin", "applause"),
+                         ("traffic", "ai_jetways")):
         if isinstance(data.get(section), dict) and key in data[section]:
             data = {**data, section: {k: v for k, v in data[section].items() if k != key}}
     tts = data.get("tts")
@@ -781,11 +840,44 @@ def diff(base: Any, changed: Any) -> Any:
     return None if base == changed else changed
 
 
+def _without_fixed(changes: dict) -> dict:
+    """The changes to save, without what's no longer the pilot's (``MANAGED``, ``FIXED``): never written again."""
+    out = {}
+    for section, table in changes.items():
+        if isinstance(table, dict):
+            table = {k: v for k, v in table.items()
+                     if (section, k) not in FIXED and (section, k) not in MANAGED}
+            if table:
+                out[section] = table
+        else:
+            out[section] = table
+    return out
+
+
+def tidy_settings(config_path: str | None = None, path: Path | None = None) -> bool:
+    """An existing pilot's saved settings with what LocalTC now decides itself taken out (``MANAGED``, ``FIXED``, the
+    copilot's old "None"): already ignored when they're loaded, and gone from the file too, so it says what's so. The
+    rest is kept as it was. True when the file was rewritten."""
+    path = path or settings_path()
+    if path is None or not path.is_file():
+        return False
+    try:
+        saved = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    stale = any(isinstance(saved.get(section), dict) and key in saved[section] for section, key in (*FIXED, *MANAGED)) \
+        or (isinstance(saved.get("crew"), dict) and saved["crew"].get("llm") == "off")
+    if not stale:
+        return False
+    save_settings(load_config(config_path, settings=path), path=path)
+    return True
+
+
 def save_settings(cfg: Config, *, base: Config | None = None, path: Path | None = None) -> Path:
     """Save what ``cfg`` changes relative to the config file (``base``, default: loaded without settings)."""
     path = path or settings_path() or data_dir() / "settings.toml"
     base = base if base is not None else load_config(settings=None)
-    changes = diff(msgspec.to_builtins(base), msgspec.to_builtins(cfg)) or {}
+    changes = _without_fixed(diff(msgspec.to_builtins(base), msgspec.to_builtins(cfg)) or {})
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text("# Saved by the LocalTC app: only the settings changed from config/localtc.toml.\n"

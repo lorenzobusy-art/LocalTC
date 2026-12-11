@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>LocalTC - Telecomando</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; background: #10151c; color: #e8edf3; font: 16px system-ui, "Segoe UI", sans-serif; }
+  /* Spazio in basso per il dock di frametablet */
+  body { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto minmax(0, 1fr); gap: 10px; padding: 10px 10px 92px; }
+  @media (orientation: portrait) { body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1.7fr) minmax(0, 1fr); } }
+  header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+  header b { color: #8fd3ff; font-size: 19px; }
+  #status { color: #8a96a6; margin-right: auto; }
+  #status.bad { color: #ffb4a6; }
+  section { display: flex; flex-direction: column; gap: 10px; min-height: 0; background: #18202b; border: 1px solid #2a3442; border-radius: 14px; padding: 10px; }
+  #controls { overflow-y: auto; }
+  button { font: inherit; color: #e8edf3; background: #263243; border: 1px solid #3a4a60; border-radius: 12px; min-height: 52px; padding: 8px 12px; cursor: pointer; touch-action: manipulation; }
+  button:active { transform: scale(.97); }
+  button:disabled { opacity: .35; }
+  button.on { background: #1f5f8b; border-color: #8fd3ff; }
+  button.alert { background: #8a5a00; border-color: #ffd479; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; min-width: 0; }
+  .radio { min-height: 62px; }
+  .radio small { display: block; color: #8a96a6; font-size: 12px; }
+  .radio span { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #next { background: #10151c; border-radius: 10px; padding: 10px; font-size: 17px; }
+  #info { color: #8a96a6; font-size: 14px; }
+  #ptt { min-height: 84px; font-size: 20px; font-weight: 600; user-select: none; -webkit-user-select: none; touch-action: none; }
+  #ptt.down { background: #a3262a; border-color: #ff8a8a; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chips button { min-height: 44px; font-size: 14px; }
+  .chips small { color: #8a96a6; margin-right: 6px; }
+  #log { flex: 1; overflow-y: auto; font-size: 16px; line-height: 1.35; }
+  .line { margin: 6px 0; }
+  .who { font-weight: 600; margin-right: 6px; }
+  .atc .who { color: #8fd3ff; }
+  .pilot .who, .copilot .who { color: #ffd479; }
+  .chatter { color: #8a96a6; font-size: 14px; }
+  .crew .who, .intercom .who { color: #b6f09c; }
+  .cabin .who, .ramp .who { color: #f3a6ff; }
+  .system { color: #ffb4a6; font-size: 14px; }
+  input { flex: 3 !important; font: inherit; color: #e8edf3; background: #10151c; border: 1px solid #3a4a60; border-radius: 12px; padding: 0 12px; min-height: 52px; }
+</style>
+</head>
+<body>
+<header>
+  <b>LocalTC</b>
+  <span id="status">Collegamento…</span>
+  <button id="flight" disabled>Avvia volo</button>
+</header>
+
+<section id="controls">
+  <div class="row">
+    <button class="radio" id="com1"><small>COM1</small><span>---.---</span></button>
+    <button class="radio" id="com2"><small>COM2</small><span>---.---</span></button>
+  </div>
+  <div id="next">—</div>
+  <div id="info"></div>
+  <button id="ptt" disabled>Tieni premuto per parlare</button>
+  <div class="row">
+    <button id="readback" disabled>Readback</button>
+    <button id="tune" disabled>Imposta frequenza</button>
+  </div>
+  <div class="row">
+    <button id="copilot">Copilota</button>
+    <button id="mute">Audio ATC</button>
+  </div>
+  <div class="chips" id="freqs"></div>
+  <div class="chips" id="directs"></div>
+</section>
+
+<section>
+  <div id="log"></div>
+  <form class="row" id="say">
+    <input id="text" placeholder="Scrivi in inglese…" autocomplete="off">
+    <button type="submit" id="send-atc" disabled>ATC</button>
+    <button type="button" id="send-crew" disabled>Copilota</button>
+  </form>
+</section>
+
+<script src="remote.js"></script>
+</body>
+</html>

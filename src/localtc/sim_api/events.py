@@ -176,6 +176,37 @@ class TrafficSnapshot(Event, tag="traffic_snapshot"):
     targets: tuple[TrafficTarget, ...] = ()
 
 
+class TrafficFlight(msgspec.Struct, frozen=True, kw_only=True):
+    """What the sim's own AI says of one of its aircraft (MSFS 2020 and 2024): its model, where it's flying from and
+    to, what it's doing (``state``: "STATE_SLEEP", "STATE_PUSH_BACK_BEGIN", "STATE_TAXI_FOR_TAKEOFF",
+    "STATE_TAXI_ONTO_RUNWAY", "STATE_TAKEOFF", "STATE_ENROUTE_AS_FILED", "STATE_LANDING", "STATE_LANDING_ROLLOUT",
+    "STATE_TAXI_TO_PARKING", "STATE_SUPPORT_POSTFLIGHT" ...), the runway and stand it was given ("27", "Gate 22E,
+    GATE med, AAL,BAW,IBE": the stand's airlines after it), whether it's a heavy, the frequency its radio is on (the
+    controller it's talking to: 121.8 taxiing, 123.9 lining up) and its squawk. Read at KMIA with the sim's traffic
+    on, 2026-12-08."""
+
+    object_id: int
+    title: str = ""
+    origin: str = ""
+    destination: str = ""
+    state: str = ""
+    runway: str = ""
+    parking: str = ""
+    heavy: bool = False
+    com_mhz: float = 0.0
+    squawk: int = 0
+    departs_t: float | None = None  # when it's due off its stand (session time), asleep at the gate; None: not known
+    livery: str = ""  # LocalTC's own traffic (``LocalTrafficFlights``): the livery it's drawn with
+
+
+class TrafficDetails(Event, tag="traffic_details"):
+    """The sim's AI aircraft whose details changed since the last of these (``TrafficFlight``), asked every few
+    seconds: kept by object id until it's gone from the traffic. Only what changed is sent, so a long flight's
+    recording doesn't carry them again every second."""
+
+    flights: tuple[TrafficFlight, ...] = ()
+
+
 LifecycleKind = Literal[
     "sim_start", "sim_stop", "paused", "unpaused", "flight_loaded", "aircraft_loaded", "crashed"
 ]
@@ -386,13 +417,32 @@ class ArrivalData(Event, tag="arrival_data"):
     others: tuple[ArrivalProcedure, ...] = ()
 
 
+class DepartureLeg(msgspec.Struct, frozen=True, kw_only=True):
+    """A leg of a SID as the navdata has it: its ARINC 424 type ("VA" a heading to an altitude, "VM" a heading flown until
+    vectored, "DF" direct to a fix, "TF" a track between fixes ...), the fix it ends at, the altitude published there
+    (as ``ArrivalLeg``'s), its course (magnetic, degrees) and the transition it's on ("RW21L" a runway's, a name an
+    enroute one's, "" the common part)."""
+
+    kind: str
+    fix: str = ""
+    lat: float | None = None
+    lon: float | None = None
+    altitude: str = ""  # "", at, above, below, between
+    alt1_ft: int = 0
+    alt2_ft: int = 0
+    course_deg: float = 0.0
+    transition: str = ""
+
+
 class DepartureProcedure(msgspec.Struct, frozen=True, kw_only=True):
-    """A SID: the runways it's flown from ("15", "24R"; none listed: any), its enroute transitions and the fixes on it."""
+    """A SID: the runways it's flown from ("15", "24R"; none listed: any), its enroute transitions and the fixes on it;
+    ``legs`` each leg, in the order flown (a runway's transition, the common part, the enroute transitions)."""
 
     name: str
     runways: tuple[str, ...] = ()
     enroute: tuple[str, ...] = ()
     fixes: tuple[str, ...] = ()
+    legs: tuple[DepartureLeg, ...] = ()
 
 
 class ApproachFix(msgspec.Struct, frozen=True, kw_only=True):
@@ -737,6 +787,15 @@ class TrafficIdentity(Event, tag="traffic_identity"):
     state: str = ""
 
 
+class LocalTrafficFlights(Event, tag="local_traffic_flights"):
+    """LocalTC's own traffic as it flies it, for the Live Map's card: each aircraft's model and livery, where it's
+    flying from and to, what it's doing (in the sim AI's state words, ``TrafficFlight.state``), its runway, stand and
+    squawk. Sent on only when one changes (``gone``: the ones taken away since)."""
+
+    flights: tuple[TrafficFlight, ...] = ()
+    gone: tuple[int, ...] = ()
+
+
 class AiObjectAssigned(Event, tag="ai_object_assigned"):
     """The sim's answer to an aircraft LocalTC created: its object id (``SpawnAiAircraft.request_id``)."""
 
@@ -782,13 +841,18 @@ class TrafficControlStatus(Event, tag="traffic_control_status"):
     parked: int = 0
     native: int = 0
     fsltl: bool = False
+    # How many light aircraft, turboprop and business jet types anything installed draws: 0, the GA ramps stay empty
+    # (said in Settings); -1 not known yet
+    light_models: int = -1
     note: str = ""  # a problem, said plainly ("MSFS's own traffic is on: ...")
     recent: tuple[str, ...] = ()  # what it did last, newest first: "Delta 123 told to go around: you're on 28C"
+    # The ground vehicles driving about the user's airport, for the Live Map: (name, lat, lon, heading) ("Ops 2")
+    vehicles: tuple[tuple[str, float, float, float], ...] = ()
 
 
-SimEvent = Union[OwnshipState, AircraftIdentity, TrafficSnapshot, SimLifecycle, ConnectionStatus, AirportData,
+SimEvent = Union[OwnshipState, AircraftIdentity, TrafficSnapshot, TrafficDetails, SimLifecycle, ConnectionStatus, AirportData,
                  NearbyAirports, AircraftSystems, ArrivalData, DeparturesData, ApproachesData, TrafficIdentity, AiObjectAssigned, ModelList,
-                 TrafficControlStatus, AircraftInputEvents, WeatherReport, PilotReports, AtisReport, AircraftVars, NoticesReport,
+                 TrafficControlStatus, LocalTrafficFlights, AircraftInputEvents, WeatherReport, PilotReports, AtisReport, AircraftVars, NoticesReport,
                  OpsSnapshot, TerrainGrid, SimFrameRate, OnlineAtc]
 RadioEvent = Union[PttPressed, PttReleased, Transcript, AtcTransmission]
 AtcEvent = Union[PhaseChanged, ReadbackEvaluated, AtcAlert, RadioTuned, LlmExchange, AtisBroadcast, RadioChatter,

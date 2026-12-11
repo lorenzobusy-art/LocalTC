@@ -80,6 +80,8 @@ ATIS_RUNWAY_ONLY = True  # a new ATIS letter is news only when the runway, appro
 EXPIRES_S = {SAFETY: 8.0, ROUTINE: 25.0, CHATTER: 15.0}  # not said by then: too late to be worth it
 SPEECH_S_PER_CHAR = 0.065  # how long ATC's words take; the frequency is busy meanwhile
 AFTER_ATC_S = 1.5  # and a moment after, for the readback to start
+ATC_VOICE_S = 2.5  # ATC's words are made into speech first (two or three seconds): heard only then
+ATC_SET_AFTER_S = ATC_VOICE_S + 2.0  # a setting ATC gave is made once it's been heard, never as ATC starts talking
 READBACK_GRACE_S = 7.0  # an instruction that wants a readback: the pilot's turn first
 # Safety calls that are news, not a warning (which frequency, the weather): they wait for ATC too.
 WAITS_FOR_ATC = ("online", "joined", "wx:", "tod_wx")
@@ -135,7 +137,18 @@ DECLINE_QUIET_S = 900.0  # "later", "not now": the copilot's own suggestions wai
 # What the pilot asked for (a checklist, its items): said however quiet the copilot's been told to be.
 ASKED = ("run:", "checklist:", "nochecklist")
 # The copilot's suggestions (not callouts, not warnings): what "later" quiets.
-PROMPTS = ("clearance_prompt", "brief", "prompt:", "flaps_for_takeoff", "tod_soon", "step:", "divert:", "sight",
+CLEAR_OF_RUNWAY_M = 45.0  # this far past the runway's edge is clear of it (the hold line, and the tail with it)
+# The standard callouts ([crew] callouts): the takeoff's, the climb's and descent's, the approach's and the rollout's.
+CALLOUTS = ("speed_check", "v1", "rotate", "positive_rate", "gear_up", "10k_climb", "10k_descent", "transition_climb",
+            "transition_descent", "spoilers:", "rollout:", "1000:", "100_above:", "minimums:", "loc_alive:", "gs_alive:",
+            "lined_up:", "flaps_retract:", "flaps_ext:", "gear_prompt:", "set_alt:", "set_hdg:", "atc_altimeter:")
+# What the copilot says first that isn't a callout, a checklist or a warning ([crew] talks_first): the greeting,
+# reminders, what it's heard and relays, offers and small talk. Off: it answers, and does what's asked.
+AIRSPACE_ALERTS = ("class_b_entry", "vfr_zone_entry", "vfr_zone_ahead", "vfr_class_a")
+VFR_LEVEL_AGL_FT = 3000  # above this in level flight, VFR flies its direction's altitude: odd or even thousands, plus 500
+VFR_LEVEL_HELD_S = 60.0  # ... once it's been level this long
+VFR_LEVEL_SLACK_FT = 200
+PROMPTS = ("clearance_prompt", "brief", "prompt:", "flaps_for_takeoff", "tod_soon", "step:", "divert:",
            "app_mode", "lights:", "push_brake", "seatbelt", "turb:belts")
 
 
@@ -235,6 +248,7 @@ class Monitor(WatchMixin):
         self.queue: list[Call] = []
         self.offer: Offer | None = None
         self.gear_up_watch: float | None = None  # "gear up" asked with the lever up: "up and locked" once it's all up
+        self.which_asked_t = -1e9  # when it last asked "Which checklist?": the next words naming one are the answer
         self.run: _Run | None = None
         self.phase: str | None = None
         self.prev: OwnshipState | None = None
@@ -260,11 +274,13 @@ class Monitor(WatchMixin):
         self._prev_above: float | None = None
         self.checklist_mode = "challenge"  # challenge, read, auto ([crew] checklist_mode)
         self.checklist_setting = "offer"  # offer, run, off ([crew] checklists)
+        self.callouts = True  # [crew] callouts: the standard callouts
+        self.talks_first = True  # [crew] talks_first: the copilot's own words (not callouts, checklists or warnings)
+        self.answering = False  # (set while it answers the pilot: an answer is never held back)
         self.checklist_events: list = []  # ChecklistState, for the app and the replay
         self.handoff: tuple[float, Any] | None = None  # (when, the facility ATC sent the flight to)
         self._online_told_to: tuple[float, str] | None = None  # (when, the LocalTC station) said off an online network
         self.cleared_alt: int | None = None
-        self._final_side: float | None = None  # which side of the final the aircraft was, cleared for the approach
         self.cleared_heading: tuple[int, float] | None = None
         self.captured: int | None = None  # the cleared altitude once the aircraft got there
         self.off_since: float | None = None
@@ -316,7 +332,8 @@ class Monitor(WatchMixin):
         if self.first_t is None:
             self.first_t = t
         if isinstance(ev, AtcTransmission):
-            self.busy_until = max(self.busy_until, t + len(ev.spoken or ev.text) * SPEECH_S_PER_CHAR + AFTER_ATC_S)
+            self.busy_until = max(self.busy_until, t + ATC_VOICE_S + len(ev.spoken or ev.text) * SPEECH_S_PER_CHAR
+                                  + AFTER_ATC_S)
             self.last_atc_t = t
             self.pilot_since_atc = False
             self._on_atc(ev)
@@ -350,6 +367,15 @@ class Monitor(WatchMixin):
             told = self._online_told_to
             if told is None or told[1] != to.station or t - told[0] > 15.0:
                 self._call("joined", ROUTINE, t, f"We should be with {to.station}, {speech.frequency_display(to.mhz)}.")
+        elif isinstance(ev, AtcAlert) and ev.kind in AIRSPACE_ALERTS:
+            # A VFR flight and the airspace (ATC's watch, ``atc_core.vfr``): the zone ahead and who to call, or gone in
+            # without it, said by the copilot as a crew member would.
+            detail = (ev.detail or "").rstrip(".")
+            words = {"class_b_entry": "We're in the Class Bravo without a clearance!",
+                     "vfr_zone_entry": f"We're {detail[:1].lower()}{detail[1:]}!",
+                     "vfr_zone_ahead": f"{detail}.",
+                     "vfr_class_a": f"We're {detail}. VFR doesn't go up there, we need to get lower."}[ev.kind]
+            self._call(f"airspace:{ev.kind}:{detail}", ROUTINE if ev.kind == "vfr_zone_ahead" else SAFETY, t, words)
         elif isinstance(ev, AtcAlert) and ev.kind == "online" and (heard := ONLINE_ALERT.search(ev.detail or "")):
             # An online network's controller works the airspace (the ATC hands over to them, or the copilot says
             # so first): the copilot is the one who says it's the network's, once a controller, whatever the verbosity.
@@ -490,12 +516,20 @@ class Monitor(WatchMixin):
         when = self.f.said.get(key)
         return when is not None and (again_s is None or t - when < again_s)
 
+    def _switched_on(self, key: str) -> bool:
+        """Whether a call of this kind is wanted, by the Settings' switches (a warning always is)."""
+        if key.startswith(CALLOUTS):
+            return self.callouts
+        if key.startswith(("prompt:", "run:", "checklist:", "brief:", "status:", "airspace:", "vfr:")):
+            return True  # (the checklists have their own setting; a brief or the status is asked for)
+        return self.talks_first or self.answering
+
     def _call(self, key: str, priority: int, t: float, text: str | list[str], *, commands: tuple[Command, ...] = (),
               again_s: float | None = None, urgent: bool = False, radio: str = "", before_readback: bool = False,
-              valid: Callable[[], bool] | None = None, moment: bool = False) -> bool:
+              valid: Callable[[], bool] | None = None, moment: bool = False, after_s: float = 0.0) -> bool:
         """Queue ``text`` (one of the wordings, picked) under ``key``, once (or again after ``again_s``). ``valid``:
         checked again when its turn comes (a heading reminder after ATC gave a new one isn't said). ``moment``: a
-        callout of the moment, said at once or not at all."""
+        callout of the moment, said at once or not at all. ``after_s``: not before this long from now."""
         if self._said(key, again_s, t) or any(q.key == key for q in self.queue):
             return False
         if key.startswith(PROMPTS) and t - self.declined_t < DECLINE_QUIET_S and priority < SAFETY:
@@ -507,11 +541,14 @@ class Monitor(WatchMixin):
         if priority < VERBOSITY[self.verbosity] and not commands:
             self.f.said[key] = t  # not said at this verbosity, and not later either
             return False
+        if priority < SAFETY and not key.startswith(ASKED) and not self._switched_on(key) and not commands:
+            self.f.said[key] = t  # switched off in Settings ([crew] callouts, talks_first)
+            return False
         words = self.rng.choice(text) if isinstance(text, list) else text
         self.f.said[key] = t
         st = self.engine.state if self.engine is not None else None
         airports = (st.flight.origin or "", st.flight.destination or "") if st is not None else ()
-        self.queue.append(Call(key, words, max(priority, VERBOSITY[self.verbosity]) if commands else priority, t,
+        self.queue.append(Call(key, words, max(priority, VERBOSITY[self.verbosity]) if commands else priority, t + after_s,
                                spoken=spoken(words, airports), commands=commands if self.hands else (), urgent=urgent,
                                radio=radio, before_readback=before_readback, valid=valid, moment=moment))
         return True
@@ -991,7 +1028,8 @@ class Monitor(WatchMixin):
                 and not light:
             self._call(f"rollout:{self.f.approaches}", ROUTINE, t, f"{speech.miles(p.rollout_call_kt).capitalize()} knots.",
                        moment=True)
-        if self.phase == "TAXI_IN" and "rolled_out" in self.f.said and not own.on_runway and not self._said("after_landing"):
+        if self.phase == "TAXI_IN" and "rolled_out" in self.f.said and not own.on_runway and not self._said("after_landing") \
+                and self._clear_of_landing_runway(own):
             self._after_landing(t)
         # Taxiing.
         if self.phase in ("TAXI_OUT", "TAXI_IN") and p.taxi_max_kt + TAXI_SPEED_MARGIN_KT < own.gs_kt < TAXI_SPEED_REAL_KT \
@@ -1006,7 +1044,10 @@ class Monitor(WatchMixin):
             end = rwy.end_for_heading(own.hdg_true, 15.0) if rwy is not None else None
             cleared = st.assignments.departure_runway
             turning = abs(((own.hdg_true - prev.hdg_true + 540) % 360) - 180) / max(own.t - prev.t, 0.1) > 2.5
-            if end is not None and cleared and end.ident != cleared and not turning \
+            backtracking = end is not None and cleared and (st.issued.get("tower.takeoff_backtrack") is not None
+                                                            or st.issued.get("tower.luaw_backtrack") is not None) \
+                and geo is not None and (mine := geo.end(cleared)) is not None and end.runway is mine.runway
+            if end is not None and cleared and end.ident != cleared and not turning and not backtracking \
                     and (self._cleared("takeoff") or self._cleared("line_up")):  # (not swinging through it onto the right one)
                 self._call(f"wrong_runway:{end.ident}", SAFETY, t, f"Wrong runway! We're on {end.ident}, cleared for {cleared}.")
             elif end is not None and end.ident == cleared and own.gs_kt < 15:
@@ -1075,7 +1116,46 @@ class Monitor(WatchMixin):
             if not ok:
                 self._call(f"hold_short:{rwy.name}", SAFETY, t, f"Hold short, runway {min(idents)} ahead!", again_s=90)
 
+    def _vfr_watch(self, own: OwnshipState, t: float) -> None:
+        """Flying VFR: the cruising altitude for the direction of flight (14 CFR 91.159, SERA 5005: magnetic course 0 to
+        179 odd thousands plus 500, 180 to 359 even), a transponder with altitude inside a Class B's Mode C veil, and
+        flying into cloud."""
+        engine = self.engine
+        if engine is None or not getattr(engine, "_vfr", False):
+            return
+        if own.in_cloud and not getattr(self, "_vfr_cloud", False):
+            self._vfr_cloud = True
+            self._call(f"vfr:cloud:{t:.0f}", SAFETY, t, "We're in cloud, and we're VFR. Let's turn back to clear air.")
+        elif not own.in_cloud:
+            self._vfr_cloud = False
+        agl = self._agl(own)
+        if abs(own.vs_fpm) > 150 or agl < VFR_LEVEL_AGL_FT or own.alt_indicated_ft >= 17500:
+            self._vfr_level_t = None
+        else:
+            self._vfr_level_t = getattr(self, "_vfr_level_t", None) or t
+            if t - self._vfr_level_t >= VFR_LEVEL_HELD_S:
+                east = (own.hdg_mag % 360) < 180
+                thousands = int(own.alt_indicated_ft // 1000)
+                odd = thousands % 2 == 1
+                right = abs(own.alt_indicated_ft - (thousands * 1000 + 500)) <= VFR_LEVEL_SLACK_FT and odd == east
+                if not right:
+                    below = (thousands - 1) if (thousands - 1) % 2 == (1 if east else 0) else thousands - 2
+                    above = below + 2
+                    fit = [f"{n * 1000 + 500:,}" for n in (below, above) if n >= 1]
+                    way = "eastbound" if east else "westbound"
+                    self._call(f"vfr:level:{thousands}:{way}", ROUTINE, t,
+                               f"VFR {way} is {'odd' if east else 'even'} thousands plus five hundred: {' or '.join(fit)}.")
+        st = engine.state
+        if own.alt_indicated_ft < 10000 and own.xpdr_mode not in ("alt", "on") and st is not None:
+            from localtc.atc_core.airport import classes
+
+            for icao, geo in engine.tracker.context_builder.airports.items():
+                if icao in classes.CLASS_B and geo.distance_nm(own.lat, own.lon) <= classes.MODE_C_VEIL_NM:
+                    self._call(f"vfr:mode_c:{icao}", ROUTINE, t, "Transponder to ALT, we're inside the Bravo's Mode C veil.")
+                    break
+
     def _air(self, own: OwnshipState, prev: OwnshipState, t: float) -> None:  # noqa: C901
+        self._vfr_watch(own, t)
         p, s = self.c.profile, self.c.systems
         st = self.engine.state if self.engine is not None else None
         agl = self._agl(own)
@@ -1106,10 +1186,13 @@ class Monitor(WatchMixin):
                 name = "up" if up == 0 else self._flaps(up)
                 if self.hands:
                     self.flap_step_t = t
+                    # (Not once the pilot's called the flaps themselves: "Flaps up." "Flaps up." "Speed checked, flaps up.")
                     self._call(f"flaps_retract:{up}", ROUTINE, t, f"Speed checked, flaps {name}.",
-                               commands=(Command("flaps", "up" if up == 0 else p.detent_name(up, self.c.flap_positions)),))
+                               commands=(Command("flaps", "up" if up == 0 else p.detent_name(up, self.c.flap_positions)),),
+                               valid=lambda asked=t: self.commanded.get("flaps", -1e9) < asked)
                 else:
-                    self._call(f"flaps_retract:{up}", ROUTINE, t, f"Speed checked, flaps {name}?")
+                    self._call(f"flaps_retract:{up}", ROUTINE, t, f"Speed checked, flaps {name}?",
+                               valid=lambda asked=t: self.commanded.get("flaps", -1e9) < asked)
             elif not vfe and agl > 3000 and own.ias_kt > 210:
                 self._call("flaps_still_out", ROUTINE, t, "Flaps are still out.")
         if departing and not own.gear_down and flaps == 0 and agl > 1500:
@@ -1125,8 +1208,10 @@ class Monitor(WatchMixin):
             if target and self.hands and s is not None and abs(s.ap_altitude_sel - target) > 50 and self.f.takeoff_t is not None \
                     and not already:
                 self.f.said["alt_set_to"] = float(target)
+                # Once ATC's been heard saying it: the altitude moved as the controller started talking ("telling the
+                # future").
                 self._call(f"set_alt:{target}", ROUTINE, t, f"{speech.altitude_display(target)} set.",
-                           commands=(Command("altitude", str(target)),),
+                           commands=(Command("altitude", str(target)),), after_s=ATC_SET_AFTER_S,
                            valid=lambda: st.assignments.altitude_ft == target)  # (another since: that one instead)
         # (No "one thousand to go": the captain hears it before every level-off, and pilots found it noise.)
         self.level_t = (self.level_t if self.level_t is not None else t) if abs(own.vs_fpm) < 300 else None
@@ -1177,7 +1262,8 @@ class Monitor(WatchMixin):
             self.heading_off_since = None
             if self.hands and s is not None and abs(((s.ap_heading_sel - heading) + 180) % 360 - 180) > 2:
                 self._call(f"set_hdg:{heading}:{t:.0f}", ROUTINE, t, f"Heading {heading:03d} set.",
-                           commands=(Command("heading", str(heading)),))
+                           commands=(Command("heading", str(heading)),), after_s=ATC_SET_AFTER_S,
+                           valid=lambda: st.assignments.heading == heading)
         elif heading is None:
             self.cleared_heading = None
         if self.cleared_heading is not None and t - self.cleared_heading[1] > 45 and not self._on_approach():
@@ -1342,28 +1428,6 @@ class Monitor(WatchMixin):
         self._rolling_since = own.t if self._rolling_since is None else self._rolling_since
         return own.t - self._rolling_since >= ROLLING_S
 
-    def _through_final(self, own: OwnshipState, st: Any, t: float, n: int) -> None:
-        """Cleared for the approach and gone straight through the final, not turning onto it: said, from where the
-        runway's centreline is (the A380 shows the sim no localizer: it flew through 12R's at Dubai on its 30-degree
-        intercept heading, and nobody said a word)."""
-        if st is None or "approach" not in st.clearances or not st.assignments.arrival_runway:
-            self._final_side = None
-            return
-        geo = self.engine.geometry(st.flight.destination)
-        end = geo.end(st.assignments.arrival_runway) if geo is not None else None
-        if end is None:
-            return
-        from localtc.atc_core.vectors import frame
-
-        out, side = frame(geo, end, own.lat, own.lon)
-        was, self._final_side = self._final_side, side
-        off_course = abs(((own.hdg_true - end.heading_true) + 180) % 360 - 180)
-        if was is not None and 3.0 < out < 40.0 and (was > 0) != (side > 0) and abs(was) < 2.0 and off_course > 25:
-            # On a visual (or any approach without one) there's no localizer to go through: the final.
-            kind = str(getattr(st.assignments.approach, "kind", "") or "").upper()
-            what = "the localizer" if kind in ("ILS", "LOC", "LOC/DME", "LDA", "SDF", "LOC BC") else "final"
-            self._call(f"through_final:{n}", SAFETY, t, f"We've gone through {what}!", again_s=120)
-
     def _cruise_burn_pph(self, own: OwnshipState, t: float) -> float | None:
         """The fuel burn in pounds an hour, from the fuel used over the last minutes of level cruise; None until
         there's that much of it (in the climb, the descent, or just after a level-off)."""
@@ -1383,7 +1447,6 @@ class Monitor(WatchMixin):
         prev_agl = self._agl(prev)
         approach = st.assignments.approach if st is not None else None
         ils = bool(approach and approach.upper().startswith("ILS"))
-        self._through_final(own, st, t, n)
         if s is not None:
             if s.loc_received and abs(s.loc_deviation) < 120 and (self.prev_sys is None or abs(self.prev_sys.loc_deviation) >= 120 or not self.prev_sys.loc_received):
                 self._call(f"loc_alive:{n}", ROUTINE, t, "Localizer alive.")
@@ -1483,6 +1546,21 @@ class Monitor(WatchMixin):
         if (vref := self._vref()) and not (vref - 5 <= own.ias_kt <= vref + 25):
             out.append(f"speed {own.ias_kt:.0f}")
         return out
+
+    def _clear_of_landing_runway(self, own: OwnshipState) -> bool:
+        """Off the runway landed on by more than its edge: the sim stops saying "on a runway" as the aircraft's middle
+        crosses the edge, with the tail still on it (a 747 heard "Clear of the runway" turning off Anchorage's 07R, 10 m
+        past its edge). The runway landed on only: between two parallels it's clear of the one it left."""
+        st = self.engine.state if self.engine is not None else None
+        geo = self.engine.geometry(st.flight.destination) if st is not None and hasattr(self.engine, "geometry") else None
+        if geo is None or not hasattr(geo, "xy") or not hasattr(geo, "end"):
+            return True
+        runway = st.assignments.arrival_runway
+        end = geo.end(runway) if runway else None
+        xy = geo.xy(own.lat, own.lon)
+        if end is not None and getattr(end, "runway", None) is not None:
+            return not end.runway.contains(xy, CLEAR_OF_RUNWAY_M)
+        return geo.runway_at(own.lat, own.lon, CLEAR_OF_RUNWAY_M) is None
 
     def _after_landing(self, t: float) -> None:
         own, s = self.c.own, self.c.systems
@@ -1637,6 +1715,8 @@ class Monitor(WatchMixin):
         if cl is None:
             self._call(f"nochecklist:{name}:{t:.0f}", ROUTINE, t, f"There's no {name.replace('_', ' ')} checklist for this aircraft."
                        if name else "Which checklist?")
+            if not name:
+                self.which_asked_t = t
             return
         self.f.checklists.discard(cl.id)
         self.hushed_t = -1e9  # a checklist asked for: talking wanted again

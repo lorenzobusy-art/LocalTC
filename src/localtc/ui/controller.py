@@ -35,6 +35,7 @@ from localtc.config import (
     load_config,
     save_settings,
     settings_path,
+    tidy_settings,
 )
 from localtc.console import PHASES, log_dir
 from localtc.flightplan import (
@@ -73,6 +74,8 @@ from localtc.sim_api import (
     RadioTuned,
     TrafficControlStatus,
     OnlineAtc,
+    TrafficDetails,
+    LocalTrafficFlights,
     TrafficSnapshot,
     encode_event,
 )
@@ -89,8 +92,8 @@ PANEL_LINES = 60  # the radio log's lines the sim's panel shows
 COM2_WAIT_S = 60  # at the start, COM2 to unicom once the aircraft's radios are seen, waited for this long
 UNICOM_MHZ = 122.8
 # The views that pop out into a window of their own, and the window's name for each.
-POPOUT_VIEWS = {"atc": "ATC", "map": "Live Map", "efb": "EFB", "lookup": "Airport Lookup", "logbook": "Logbook",
-                "settings": "Quick Settings"}
+POPOUT_VIEWS = {"atc": "ATC", "map": "Live Map", "efb": "EFB", "logbook": "Logbook",
+                "settings": "Settings"}
 COMPONENTS = ("ollama", "gpu", "webview2")  # installed from the app (localtc.components), as the models are
 OWN_EVERY_S = 0.25
 FLIGHT_EVERY_S = 1.0
@@ -129,6 +132,12 @@ class AppController:
                  plan_path: Path | None = None, cache: AirportCache | None = None) -> None:
         self.config_path = config_path
         first_run = (path := settings_path()) is not None and not path.exists()
+        if cfg is None and not first_run:
+            try:  # an existing pilot's file: what LocalTC decides itself now taken out of it (config.FIXED)
+                if tidy_settings(config_path):
+                    log.info("Settings: those LocalTC now decides itself taken out of %s", path)
+            except Exception:  # noqa: BLE001 - a tidy-up: never in the way of the app starting
+                log.debug("Settings not tidied", exc_info=True)
         self.cfg = cfg or load_config(config_path)
         self._told_ramp_off = False  # tuned the ramp with the ground crew off: said once
         if cfg is None and first_run:
@@ -153,6 +162,9 @@ class AppController:
         self.jobs: dict[str, dict] = {}
         self.muted = False
         self.online_view: dict = {}  # the online network's controllers, for the ATC tab (``_online``)
+        self._vehicles: list[dict] = []  # the ground vehicles LocalTC drives, for the Live Map
+        self._flights: dict = {}  # what the sim's own AI says of its aircraft (TrafficDetails), by object id
+        self._ours: dict = {}  # ... and LocalTC's traffic of its own (LocalTrafficFlights)
         self._network_shown = False  # the network's pilots are on the Live Map (``_network_traffic``)
         self.account_prompt = False
         self.model_move: dict | None = None  # the new language model to ask about, once (models.model_move)
@@ -281,10 +293,15 @@ class AppController:
     async def _discord_loop(self) -> None:
         """The flight on the pilot's Discord profile, when they've asked for it; at Discord's pace."""
         from localtc.discord_rpc import Presence, activity
+        from localtc.sim_api.ramp import on_ramp
 
         presence, started = Presence(), 0
         while True:
             flight = self.flight if self.cfg.ui.discord else {}
+            com1 = (self.own or {}).get("com1") if flight else None
+            if flight and not flight.get("tuned") and on_ramp(com1):
+                # On the ground crew's frequency: "Ramp 119.990", not "Not on a frequency"
+                flight = {**flight, "tuned": {"station": "Ramp", "mhz": com1}}
             started = (started or int(time.time())) if flight else 0
             presence.show(activity(flight, started))
             await asyncio.sleep(15.0)
@@ -423,7 +440,7 @@ class AppController:
             "source": self.source_kind, "plan": msgspec.to_builtins(self.plan) if self.plan else None,
             "flight": self.flight, "copilot": self.live.copilot_mode if self.live else self.cfg.copilot.mode,
             "copilot_mode": self.cfg.ui.copilot,
-            "muted": self.muted, "dev_mode": self.cfg.ui.dev_mode, "voice": self.cfg.voice.enabled, "theme": self.cfg.ui.theme,
+            "muted": self.muted, "dev_mode": self.cfg.ui.dev_mode, "map_mark": self.cfg.ui.map_mark, "voice": self.cfg.voice.enabled, "theme": self.cfg.ui.theme,
             "ptt": {"mode": self.cfg.voice.ptt, "key": self.cfg.voice.ptt_key, "joystick": self.cfg.voice.ptt_joystick,
                     "intercom": self.cfg.voice.intercom_key if self.cfg.crew.enabled else "",
                     "cabin": self.cfg.voice.cabin_key if self.cfg.cabin.enabled else ""},
@@ -511,17 +528,28 @@ class AppController:
         return {"model": self.cfg.llm.model}
 
     async def _ask_voice_update(self) -> None:
-        """New voices LocalTC has for what's on this PC (models.voice_update): asked at the start until they're in."""
+        """New voices LocalTC has for what's on this PC (models.voice_update), the first start of a new version: downloaded
+        by themselves, not asked about. Then anything this PC's choices still need (the speech recognition chosen for
+        it, the voices): LocalTC picks them by the computer, and fetches them."""
         try:
-            self.voice_update = await asyncio.to_thread(models.voice_update, self.cfg)
-        except Exception as exc:  # noqa: BLE001 - a question not asked spoils nothing
+            update = await asyncio.to_thread(models.voice_update, self.cfg)
+        except Exception as exc:  # noqa: BLE001 - nothing fetched spoils nothing: the voices there stand in
             log.info("Couldn't check for new voices: %s", exc)
-            return
-        if self.voice_update is not None:
-            self._push_state()
+            update = None
+        kinds = list(update["kinds"]) if update is not None else []
+        if update is not None:
+            self.system(f"Downloading LocalTC's new voices ({update['mb']} MB): the ones you have speak meanwhile.", "info")
+        try:
+            missing = [s.kind for s in await asyncio.to_thread(models.status, self.cfg)
+                       if not s.installed and s.kind in AUTO_KINDS and s.kind not in kinds]
+        except Exception as exc:  # noqa: BLE001 - as above
+            log.info("Couldn't check the downloads: %s", exc)
+            missing = []
+        if kinds or missing:
+            await self.api_install({"kinds": [*kinds, *missing]})
 
     async def api_voice_update(self, args: dict) -> dict:
-        """The answer to ``voice_update``: "install" (downloaded now, Quick Settings shows them coming) or "later"
+        """The answer to ``voice_update``: "install" (downloaded now, Settings shows them coming) or "later"
         (asked again at the next start)."""
         choice = str(args.get("choice") or "")
         if choice not in ("install", "later"):
@@ -541,7 +569,7 @@ class AppController:
                 self.publish("jobs", self.jobs)
                 await self._install("llm")
             if self.jobs.get("llm", {}).get("state") != "done":
-                self.system(f"{move['new_label']} didn't download: Quick Settings > Models has it to try again"
+                self.system(f"{move['new_label']} didn't download: Settings > Models has it to try again"
                             + (f", and {move['old_label']} is still there" if remove else ""), "warn")
                 return
         if remove:
@@ -631,9 +659,11 @@ class AppController:
         self._set_status("starting", "Loading the models ...")
         if cfg.source.kind == "replay":
             self.system(f"Developer mode: replaying the recording {cfg.replay.path}, not the sim "
-                        "(Quick Settings > Sim to change)", "warn")
+                        "(Settings > App > Sim to change)", "warn")
         else:
-            self.system("Connecting to MSFS (2020 or 2024, whichever is running) ...")
+            self.system({"msfs": "Connecting to MSFS (2020 or 2024, whichever is running) ...",
+                         "xplane": "Connecting to X-Plane 12 ..."}.get(
+                cfg.live.sim, "Connecting to the simulator (MSFS 2020 or 2024, or X-Plane 12: whichever is running) ..."))
             if cfg.atc.taxi_guide:
                 # A new version of the arrows' package, put in with the sim running: the sim still has the old one,
                 # its files gone, and shows no arrows at all until it's restarted (a whole flight without them, the
@@ -856,7 +886,22 @@ class AppController:
             "readback": engine.readback_text(),  # the silent readback button's words ("" with nothing to read back)
             "taxi_given": engine.taxi_given(),  # LocalTC's runway, holding point and taxiways, out and in (the map's box)
             "status": self._en_route(engine, snap),
+            "star": self._star_given(engine),
         }
+
+    def _star_given(self, engine) -> dict | None:
+        """The arrival ATC gave when it isn't the plan's (another runway's: VUTE4C for 30L in place of VUTE3E): its name
+        and the route as ATC has it now, for the Live Map's line ("update the star waypoints in the live map")."""
+        star = (getattr(engine.cfg, "star", "") or "").upper()
+        filed = ((self.plan.star if self.plan is not None else "") or "").upper()
+        route = getattr(engine, "route", None)
+        if not star or star == filed or route is None:
+            return None
+        dest = (engine.state.flight.destination or "").upper()
+        fixes = [{"ident": f.ident, "lat": round(f.lat, 5), "lon": round(f.lon, 5),
+                  "kind": "apt" if f.ident.upper() == dest else "wpt"}
+                 for f in route.fixes if f.lat is not None and f.lon is not None]
+        return {"name": star, "fixes": fixes} if len(fixes) > 1 else None
 
     def _final(self, geo, runway: str | None) -> dict | None:
         """The arrival runway ATC gave and its final (``FINAL_NM`` out on the centreline), with the flight plan's:
@@ -935,12 +980,22 @@ class AppController:
                 self.own = own_view(ev)
                 self.publish("own", self.own)
             return
+        if isinstance(ev, TrafficDetails):
+            self._flights.update((f.object_id, f) for f in ev.flights)
+            return
+        if isinstance(ev, LocalTrafficFlights):
+            self._ours.update((f.object_id, f) for f in ev.flights)
+            for gone in ev.gone:
+                self._ours.pop(gone, None)
+            return
         if isinstance(ev, TrafficSnapshot):
-            self.traffic = [{"id": t.object_id, "callsign": t.atc_id or f"{t.airline} {t.flight_number}".strip(),
-                             "type": _model(t.atc_model), "lat": t.lat, "lon": t.lon, "alt": round(t.alt_ft),
-                             "hdg": round(t.hdg_true), "gs": round(t.gs_kt), "ground": t.on_ground} for t in ev.targets]
+            if self._flights:
+                ids = {t.object_id for t in ev.targets}
+                self._flights = {k: v for k, v in self._flights.items() if k in ids}
+            self.traffic = [_traffic_view(t, self._ours.get(t.object_id) or self._flights.get(t.object_id), ev.t,
+                                          ours=t.object_id in self._ours) for t in ev.targets]
             self._mark_network(self.traffic)
-            self.publish("traffic", self.traffic)
+            self.publish("traffic", self.traffic + self._vehicles)
             return
         if isinstance(ev, PhaseChanged) and ev.phase == "PARKED" and ev.previous == "TAXI_IN" and self.source_kind == "live":
             try:  # arrived: the plan isn't the next flight's, even if the app's closed before the flight is ended
@@ -950,10 +1005,15 @@ class AppController:
         if isinstance(ev, OnlineAtc | RadioTuned | PhaseChanged | AtcOperations) or (
                 isinstance(ev, AtcAlert) and ev.kind in ("online", "online_back", "online_gap", "online_wrong")):
             self._online(getattr(ev, "error", None))
-        if isinstance(ev, TrafficControlStatus):  # LocalTC's traffic, for Quick Settings
+        if isinstance(ev, TrafficControlStatus):  # LocalTC's traffic, for Settings
             self.traffic_control = {"mode": ev.mode, "source": ev.source, "live": ev.live, "parked": ev.parked,
                                     "native": ev.native, "fsltl": ev.fsltl, "note": ev.note, "recent": list(ev.recent)}
             self.publish("traffic_control", self.traffic_control)
+            vehicles = [{"id": f"veh:{name}", "callsign": name, "type": "", "lat": lat, "lon": lon, "alt": 0, "hdg": hdg,
+                         "gs": 0, "ground": True, "vehicle": True} for name, lat, lon, hdg in ev.vehicles]
+            if vehicles or self._vehicles:
+                self._vehicles = vehicles  # on the Live Map with the aircraft (the sim lists aircraft only)
+                self.publish("traffic", self.traffic + self._vehicles)
             return
         if isinstance(ev, AtcThinking):
             self.publish("thinking", {"station": ev.station, "mhz": ev.frequency_mhz, "busy": ev.busy})
@@ -1063,7 +1123,7 @@ class AppController:
 
         wav = await clip_when_ready(str(args.get("id", "")))
         if wav is None:
-            raise HttpError(404, "That transmission isn't kept (Quick Settings → Voice → Play buttons).")
+            raise HttpError(404, "That transmission isn't kept (Settings → Voice → Play buttons).")
         return Raw("audio/wav", wav)
 
     async def api_clip_play(self, args: dict) -> dict:
@@ -1073,7 +1133,7 @@ class AppController:
 
         wav = await clip_when_ready(str(args.get("id", "")))
         if wav is None:
-            raise HttpError(404, "That transmission isn't kept (Quick Settings → Voice → Play buttons).")
+            raise HttpError(404, "That transmission isn't kept (Settings → Voice → Play buttons).")
         audio, rate = _wav_audio(wav)
         await asyncio.to_thread(_play_clip, self.cfg, audio, rate, CLIP_CHANNEL.get(str(args.get("kind", "")), "atc"))
         return {"seconds": round(len(audio) / rate, 2)}
@@ -1168,7 +1228,7 @@ class AppController:
             raise RuntimeError(str(exc)) from None
         if to == "crew":
             if getattr(live, "crew", None) is None:
-                raise RuntimeError("The copilot isn't on (Quick Settings → Copilot → Intercom)")
+                raise RuntimeError("The copilot isn't on (Settings → Copilot → Intercom)")
             live.say_crew(text)
         else:
             live.say(text, radio=2 if to == "com2" else 1)
@@ -1314,7 +1374,7 @@ class AppController:
         return {}
 
     async def api_support(self, args: dict) -> dict:
-        """Feedback or a support request from Quick Settings, emailed to the maintainer through the server."""
+        """Feedback or a support request from Settings, emailed to the maintainer through the server."""
         from localtc.account import AccountError
 
         message = {k: str(args.get(k, "")).strip() for k in ("kind", "message")}
@@ -1361,7 +1421,7 @@ class AppController:
     async def api_ptt(self, args: dict) -> dict:
         radio = -1 if args.get("cabin") else 0 if args.get("intercom") else 1  # (stt.service: CABIN, INTERCOM)
         if not self._need_live().ptt(bool(args.get("down")), radio):
-            raise HttpError(409, "voice input is off (Quick Settings > Push-to-talk)")
+            raise HttpError(409, "voice input is off (Settings > Push-to-talk)")
         return {}
 
     async def api_tune(self, args: dict) -> dict:
@@ -1399,7 +1459,7 @@ class AppController:
         return {}
 
     async def api_copilot(self, args: dict) -> dict:
-        """The copilot switch: on works the radio the way Quick Settings says (``ui.copilot``), off gives it back."""
+        """The copilot switch: on works the radio the way Settings says (``ui.copilot``), off gives it back."""
         if "mode" in args:
             if args["mode"] not in ("assist", "full"):
                 raise HttpError(400, "mode: assist or full")
@@ -1479,6 +1539,11 @@ class AppController:
                       cfg.voice.hush_key if what == "readback" else cfg.voice.readback_key]
             if key and key in others:
                 raise HttpError(400, f"The {what} key is already another key's")
+        if cfg.cloud.custom_url.strip() and cfg.cloud.custom_url != self.cfg.cloud.custom_url:
+            from localtc.llm.cloud import custom_url_problem
+
+            if problem := custom_url_problem(cfg.cloud.custom_url):
+                raise HttpError(400, f"Your service's address: {problem}")
         if cfg.atc.online_integration and not self.cfg.atc.online_integration:
             cfg.atc.online_network = "local"  # turned on: still LocalTC alone until a network is picked on the ATC tab
         path = await asyncio.to_thread(save_settings, cfg, base=load_config(self.config_path, settings=None))
@@ -1626,22 +1691,27 @@ class AppController:
         """The cloud services: which there are, which have a key (never the key itself), and how each is doing in
         this flight."""
         from localtc.app import cloud_keys
-        from localtc.llm.cloud import PROVIDERS
+        from localtc.llm.cloud import CUSTOM, CUSTOM_NAME, PROVIDERS, custom_provider
 
         keys = await asyncio.to_thread(lambda: cloud_keys().all())
+        c = self.cfg.cloud
+        own = custom_provider(c.custom_url, c.custom_models, c.custom_name)
         backend = getattr(getattr(self.live.engine, "phraser", None) or getattr(self.live.engine, "interpreter", None),
                           "backend", None) if self.live is not None else None
         live = backend.status() if getattr(backend, "rich", False) else []
         return {"providers": [{"id": p.id, "name": p.name, "key": p.key, "has_key": p.id in keys, "signup": p.signup,
-                               "note": p.note, "models": list(self.cfg.cloud.models.get(p.id) or p.models)} for p in PROVIDERS],
+                               "note": p.note, "models": list(self.cfg.cloud.models.get(p.id) or p.models)} for p in PROVIDERS]
+                + [{"id": CUSTOM, "name": c.custom_name.strip() or CUSTOM_NAME, "key": "optional", "has_key": CUSTOM in keys,
+                    "signup": "", "note": "", "models": list(c.custom_models), "custom": True, "url": c.custom_url,
+                    "label": c.custom_name, "set_up": own is not None}],
                 "live": live, "via": getattr(backend, "last_via", "") if live else ""}
 
     async def api_cloud_key(self, args: dict) -> dict:
         from localtc.app import cloud_keys
-        from localtc.llm.cloud import BY_ID
+        from localtc.llm.cloud import BY_ID, CUSTOM
 
         provider = str(args.get("provider") or "")
-        if provider not in BY_ID:
+        if provider not in BY_ID and provider != CUSTOM:
             raise HttpError(400, f"unknown service {provider!r}")
         await asyncio.to_thread(cloud_keys().set, provider, str(args.get("key") or ""))
         return await self.api_cloud({})
@@ -1853,7 +1923,14 @@ class AppController:
                 gate_map = engine.gate_map(icao)
             except Exception:  # noqa: BLE001 - the gates by the scenery's names instead
                 log.debug("No gate map for %s", icao, exc_info=True)
-        return await asyncio.to_thread(layout, airport, gate_map, use=use, closed=closed, closed_runways=closed_runways)
+        real = None
+        if engine is not None and hasattr(engine, "_real_gates"):
+            try:
+                real = engine._real_gates(icao)  # OpenStreetMap's taxiways, for the bends the scenery leaves out
+            except Exception:  # noqa: BLE001 - drawn without them
+                log.debug("No real taxiways for %s", icao, exc_info=True)
+        return await asyncio.to_thread(layout, airport, gate_map, use=use, closed=closed, closed_runways=closed_runways,
+                                       real_taxiways=real.taxiways if real is not None else ())
 
     async def api_zones(self, args: dict) -> dict:
         """The Live Map's ATC layer: who works which airspace, and who the flight is talking to."""
@@ -1985,6 +2062,17 @@ def airport_summary(airport, engine=None) -> dict:
         if f.mhz not in freqs[f.kind]:
             freqs[f.kind].append(f.mhz)
     freqs["ramp"] = [RAMP_MHZ]
+    if engine is not None:
+        # The one ATC works on first (Dubai's approach is 120.25, the sim's list starts with Minhad's 122.5, and its
+        # tower 119.05 after Air North's 118.75: "all the freqs are different on the listed ones").
+        for kind, mhzs in freqs.items():
+            try:
+                used = engine.facility(kind)
+            except Exception:  # noqa: BLE001 - a kind ATC doesn't work (unicom): the list's order
+                used = None
+            if used is not None and used.airport == airport.icao and (m := next((x for x in mhzs if abs(x - used.mhz) < 0.003), None)):
+                mhzs.remove(m)
+                mhzs.insert(0, m)
     rows = [{"label": freq_label(kind), "kind": kind, "mhz": mhzs[0], "others": mhzs[1:]}
             for kind, mhzs in sorted(freqs.items(), key=lambda kv: FREQ_ORDER.index(kv[0]) if kv[0] in FREQ_ORDER else 99)]
     if engine is not None:
@@ -2041,6 +2129,33 @@ def _platform_name() -> str:
 
 def _title(name: str) -> str:
     return name if not name.isupper() else " ".join(w.capitalize() for w in name.split())
+
+
+def _traffic_view(t, flight, now: float, *, ours: bool = False) -> dict:
+    """One aircraft for the Live Map: where it is, and what the sim's own AI says of it (its type, where it's flying
+    from and to, what it's doing, its runway and stand, its squawk) for the card shown when it's pointed at; for one
+    of LocalTC's own (``ours``), the same as LocalTC flies it. Whose it is, and the model it's drawn with (an FSLTL
+    model's title says so: "is it using my FSLTL models?")."""
+    from localtc.atc_core import sim_flights
+
+    view = {"id": t.object_id, "callsign": t.atc_id or f"{t.airline} {t.flight_number}".strip(),
+            "type": sim_flights.aircraft_type(t.atc_model, flight.title if flight is not None else "") or _model(t.atc_model),
+            "lat": t.lat, "lon": t.lon, "alt": round(t.alt_ft), "hdg": round(t.hdg_true), "gs": round(t.gs_kt),
+            "ground": t.on_ground}
+    if t.airline.strip():
+        view["airline"] = t.airline.strip()
+    if ours or flight is not None:
+        view["source"] = "localtc" if ours else "msfs"
+    if flight is not None and flight.title:
+        view["model"] = flight.title + (f" ({flight.livery})" if flight.livery and flight.livery not in flight.title else "")
+    if flight is not None:
+        view.update({k: v for k, v in (
+            ("from", flight.origin), ("to", flight.destination), ("doing", sim_flights.stage(flight)),
+            ("runway", flight.runway), ("stand", sim_flights.stand(flight)), ("squawk", flight.squawk or ""),
+            ("heavy", flight.heavy or "")) if v})
+        if flight.departs_t is not None and flight.departs_t > now:
+            view["departs_min"] = max(1, round((flight.departs_t - now) / 60))
+    return view
 
 
 def _model(atc_model: str) -> str:
@@ -2108,6 +2223,9 @@ def _ollama_models(cfg) -> dict:
 
 # What a flight takes up as it's changed: the rest waits for the flight to be restarted ("Restart flight to apply" showed
 # after every change, a volume or the microphone too, and the restart never got past Whisper).
+# Downloaded by themselves at the start when this PC's choices need them (the language model isn't: it's gigabytes,
+# and comes with Ollama, which the pilot installs from Settings or the setup).
+AUTO_KINDS = ("whisper", "voice", "kokoro", "voice_lang")
 LIVE_SETTINGS = {"mixer": None, "ui": None, "account": None, "printer": None, "tts": {"volume", "output_device"},
                  "voice": {"input_device"}, "crew": {"verbosity", "hands", "repeat_atc", "personality", "beyond_facts", "checklists"},
                  "llm": {"beyond_facts"}, "traffic": {"enabled"},

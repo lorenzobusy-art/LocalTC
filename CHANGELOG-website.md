@@ -3,17 +3,38 @@
 Every version of localtc.tech, newest first. It carries the same version as LocalTC; the website's changelog page
 (Website) is built from this file.
 
-## [0.6.1] - Upcoming
+## [0.6.4] - Upcoming
+
+### Changed
+- **X-Plane 12 beside MSFS 2020 and 2024 everywhere:** the headline ("Free AI ATC for MSFS and X-Plane, completely
+  locally."), the page titles and descriptions, the install requirements, the status list (what works in X-Plane, and
+  what's still MSFS's only: LocalTC's own traffic, the ground crew, the taxi arrows and the toolbar panel), the account
+  page, the terms (X-Plane is Laminar Research's trademark) and llms.txt.
+
+## [0.6.2] - 2026-12-08
+
+### Added
+- **A blog post on the next update:** why LocalTC's model on your PC is now Qwen3 1.7B instead of Llama 3.2 3B (lighter,
+  quicker, the sim first on the graphics card), what's asked when you update, and what else is in 0.6.2.
 
 ### Fixed
+- **Live Flights across the date line:** a flight from Beijing to Anchorage had its path and route drawn over Asia,
+  a world away from the aircraft over Alaska, with the route's fix names piled up at the map's edge. The route now
+  meets the aircraft on whichever side it is, and is whole wherever the map is panned.
+- **Fix names don't pile up:** a name that would sit on another is hidden until you zoom in.
 - **The features fit the page again:** the copilot's chapter and every one after it had been squeezed into the last
   tile of ATC's (taxi guidance, whose words had gone), their text a word a line beside the photos. The section's
   heading is "Features".
+- **The Flight Tracker's traffic is readable at a busy airport:** each aircraft's name by how close in the map is (the
+  parked ones' only close in, those in the air further out), one that would sit on another's left off (never the
+  aircraft), and no "GND" beside the ones on the ground.
 - **The maps show again:** Live Flights, the Flight Tracker and the dashboard's maps were squares of "Access blocked":
   their pages send no referrer, and OpenStreetMap's tile servers now refuse a tile asked for without one. The tiles
   go with the site's address (localtc.tech, never the page's); everything else still sends none.
 
 ### Changed
+- **Parked aircraft on the maps are purple**, not grey: grey ones blended into the map (the Flight Tracker, Live
+  Flights and the dashboard, as on the app's Live Map).
 - **No more update banner:** the bar along the bottom of every page telling 0.4 to 0.5.2 where to find the new
   version is gone.
 - **The home page says ATC speaks your language:** the status, the features (a tile of its own, and "In your

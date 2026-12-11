@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 
-from localtc.atc_core.llm.backend import LlmBackend, LlmRequest, waits
+from localtc.atc_core.llm.backend import LlmBackend, LlmRequest, patience, waits
 from localtc.atc_core.phraseology import speech, tongues
 from localtc.atc_core.readback.translate import sounds_english, to_english
 from localtc.atc_core.values import Phrase
@@ -128,6 +128,8 @@ STATUS = {"closed", "closure", "closures", "maintenance", "restricted", "restric
 NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")  # "10,000": one number
 MAX_WORDS = 25
+# Written like data, not said: "landing at Dubai International, alt 4000, FL350, wind 250@4" (to "going round").
+DATA_NOTATION = re.compile(r"@|\balt\.?\s*\d|\bhdg\.?\s*\d|\bspd\.?\s*\d|\b\d{3}/\d{1,2}(?:kts?)?\b", re.IGNORECASE)
 
 
 class PhraseError(ValueError):
@@ -251,6 +253,8 @@ def check_reply(raw: str, facts: dict[str, str], callsigns: tuple[str, ...], req
         raise PhraseError("reply has no words")
     if len(text.split()) > MAX_WORDS:
         raise PhraseError(f"reply is longer than {MAX_WORDS} words")
+    if DATA_NOTATION.search(text):
+        raise PhraseError("reply is written like data (\"@\", \"alt 4000\"); say it as a controller would, in words")
     if banned := sorted(set(words) & BANNED) or [m.group(0) for m in BANNED_PHRASES.finditer(text.lower())]:
         raise PhraseError(f"reply gives an instruction ({', '.join(banned)}); only answer or say unable")
     if internal := sorted(set(words) & INTERNAL):
@@ -308,7 +312,7 @@ negative, unable ...
 REWORD_EXAMPLES: tuple[tuple[str, str], ...] = (
     ('Pilot said: "ground, DP69 at gate 12, ready to taxi with information bravo"\n'
      'Reply: "runway 06L, taxi via B, C, hold short of runway 06L"\nKeep: 06L; B; C',
-     '{"reply":"taxi to runway 06L via B and C, hold short of runway 06L"}'),
+     '{"reply":"runway 06L, taxi via B and C, hold short of runway 06L"}'),
     ('Pilot said: "center, N172LT, any chance of higher?"\nReply: "climb and maintain 9,000"\nKeep: 9,000',
      '{"reply":"climb and maintain 9,000"}'),
     ('Pilot said: "tower, 2LT, 5 mile final 14R"\nReply: "runway 14R, cleared to land, wind 150 at 8"\n'
@@ -406,11 +410,15 @@ _DIGIT_WORDS = {"zero": "0", "one": "1", "two": "2", "three": "3", "tree": "3", 
                 "six": "6", "seven": "7", "eight": "8", "nine": "9", "niner": "9"}
 _DIGIT_RUN = re.compile(r"\b(?:(?:%s)(?:[\s-]+(?:point|decimal)[\s-]+|[\s-]+)){1,}(?:%s)\b" % (
     "|".join(_DIGIT_WORDS), "|".join(_DIGIT_WORDS)), re.IGNORECASE)
+# The FAA's taxi clearance, the runway first; and the way it isn't said in the US.
+RUNWAY_FIRST = re.compile(r"\brunway [0-9]{1,2}[lrc]?(?: at [a-z0-9]+)?, taxi via\b")
+TAXI_TO_RUNWAY = re.compile(r"\btaxi (?:to )?runway\b")
 # Phrases whose words carry the meaning together: kept as phrases ("tail right" is not "tailwind right").
 KEPT_PHRASES = ("tail right", "tail left", "hold short", "line up and wait", "cleared for takeoff", "cleared to land",
                 "go around", "until established", "descend via", "climb via", "at or above", "at or below",
                 "give way", "cleared for the option", "touch and go", "low approach", "readback correct", "radar contact",
-                "souls", "fuel", "intentions", "number one", "emergency equipment", "on request")  # ("say souls on board and fuel remaining" came back as "soul on board")
+                "souls", "fuel", "intentions", "number one", "emergency equipment", "on request",
+                "read back", "say again")  # ("read back callsign" came back as "Tyumen Control", and was said)  # ("say souls on board and fuel remaining" came back as "soul on board")
 
 
 def digits_from_words(text: str) -> str:
@@ -430,6 +438,8 @@ PHONETIC = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", ("Alpha", "Bravo", "Charlie", 
                                                    "Tango", "Uniform", "Victor", "Whiskey", "X-?ray", "Yankee", "Zulu"), strict=True))
 
 
+STATION_WORDS = {"approach", "tower", "ground", "center", "centre", "departure", "clearance", "delivery", "radar",
+                 "control", "director", "apron", "ramp", "information", "radio", "unicom", "arrival"}
 PLACE_WORDS = {"airport", "international", "intl", "field", "airfield", "municipal", "regional", "the", "de", "of"}
 
 
@@ -497,6 +507,10 @@ def check_reworded(raw: str, scripted: str, callsigns: tuple[str, ...]) -> str:
     if not _in_order(_last_of_each(_sequence(scripted)), _sequence(text)):
         # "via G, C" is not "via C and G": a taxi route, the fixes of a route, are in the order given.
         raise PhraseError(f"reply changes the order of {' '.join(_sequence(scripted))}; keep them in order")
+    if RUNWAY_FIRST.search(said) and TAXI_TO_RUNWAY.search(got):
+        # The FAA's taxi clearance names the runway first ("runway 22R, taxi via B"): "taxi to runway 22R via B" was
+        # the model's, and isn't said in the US.
+        raise PhraseError('reply changes "runway ..., taxi via"; start with the runway, as written')
     if internal := sorted(words & INTERNAL):
         raise PhraseError(f"reply talks about the prompt ({', '.join(internal)}); answer as a controller would")
     if "readback correct" in said and "readback correct" not in got.replace("read back", "readback"):
@@ -506,6 +520,10 @@ def check_reworded(raw: str, scripted: str, callsigns: tuple[str, ...]) -> str:
         raise PhraseError('reply adds "readback correct", which the controller didn\'t say; the readback is still owed')
     if (twice := _repeats(text)) is not None and _repeats(scripted) is None:
         raise PhraseError(f'reply says "{twice}" twice; say each thing once')
+    if added := sorted((words & STATION_WORDS) - want):
+        # A controller the script didn't name: "negative, frequency 124.5" came back "... contact Cleveland Approach"
+        # from approach, sending the pilot to tower.
+        raise PhraseError(f"reply adds {', '.join(added)}, a controller the script didn't name")
     if (never := ATC_NEVER.search(got)) and not ATC_NEVER.search(said):
         raise PhraseError(f'reply adds "{never.group(0)}", which a controller doesn\'t say; keep to the instruction')
     return text
@@ -628,7 +646,7 @@ class LlmPhraser:
     def _run(self, request: LlmRequest, check: Callable[[str], str], t: float,
              trigger: str, *, attempts: int | None = None) -> tuple[str | None, list[LlmExchange]]:
         exchanges: list[LlmExchange] = []
-        timeout_s, budget_s = (self.patience_s, self.patience_s) if self.patient else \
+        timeout_s, budget_s = (patience(self.backend, self.patience_s),) * 2 if self.patient else \
             waits(self.backend, self.timeout_s, self.budget_s, self.patience_s)
         deadline = self._clock() + budget_s
         for attempt in range(1, min(self.max_attempts, attempts or self.max_attempts) + 1):

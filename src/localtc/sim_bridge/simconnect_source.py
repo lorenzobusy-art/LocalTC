@@ -33,6 +33,7 @@ from localtc.sim_api import (
     SessionInfo,
     RequestAirportData,
     RequestApproaches,
+    RequestDepartures,
     RequestArrival,
     SendSimEvent,
     SetInputEvent,
@@ -52,6 +53,8 @@ from localtc.sim_api import (
     AiObjectAssigned,
     ModelList,
     TrafficIdentity,
+    TrafficDetails,
+    TrafficFlight,
     OwnshipState,
     SelectRadio,
     SetComFrequency,
@@ -110,7 +113,14 @@ REQ_INPUT_EVENTS = 8
 REQ_TRAFFIC_IDENT, REQ_TRAFFIC_LIVERY, REQ_MODELS, REQ_AI_REMOVE = 9, 10, 11, 12
 DEF_TRAFFIC_IDENT, DEF_TRAFFIC_LIVERY = 12, 13
 DEF_AI_MOVE, DEF_AI_GROUND, REQ_AI_GROUND = 14, 15, 15  # LocalTC's traffic: moved, and the ground under it
+DEF_TRAFFIC_FLIGHT, REQ_TRAFFIC_FLIGHT = 16, 16  # what the sim's AI says of each aircraft (TrafficDetails)
+TRAFFIC_FLIGHT_EVERY_S = 5.0
 AI_GROUND_EVERY_S = 1.0
+# Its nose wheel turned as it steers (-16383 left to 16383 right, full lock at STEER_LOCK_DEG): the sim's own steering,
+# and the rudder pedals a little with it. ("Does the traffic's nose gear not turn?")
+AI_STEER_EVENTS = (("AXIS_STEERING_SET", 1.0), ("AXIS_RUDDER_SET", 0.3))
+STEER_LOCK_DEG = 65.0
+STEER_STEP_DEG = 1.0  # sent again when it's turned this much since
 AI_LIGHT_EVENTS = ("LANDING_LIGHTS_SET", "TAXI_LIGHTS_SET", "BEACON_LIGHTS_SET", "STROBES_SET", "NAV_LIGHTS_SET",
                    "LOGO_LIGHTS_SET")
 AI_FREEZE = ("FREEZE_LATITUDE_LONGITUDE_SET", "FREEZE_ALTITUDE_SET", "FREEZE_ATTITUDE_SET")
@@ -365,6 +375,16 @@ class SimConnectSource:
                 log.warning("Can't map %s: %s", name, exc)
         self._traffic_liveries: dict[int, str] = {}
         self._models: list[tuple[str, str]] = []
+        self._flights_sent: dict[int, TrafficFlight] = {}  # (TrafficDetails) as last sent, by object id
+        self._flights_round: list[TrafficFlight] = []
+        self._flights_received = 0
+        self._flights_ok = True
+        try:
+            for d in defs.TRAFFIC_FLIGHT:
+                dll.add_to_data_definition(handle, DEF_TRAFFIC_FLIGHT, d.simvar, d.units, d.datatype)
+        except SimConnectError as exc:
+            self._flights_ok = False
+            log.info("No traffic details from this sim: %s", exc)
         if self._cfg.traffic_identity:  # EXPERIMENTAL traffic control only
             for d in defs.TRAFFIC_IDENTITY:
                 dll.add_to_data_definition(handle, DEF_TRAFFIC_IDENT, d.simvar, d.units, d.datatype)
@@ -419,7 +439,7 @@ class SimConnectSource:
         own_period = 1.0 / self._cfg.ownship_hz if self._cfg.ownship_hz > 0 else None
         traffic_period = self._cfg.traffic_interval_s if self._cfg.traffic_interval_s > 0 else None
         opened_at = time.monotonic()
-        next_own = next_traffic = next_ident = 0.0
+        next_own = next_traffic = next_ident = next_flights = 0.0
         self._traffic = _TrafficRound()
 
         while not self._stop.is_set():
@@ -442,6 +462,15 @@ class SimConnectSource:
                         handle, REQ_TRAFFIC, DEF_TRAFFIC, self._cfg.traffic_radius_m, SimObjectType.AIRCRAFT
                     )
                     next_traffic = _next_deadline(next_traffic, traffic_period, now)
+                if traffic_period and self._flights_ok and now >= next_flights:
+                    next_flights = now + TRAFFIC_FLIGHT_EVERY_S
+                    self._flights_round, self._flights_received = [], 0
+                    try:
+                        dll.request_data_on_sim_object_type(handle, REQ_TRAFFIC_FLIGHT, DEF_TRAFFIC_FLIGHT,
+                                                            self._cfg.traffic_radius_m, SimObjectType.AIRCRAFT)
+                    except SimConnectError as exc:
+                        self._flights_ok = False
+                        log.info("Traffic details not available: %s", exc)
                 if self._cfg.traffic_identity and now >= next_ident:
                     next_ident = now + TRAFFIC_IDENT_EVERY_S
                     asks = [(REQ_TRAFFIC_IDENT, DEF_TRAFFIC_IDENT)]
@@ -583,6 +612,8 @@ class SimConnectSource:
                 self._request_arrival(dll, handle, command.icao.upper(), command.name.upper())
             elif isinstance(command, RequestApproaches):
                 self._request_approaches(dll, handle, command.icao.upper())
+            elif isinstance(command, RequestDepartures):
+                self._request_departures(dll, handle, command.icao.upper())
             elif isinstance(command, SetComFrequency):
                 event_id = EVT_COM2_SET_HZ if command.radio == 2 else EVT_COM1_SET_HZ
                 try:
@@ -610,8 +641,6 @@ class SimConnectSource:
             elif isinstance(command, SetAiVar):
                 self._set_ai_var(dll, handle, command)
             elif isinstance(command, SpawnAiAircraft):
-                if command.kind == "parked_atc" and (self._sim_major < MSFS_2024 or not command.airport):
-                    command = replace(command, kind="parked")  # (MSFS 2020: placed where it was meant to be)
                 if command.kind == "parked":
                     self._ai_spawned[command.request_id] = command
                     if len(self._ai_spawned) > 200:  # never answered: forgotten
@@ -622,7 +651,7 @@ class SimConnectSource:
                                   flight_number=command.flight_number, lat=command.lat, lon=command.lon,
                                   alt_ft=command.alt_ft, heading=command.heading, on_ground=command.on_ground,
                                   airspeed_kt=command.airspeed_kt, plan=command.plan, plan_position=command.plan_position,
-                                  airport=command.airport, **extra)
+                                  **extra)
                 except (SimConnectError, AttributeError) as exc:
                     log.warning("Traffic control couldn't create %s: %s", command.tail or command.title, exc)
             elif isinstance(command, SpawnVehicle):
@@ -776,8 +805,8 @@ class SimConnectSource:
         while self._hand is None and self._hands:
             command = self._hands.popleft()
             if isinstance(command, ClickSequence):
-                self._hand = (list(command.codes), now, command)
-                log.info("Copilot: %s (%s)", command.name, " ".join(map(str, command.codes)))
+                self._hand = (list(command.inputs or command.codes), now, command)
+                log.info("Copilot: %s (%s)", command.name, " ".join(map(str, command.inputs or command.codes)))
             else:
                 self._start_knob(dll, handle, command)
         if self._hand is None:
@@ -786,7 +815,10 @@ class SimConnectSource:
             if isinstance(self._hand[2], ClickSequence):
                 codes, next_t, seq = self._hand
                 if now >= next_t:
-                    if codes:
+                    if codes and seq.inputs:
+                        self._set_input_event(dll, handle, SetInputEvent(name=codes.pop(0), value=1.0))
+                        self._hand = (codes, now + seq.gap_s, seq)
+                    elif codes:
                         self._click(dll, handle, seq.event, codes.pop(0))
                         self._hand = (codes, now + seq.gap_s, seq)
                     else:
@@ -838,6 +870,21 @@ class SimConnectSource:
                     dll.request_data_on_sim_object(handle, REQ_AI_GROUND, DEF_AI_GROUND, c.object_id, Period.ONCE)
                 except SimConnectError:
                     pass
+        self._steer_ai(dll, handle, track, c.steer_deg if c.on_ground else 0.0)
+
+    def _steer_ai(self, dll: SimConnectApi, handle: int, track: Track, steer_deg: float) -> None:
+        """Its nose wheel to the angle it's steering at (when it's changed)."""
+        if track.steer_sent is not None and abs(steer_deg - track.steer_sent) < STEER_STEP_DEG:
+            return
+        track.steer_sent = steer_deg
+        share = max(-1.0, min(1.0, steer_deg / STEER_LOCK_DEG))
+        try:
+            for event, part in AI_STEER_EVENTS:
+                dll.transmit_client_event(handle, track.object_id, self._event_id(dll, handle, event),
+                                          int(round(share * part * 16383)), GROUP_PRIORITY_HIGHEST,
+                                          EVENT_FLAG_GROUPID_IS_PRIORITY)
+        except SimConnectError as exc:
+            log.info("Traffic: couldn't steer object %d: %s", track.object_id, exc)
 
     def _light_ai(self, dll: SimConnectApi, handle: int, c: AiLights) -> None:
         try:
@@ -1164,6 +1211,8 @@ class SimConnectSource:
         elif msg.request_id == REQ_TRAFFIC_LIVERY and msg.out_of > 0:
             if len(msg.payload) >= defs.payload_size(defs.TRAFFIC_LIVERY):
                 self._traffic_liveries[msg.object_id] = defs.unpack(defs.TRAFFIC_LIVERY, msg.payload)["livery"]
+        elif msg.request_id == REQ_TRAFFIC_FLIGHT:
+            self._on_flight(msg, t)
         elif msg.request_id == REQ_TRAFFIC_IDENT and msg.out_of > 0:
             if msg.object_id != self._user_object_id and len(msg.payload) >= defs.payload_size(defs.TRAFFIC_IDENTITY):
                 raw = defs.unpack(defs.TRAFFIC_IDENTITY, msg.payload)
@@ -1176,6 +1225,22 @@ class SimConnectSource:
             if has_data and msg.object_id != self._user_object_id:
                 target = defs.traffic_from_raw(defs.unpack(defs.TRAFFIC, msg.payload), msg.object_id)
             self._emit_traffic(self._traffic.add(target, msg.out_of), t)
+
+    def _on_flight(self, msg: ObjectData, t: float) -> None:
+        """One aircraft's details (``TRAFFIC_FLIGHT``); with the round's last, the ones changed since they were last sent
+        (``TrafficDetails``), and the ones gone forgotten."""
+        if msg.out_of > 0 and msg.object_id != self._user_object_id                 and len(msg.payload) >= defs.payload_size(defs.TRAFFIC_FLIGHT) - 8:
+            self._flights_round.append(defs.flight_from_raw(defs.unpack(defs.TRAFFIC_FLIGHT, msg.payload), msg.object_id, t))
+        self._flights_received += 1
+        if msg.out_of > 0 and self._flights_received < msg.out_of:
+            return  # (counted, not by its entry number: the sim numbers them from 0 or from 1)
+        changed = [f for f in self._flights_round
+                   if (old := self._flights_sent.get(f.object_id)) is None or not defs.same_flight(old, f)]
+        self._flights_sent = {f.object_id: (f if f in changed else self._flights_sent[f.object_id])
+                              for f in self._flights_round}
+        self._flights_round, self._flights_received = [], 0
+        if changed:
+            self._emit(TrafficDetails(t=t, flights=tuple(changed)))
 
     def _emit_traffic(self, targets: tuple[TrafficTarget, ...] | None, t: float | None = None) -> None:
         if targets is not None:

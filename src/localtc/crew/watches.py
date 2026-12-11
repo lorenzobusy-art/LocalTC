@@ -38,6 +38,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
+from localtc.airports.world import world_airport
 from localtc.atc_core import region as regions
 from localtc.atc_core.airport.classes import bearing_words
 from localtc.atc_core.phraseology import speech
@@ -81,12 +82,14 @@ RESTRICTION_NM = 2.5  # this close to a fix is passing it
 RESTRICTION_FT = 300.0
 ARRIVAL_ASK_NM = 300.0
 FT_PER_NM_3DEG = 318.0
-SIGHT_NM = 10.0
 TAXI_OFF_M = 45.0
 TAXI_JOINED_M = 20.0
+TAXI_END_M = 150.0  # this close to the route's end, nothing said about being off it
 TAXI_OFF_S = 6.0
 DIVERT_NM = 150.0
 DIVERT_WAIT_S = 15.0
+WEATHER_WITHIN_NM = 300.0  # the destination's weather said only this close to it (about the last 40 minutes)
+WEATHER_ABOVE_FT = 10000.0  # climbing out, the weather ahead said once above this (the sterile cockpit)
 SHORT_RUNWAY_FT = 7000
 
 
@@ -318,12 +321,11 @@ class WatchMixin:
         self._watch_icing(own, t, agl)
         self._watch_steps(own, t)
         self._watch_restrictions(own, t)
-        self._watch_sight(own, t, agl)
         self._watch_brakes(own, prev, t, agl)
         self._watch_taxi(own, t)
         self._watch_apu(own, t)
         self._watch_diversion(own, t)
-        self._watch_weather(t)
+        self._watch_weather(own, t)
         self._watch_tod_weather(t)
         self._watch_hold(own, t)
 
@@ -500,32 +502,12 @@ class WatchMixin:
                 if (alt - top) / FT_PER_NM_3DEG > d - 1 and projected > top + 500:
                     self._call(f"restriction_high:{r.fix}", ROUTINE, t, f"We're high for {r.fix}: {r.words()}.")
 
-    # --- field in sight, approach lights ---------------------------------------------------------------------------
+    # --- approach lights ---------------------------------------------------------------------------
 
     def _destination_weather(self: Any) -> Any:
         st = self.engine.state if self.engine is not None else None
         info = self._atis(st.flight.destination) if st is not None else None
         return info.weather if info is not None else None
-
-    def _watch_sight(self: Any, own: OwnshipState, t: float, agl: float) -> None:
-        st = self.engine.state if self.engine is not None else None
-        if st is None or own.on_ground or self.phase not in ("ARRIVAL", "APPROACH") or self._cleared("approach"):
-            return
-        approach = (st.assignments.approach or "").upper()
-        info = self._atis(st.flight.destination)
-        visual = "VISUAL" in approach or (not approach and info is not None and (info.approach or "").upper() == "VISUAL")
-        geo = self.engine.geometry(st.flight.destination)
-        if not visual or geo is None:
-            return
-        if haversine_nm(own.lat, own.lon, geo.airport.lat, geo.airport.lon) > SIGHT_NM or own.in_cloud:
-            return
-        if own.visibility_m is not None and own.visibility_m < 4800:
-            return
-        w = info.weather if info is not None else None
-        if w is not None and w.ceiling_ft is not None and agl >= w.ceiling_ft:
-            return
-        if self._call("field_sight", ROUTINE, t, ["Field in sight?", "Do you have the field?"]):
-            self.offer = self._offer("sight", st.flight.destination or "", t + 30.0)
 
     def _lights_plausible(self: Any, dh: int) -> bool:
         """At minimums: could the approach lights be in view? Out of cloud, with the visibility and the ceiling for it."""
@@ -656,9 +638,19 @@ class WatchMixin:
         points = path[1]
         if geo is None or len(points) < 2:
             return
+        if getattr(self.engine, "traffic_detour_until", -math.inf) > t:
+            # Going round LocalTC's traffic, or giving way to it: not off the route by choice (ground gives a new one
+            # from where the aircraft is, if it's needed). "We're off the taxi route" round a stopped aircraft.
+            self.taxi_off_since = None
+            return
         if self.taxi_joined is not None and self.taxi_joined is not points:
             self.taxi_joined = None  # a new route
         xy = geo.xy(own.lat, own.lon)
+        if math.dist(xy, points[-1]) <= TAXI_END_M:
+            # At the route's end (onto the de-icing pad, into the stand): off its line is where it's going. "We're off
+            # the taxi route, should be on Hotel" pulling onto Montreal's pad.
+            self.taxi_off_since = None
+            return
         d, seg = _to_polyline(xy, points)
         if d <= TAXI_JOINED_M:
             self.taxi_joined = points
@@ -666,12 +658,22 @@ class WatchMixin:
             self.taxi_off_since = None
             return
         cleared = [w for w in (st.assignments.taxi_route or ()) if w]
-        via = f", cleared via {', '.join(speech.taxiway(w).title() for w in cleared)}" if cleared else ""
+        # The whole route only when it's short: "Not this turn, cleared via Juliett Niner, Juliett, Hotel Five, Tango
+        # Eight, Tango, Tango Eight" at Fort Lauderdale was the entire taxi read out again for one turn.
+        via = f", cleared via {', '.join(speech.taxiway(w).title() for w in cleared)}" if 0 < len(cleared) <= 2 else ""
         if d > TAXI_OFF_M:
             self.taxi_off_since = self.taxi_off_since if self.taxi_off_since is not None else t
             if t - self.taxi_off_since >= TAXI_OFF_S:
                 on = _taxiway_at(geo, xy)
-                where = f"We're on {on}{via}." if on and on not in cleared else f"We're off the taxi route{via}."
+                # The one we should be on, where it can be told, not the whole route again ("We're on C2, cleared via
+                # Charlie Six, Charlie, Bravo Five, Bravo, Delta": only one of them was wrong)
+                should = _route_taxiway(geo, points, seg, xy, cleared)
+                if should:
+                    said = speech.taxiway(should).title()
+                    where = f"We're on {on}, should be on {said}." if on and on not in cleared \
+                        else f"We're off the taxi route, should be on {said}."
+                else:
+                    where = f"We're on {on}{via}." if on and on not in cleared else f"We're off the taxi route{via}."
                 self._nag(f"wrong_taxiway:{id(points)}", ROUTINE, t, where, every_s=90)
             return
         self.taxi_off_since = None
@@ -686,8 +688,10 @@ class WatchMixin:
                 d_ahead, _ = _to_polyline(ahead, points)
                 course = _segment_heading(points, seg)
                 if d_ahead > 50 and course is not None and abs(((own.hdg_true - course) + 180) % 360 - 180) > 30:
-                    self._nag(f"wrong_taxiway:{id(points)}", ROUTINE, t, f"Not this turn{via or ', it is off our route'}.",
-                              every_s=90)
+                    # The taxiway the route goes on along, not the whole route again.
+                    stay = _taxiway_at(geo, _along(points, seg, xy, ahead_m))
+                    words = f"Not this turn, we want {speech.taxiway(stay).title()}." if stay and stay in cleared                         else f"Not this turn{via or ', it is off our route'}."
+                    self._nag(f"wrong_taxiway:{id(points)}", ROUTINE, t, words, every_s=90)
 
     # --- a diversion ---------------------------------------------------------------------------------------------
 
@@ -817,8 +821,6 @@ class WatchMixin:
         if kind == "divert":
             named = next((o.name for o in self.divert_offered if o.icao == value), value)
             return self._radio_words(f"request diversion to {named}")
-        if kind == "sight":
-            return self._radio_words("field in sight")
         return ""
 
     def _radio_words(self: Any, request: str) -> str:
@@ -832,11 +834,18 @@ class WatchMixin:
 
     # --- the weather ahead -------------------------------------------------------------------------------------------
 
-    def _watch_weather(self: Any, t: float) -> None:
-        """The destination's and the alternate's ATIS: what's worth knowing in it, when a new one comes out."""
+    def _watch_weather(self: Any, own: OwnshipState, t: float) -> None:
+        """The destination's and the alternate's ATIS: what's worth knowing in it, when a new one comes out. Climbing
+        out, only once above 10,000 ft: "Zurich's weather: ceiling 500 feet" at 350 ft, just off Heathrow's runway, was
+        out of nowhere."""
         st = self.engine.state if self.engine is not None else None
-        if st is None or self.phase not in ("CRUISE", "ARRIVAL"):
-            return  # (not on the way up: the destination's fog right after takeoff is nothing to act on)
+        if st is None or self.phase not in ("CRUISE", "ARRIVAL", "DEPARTURE"):
+            return
+        if self.phase == "DEPARTURE" and own.alt_indicated_ft < WEATHER_ABOVE_FT:
+            return
+        if self.phase != "ARRIVAL" and (dest := world_airport(st.flight.destination or "")) is not None \
+                and haversine_nm(own.lat, own.lon, dest.lat, dest.lon) > WEATHER_WITHIN_NM:
+            return  # (Haneda's ceiling, six times over China: "why would I need to know that"; said when it's near)
         for icao, role in ((st.flight.destination, "destination"), (self.alternate, "alternate")):
             info = self._atis(icao) if icao else None
             if info is None:
@@ -852,8 +861,8 @@ class WatchMixin:
                 continue
             with regions.speaking(regions.region_for(icao)):
                 name = self._name(icao)
-            lead = f"{name}'s weather" if role == "destination" else f"Our alternate {name}"
-            self._call(f"wx:{icao}:{info.letter}", ROUTINE, t, f"{lead}: {', '.join(hazards)}.")
+            lead = f"Heads up, {name} is reporting" if role == "destination" else f"Our alternate, {name}, is reporting"
+            self._call(f"wx:{icao}:{info.letter}", ROUTINE, t, f"{lead} {', '.join(hazards)}.")
 
     def descent_weather_wanted(self: Any, t: float) -> None:
         """The descent's cleared (or begun): the destination's latest weather for the arrival's numbers, after the
@@ -960,6 +969,34 @@ def _to_polyline(xy: tuple[float, float], points: list[tuple[float, float]]) -> 
         if d < best:
             best, seg = d, i
     return best, seg
+
+
+def _route_taxiway(geo: Any, points: list[tuple[float, float]], seg: int, xy: tuple[float, float],
+                   cleared: list[str]) -> str:
+    """The cleared taxiway at the route's nearest point to ``xy`` (the one the aircraft should be on), or ""."""
+    (ax, ay), (bx, by) = points[seg], points[seg + 1]
+    dx, dy = bx - ax, by - ay
+    length2 = dx * dx + dy * dy
+    u = 0.0 if length2 == 0 else max(0.0, min(1.0, ((xy[0] - ax) * dx + (xy[1] - ay) * dy) / length2))
+    name = _taxiway_at(geo, (ax + u * dx, ay + u * dy))
+    return name if name in cleared else ""
+
+
+def _along(points: list[tuple[float, float]], seg: int, xy: tuple[float, float], metres: float) -> tuple[float, float]:
+    """The route's point ``metres`` on along it from where ``xy`` is nearest it on segment ``seg``."""
+    (ax, ay), (bx, by) = points[seg], points[seg + 1]
+    dx, dy = bx - ax, by - ay
+    length2 = dx * dx + dy * dy
+    u = 0.0 if length2 == 0 else max(0.0, min(1.0, ((xy[0] - ax) * dx + (xy[1] - ay) * dy) / length2))
+    here, left, i = (ax + u * dx, ay + u * dy), metres, seg + 1
+    while i < len(points):
+        step = math.dist(here, points[i])
+        if step >= left:
+            f = left / step if step else 0.0
+            return here[0] + (points[i][0] - here[0]) * f, here[1] + (points[i][1] - here[1]) * f
+        left -= step
+        here, i = points[i], i + 1
+    return here
 
 
 def _segment_heading(points: list[tuple[float, float]], seg: int) -> float | None:

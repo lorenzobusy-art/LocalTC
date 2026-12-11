@@ -148,8 +148,9 @@ class SequenceMixin:
         if number < 2 or (said is not None and (number >= said or own.t - self._seq.get("number_t", -1e9) < SEQUENCE_SAY_S)):
             return False
         self._seq["number"], self._seq["number_t"] = number, own.t
-        self._schedule(own.t, "approach.sequence", {"message": number_phrase(number, runway)}, facility, delay=False,
-                       expects_readback=False)
+        # "The vectors are for the sequence" once: after that, the new number alone ("now number 2").
+        self._schedule(own.t, "approach.sequence" if said is None else "approach.sequence_again",
+                       {"message": number_phrase(number, runway)}, facility, delay=False, expects_readback=False)
         return True
 
     # --- the downwind stretched to the gap ------------------------------------------------------------------------
@@ -370,6 +371,8 @@ class SequenceMixin:
         for target in self._traffic.values():
             if not target.on_ground or geo.distance_nm(target.lat, target.lon) > 3.0:
                 continue
+            if self._at_parking(geo, target.lat, target.lon):
+                continue  # at a gate near the runway's end: parked, not in the line ("14 in line" at Kennedy)
             on = geo.runway_at(target.lat, target.lon)
             if on is not None and target.gs_kt > 40:
                 continue  # rolling: gone

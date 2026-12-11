@@ -17,6 +17,7 @@ Every amendment is kept (``Amendment``) and sent with the ATC's operations to th
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +25,7 @@ from localtc.atc_core.phase import FlightPhase as P
 from localtc.atc_core.phraseology import speech
 from localtc.atc_core.values import Phrase
 from localtc.sim_api import OpsSnapshot, OwnshipState
+from localtc.sim_api.geo import dlon
 
 if TYPE_CHECKING:
     from localtc.atc_core.facilities import Facility
@@ -46,7 +48,29 @@ AVOID_KINDS = ("tfr", "restricted", "prohibited", "danger")
 CONVECTIVE = ("TS", "CONVECTIVE", "TC", "CB")
 REROUTE_MARGIN_NM = 5.0
 DEVIATION_REMIND_S = 900.0
+OFFER_ANSWER_S = 180.0  # a direct offered is answered within this
+OFFER_HOLD_S = 45.0  # ... and the next centre waits this long for the answer
+# The answers to "direct OSPOK is available, advise if you'd like it"
+OFFER_YES = re.compile(r"^\W*(?:\w+\W+){0,4}?(?:yes|yeah|yep|affirm(?:ative)?|sure|please|we'?d (?:like|love)|we'?ll take|"
+                       r"i'?ll take|sounds good|that'?d be (?:great|nice|good)|that would be (?:great|nice|good)|"
+                       r"gladly|thanks?,? we'?ll|take it)\b", re.I)
+OFFER_NO = re.compile(r"\b(?:negative|no,? thanks?|no thank you|not (?:now|today|necessary|needed)|we'?(?:ll|d)"
+                      r" (?:rather )?(?:stay|keep|remain)|stay(?:ing)? on (?:the|our) (?:route|routing|flight plan)|"
+                      r"keep (?:the|our) (?:route|routing)|unable)\b", re.I)
 CROSS_FROM_NM, CROSS_TO_NM = 30.0, 60.0
+
+
+@dataclass(frozen=True)
+class Offer:
+    """A direct the centre offered and the pilot hasn't answered: the fix, where on the route, the miles it saves."""
+
+    fix: str
+    index: int
+    saves: float
+    lat: float
+    lon: float
+    t: float
+    station: str
 
 
 @dataclass
@@ -142,6 +166,7 @@ class RoutingMixin:
     amendments: list[Amendment]
     _shortcut_t: float
     _hazards_told: set[str]
+    _shortcut_offer: Offer | None
 
     # --- the route ahead -----------------------------------------------------------------------------------------
 
@@ -308,17 +333,39 @@ class RoutingMixin:
         saves, j, ident, lat, lon = best
         self._shortcut_t = t
         self._directs_given.add(ident.upper())
+        # Offered, with the miles it saves: given only when the pilot wants it ("it should ask you first": a direct out
+        # of nowhere changed the route the pilot had planned, and one out of nowhere left them asking why).
+        n = max(5, int(round(saves / 5.0)) * 5)
+        self._shortcut_offer = Offer(ident, j, saves, lat, lon, t, facility.station)
+        self._schedule(t, "center.offer_direct", {"fix": ident, "distance": n}, facility, delay=False,
+                       expects_readback=False)
+        return True
+
+    def _offer_answer(self, text: str, interp, facility: "Facility", t: float, own: OwnshipState | None) -> bool:
+        """The pilot's answer to a direct offered (``_shortcut``): yes, it's given; no, "roger". False when the words
+        aren't an answer to it (they're read as anything else)."""
+        offer = self._shortcut_offer
+        if offer is None or offer.station != facility.station or t - offer.t > OFFER_ANSWER_S or own is None:
+            return False
+        named = str((interp.values or {}).get("fix") or "").upper()
+        asked = interp.kind == "request" and interp.intent == "request_direct" and named in ("", offer.fix.upper())
+        if not asked and not (OFFER_YES.search(text) or OFFER_NO.search(text)):
+            return False
+        self._shortcut_offer = None
+        if OFFER_NO.search(text) and not asked:
+            self._schedule(t, "common.roger", {}, facility, expects_readback=False)
+            return True
+        self._give_shortcut(offer, facility, t, own)
+        return True
+
+    def _give_shortcut(self, offer: "Offer", facility: "Facility", t: float, own: OwnshipState) -> None:
         # The fixes before it are passed by: the route's progress goes on from it (its next fix stayed the one before,
         # and SOTIV saved as many miles again a sector later)
-        self._route_reached = max(getattr(self, "_route_reached", 0), j - 1)
-        self.amendments.append(Amendment("shortcut", t, fix=ident, reason=f"saves {saves:.0f} nm",
-                                         line=[(own.lat, own.lon), (lat, lon)]))
+        self._route_reached = max(getattr(self, "_route_reached", 0), offer.index - 1)
+        self.amendments.append(Amendment("shortcut", t, fix=offer.fix, reason=f"saves {offer.saves:.0f} nm",
+                                         line=[(own.lat, own.lon), (offer.lat, offer.lon)]))
         self._ops_changed = True
-        # With the reason, as a controller gives one: a direct out of nowhere left the pilot asking why.
-        n = max(5, int(round(saves / 5.0)) * 5)
-        why = Phrase(f"that saves you about {n} miles", f"that saves you about {speech.miles(n)} miles")
-        self._schedule(t, "common.direct", {"fix": ident}, facility, delay=False, note=why)
-        return True
+        self._schedule(t, "common.direct", {"fix": offer.fix}, facility, delay=False)
 
     def _star_start_ok(self, ident: str) -> bool:
         """Not past the start of the filed STAR (its fixes are the arrival's to fly)."""
@@ -473,9 +520,18 @@ class RoutingMixin:
                         self._schedule(t, "common.direct", {"fix": a.fix}, facility, delay=False,
                                        on_issue=lambda: self._assign(heading=None), note=clear)
                         return True
-            elif a.kind == "deviation" and a.fix and self._fix_passed(own, a.fix):
+            elif a.kind == "deviation" and a.fix and self._fix_passed(own, a.fix) \
+                    and (self._off_route_nm(own) or 0.0) < OFF_COURSE_NM:
+                # (Past it and back near the route: "ahead" swings about while it's 85 miles off round the storms, and
+                # the deviation was taken for over there: "you appear to be off course".)
                 # Flown past the fix it was to go direct to (it went through, or round and back on course): over.
                 # "Advise when able to proceed direct HRRBR" came with HRRBR 60 miles behind.
+                a.state = "done"
+                self._ops_changed = True
+            elif a.kind == "deviation" and (sent := self.state.issued.get("common.direct")) is not None \
+                    and sent.t > a.issued_t:
+                # Sent direct somewhere since (after a turn for traffic): that's where it's going now, not asked about
+                # the deviation's fix ("i thought direct LEEVP??")
                 a.state = "done"
                 self._ops_changed = True
             elif a.kind == "deviation" and not a.reminded and t - a.issued_t > DEVIATION_REMIND_S and a.fix \
@@ -559,8 +615,8 @@ def _segments_cross(p1, p2, q1, q2) -> bool:
 def _leg_nm(lat: float, lon: float, lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Distance from a point to the leg between two others (flat, around the point: plenty for tens of miles)."""
     k = math.cos(math.radians(lat))
-    ax, ay = (lon1 - lon) * 60 * k, (lat1 - lat) * 60
-    bx, by = (lon2 - lon) * 60 * k, (lat2 - lat) * 60
+    ax, ay = dlon(lon, lon1) * 60 * k, (lat1 - lat) * 60
+    bx, by = dlon(lon, lon2) * 60 * k, (lat2 - lat) * 60
     dx, dy = bx - ax, by - ay
     length = dx * dx + dy * dy
     u = 0.0 if length == 0 else max(0.0, min(1.0, -(ax * dx + ay * dy) / length))
@@ -569,19 +625,20 @@ def _leg_nm(lat: float, lon: float, lat1: float, lon1: float, lat2: float, lon2:
 
 def _nm(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dy = (lat2 - lat1) * 60.0
-    dx = (lon2 - lon1) * 60.0 * math.cos(math.radians((lat1 + lat2) / 2))
+    dx = dlon(lon1, lon2) * 60.0 * math.cos(math.radians((lat1 + lat2) / 2))
     return math.hypot(dx, dy)
 
 
 def _bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dy = lat2 - lat1
-    dx = (lon2 - lon1) * math.cos(math.radians((lat1 + lat2) / 2))
+    dx = dlon(lon1, lon2) * math.cos(math.radians((lat1 + lat2) / 2))
     return math.degrees(math.atan2(dx, dy)) % 360
 
 def _entry(h: Hazard, a: tuple[float, float], b: tuple[float, float], steps: int = 60) -> tuple[float, float]:
     """Where the leg a-b first goes into the hazard (its centre if no sample of the leg falls inside it)."""
     for k in range(steps + 1):
-        lat, lon = a[0] + (b[0] - a[0]) * k / steps, a[1] + (b[1] - a[1]) * k / steps
+        lat, lon = a[0] + (b[0] - a[0]) * k / steps, a[1] + dlon(a[1], b[1]) * k / steps
+        lon = (lon + 540.0) % 360.0 - 180.0
         if h.contains(lat, lon):
             return lat, lon
     return h.centre()

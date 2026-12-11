@@ -13,6 +13,7 @@ import struct
 import sys
 import threading
 import time
+import zlib
 from collections import Counter
 from collections.abc import Callable
 from contextlib import suppress
@@ -56,7 +57,7 @@ from localtc.sim_api import (
 log = logging.getLogger(__name__)
 
 
-def engine_config(flight: FlightConfig, atc: AtcConfig):
+def engine_config(flight: FlightConfig, atc: AtcConfig, *, own_traffic: bool = True):
     """Map ``[flight]`` and ``[atc]`` config to the ATC engine's settings."""
     from localtc.atc_core.engine import EngineConfig
     from localtc.atc_core.phase import PhaseThresholds
@@ -79,7 +80,9 @@ def engine_config(flight: FlightConfig, atc: AtcConfig):
         humanize=atc.humanize,
         shift=atc.shift,
         radio_range=atc.radio_range,
-        chatter=atc.chatter,
+        # The other flights on the frequency: always, unless LocalTC flies its own traffic (then the setting says).
+        # Without it, they're whatever the sim has (its own, or another injector's: FSLTL, AIG), worked as ATC would.
+        chatter=atc.chatter or not own_traffic,
         transition_ft=atc.transition_ft,
         phraseology=atc.phraseology,
         seed=atc.seed,
@@ -147,9 +150,11 @@ def cloud_keys():
 
 
 def cloud_routes(cfg: Config, keys: dict[str, str] | None = None):
-    from localtc.llm.cloud import routes
+    from localtc.llm.cloud import custom_provider, routes
 
-    return routes(cfg.cloud.order, cloud_keys().all() if keys is None else keys, cfg.cloud.models)
+    c = cfg.cloud
+    return routes(c.order, cloud_keys().all() if keys is None else keys, c.models,
+                  custom=custom_provider(c.custom_url, c.custom_models, c.custom_name))
 
 
 async def cloud_model(cfg: Config, source: SimSource):
@@ -250,11 +255,20 @@ def traffic_atc(engine) -> "AtcLink":
     def closed(icao: str) -> tuple[frozenset[str], frozenset[int]]:
         return engine.closed_taxiways(icao)
 
+    def user_departure() -> tuple[str, str] | None:
+        """Taxiing out to a runway given: (airport, runway end)."""
+        st = engine.state
+        own, runway = st.aircraft, st.assignments.departure_runway
+        if own is None or not own.on_ground or not runway or not st.flight.origin:
+            return None
+        return st.flight.origin, runway
+
     return AtcLink(user_runway=user_runway, reserved=reserved, say=say,
                    destination=lambda: engine.state.flight.destination or "", call=call, hears=hears, managed=managed,
                    runway_in_use=runway_in_use, runway_for=runway_for, closed=closed,
                    user_callsign=lambda: str(engine.state.flight.callsign.ident) if engine.state.flight.callsign else "",
-                   user_arrival=user_arrival)
+                   user_arrival=user_arrival, user_taxi=engine.user_taxi_route,
+                   ground_priority=engine.ground_priority, user_departure=user_departure, user_span=engine.user_span)
 
 
 _OPS = None
@@ -308,13 +322,20 @@ def start_traffic(cfg: Config, engine, source: SimSource, bus):
     settings = TrafficSettings(radius_nm=t.radius_nm, max_live=t.max_live, parked=t.parked, max_parked=t.max_parked,
                                parked_fill=t.parked_fill,
                                atc_control=t.atc_control and engine is not None, gates=t.gates, max_gates=t.max_gates,
-                               ai_jetways=t.ai_jetways, ground_vehicles=t.ground_vehicles,
-                               live_delay_s=t.live_delay_s)
+                               ground_vehicles=t.ground_vehicles, replay_departures=t.replay_departures,
+                               live_delay_s=t.live_delay_s, yield_to_me=t.yield_to_me, standoff_s=t.standoff_s,
+                               gap_m=t.gap_m)
     manager = TrafficManager(settings, traffic_atc(engine) if engine is not None else AtcLink(), seed=cfg.atc.seed)
+    manager.replays.remember(data_dir() / "traffic" / "replayed_airports.json")
     log.info("Traffic: LocalTC's own (live flights within %.0f nm, parked aircraft %s, ATC %s)",
              t.radius_nm, "on" if t.parked else "off",
              "on" if settings.atc_control else "off")
-    return TrafficService(manager, bus, source, book_path=data_dir() / "traffic" / "flights.json")
+    service = TrafficService(manager, bus, source, book_path=data_dir() / "traffic" / "flights.json")
+    if engine is not None:
+        engine.route_of = service.book.route  # the other flights' routes: the levels they're given on the radio
+        engine.planned_stands = manager.planned_spots  # (no gate given that LocalTC's about to fill)
+        engine.ground_arbiter.yield_to_me, engine.ground_arbiter.gap_m = t.yield_to_me, t.gap_m
+    return service
 
 
 def copilot_model(cfg: Config, backend):
@@ -394,7 +415,10 @@ def start_ground(cfg: Config, engine, source, bus, backend, get_cabin):
                     gate=lambda: (engine.gate_given() or "") if engine._landed else "",
                     cleared_push_way=lambda: {"left": "nose_right", "right": "nose_left"}.get(engine.cleared_tail or "", ""),  # tail left: nose right
                     airline=lambda: _airline_name(engine),
+                    destination=lambda: _destination_place(engine),
                     request_gate=lambda label: engine.request_gate(engine.state.flight.destination, label),
+                    # At the de-icing spot pinned on the EFB's gate map, stopped: the crew de-ices it there.
+                    deice_due=engine.deice_due, deice_done=engine.deice_done,
                     locale=lambda airport: accent(airport or engine.state.flight.origin), relay=relay)
     from localtc.languages import radio_language
 
@@ -496,11 +520,11 @@ def _on_the_cpu(llm: LlmConfig, placed, model_bytes: int) -> bool:
     found = vram.card()
     room = vram.room_for(model_bytes, found)
     if room is False and found is not None:
-        log.warning("The language model goes on the CPU: the graphics card has %.1f GB free of %.1f GB, and the model "
+        log.info("The language model goes on the CPU: the graphics card has %.1f GB free of %.1f GB, and the model "
                     "needs %.1f GB with %.1f GB left for the sim. Answers take longer. Frees up when the sim uses less "
                     "(lower texture and terrain settings), or keep it on the card anyway: [llm] vram_check = false.",
                     found.free / vram.GB, found.total / vram.GB, vram.need(model_bytes) / vram.GB,
-                    vram.reserve(found.total) / vram.GB, extra=CONSOLE)
+                    vram.reserve(found.total) / vram.GB)  # (managed by itself: in the log file, not the radio log)
         return True
     if found is not None:
         log.info("Graphics card %s: %.1f GB free of %.1f GB, room for the language model", found.name,
@@ -553,11 +577,10 @@ def warm_up(backend, status=None, timeout_s: float = 180.0, *, wait_s: float | N
         # Split between the card and the CPU: slower than either, and the part on the card takes video memory the
         # sim needs (with MSFS there's often little left).
         log.warning("The language model only partly fit on the graphics card (%s). It's quicker, and leaves the "
-                    "card to the sim, on the CPU alone: Quick Settings → ATC → \"Run the language model on the CPU only\".", where.describe())
+                    "card to the sim, on the CPU alone: Settings → AI & models → \"Run it on the CPU only\".", where.describe())
     if pace and wait_s and min(PACE_FACTOR * pace, patience_s) > wait_s:  # (it only ever waits longer, never shorter)
-        log.warning("The language model takes about %.1f s a call on this PC right now, too close to ATC's wait of "
-                    "%.0f s: ATC waits up to %.0f s for it instead. For quicker answers, fewer calls to it: Quick Settings → "
-                    "ATC → Script or model → Semi or Fully scripted.",
+        log.info("The language model takes about %.1f s a call on this PC right now, too close to ATC's wait of "
+                    "%.0f s: ATC waits up to %.0f s for it instead (its waits follow the model's pace on this PC).",
                     pace, wait_s, min(PACE_FACTOR * pace, patience_s))
     if where is not None and status is not None:
         on_disk = status.sizes.get(backend.model) or status.sizes.get(f"{backend.model}:latest") or 0
@@ -594,7 +617,7 @@ def build_engine(cfg: Config, backend=None):  # noqa: C901
         phraser = LlmPhraser(backend, timeout_s=timeout_s, max_attempts=llm.max_attempts, budget_s=budget_s,
                              beyond_facts=llm.beyond_facts,
                              patience_s=llm.patience_s)
-    engine = AtcEngine(engine_config(cfg.flight, cfg.atc), interpreter=interpreter, phraser=phraser)
+    engine = AtcEngine(engine_config(cfg.flight, cfg.atc, own_traffic=cfg.traffic.enabled), interpreter=interpreter, phraser=phraser)
     from localtc.languages import radio_language
 
     engine.cfg.radio_language = radio_language(cfg)  # called in your language, ATC answers in it
@@ -615,11 +638,23 @@ def build_engine(cfg: Config, backend=None):  # noqa: C901
     return engine
 
 
+def is_xplane(session: SessionInfo) -> bool:
+    return session.sim_product.startswith("X-Plane")
+
+
+def airport_cache(session: SessionInfo) -> AirportCache:
+    """The airports' layouts as the sim had them, one folder per sim: X-Plane's scenery isn't MSFS's."""
+    from localtc.airports import default_cache_dir
+
+    return AirportCache(default_cache_dir() / "xplane") if is_xplane(session) else AirportCache()
+
+
 def make_source(cfg: Config) -> SimSource:
     if cfg.source.kind == "live":
-        from localtc.sim_bridge.simconnect_source import SimConnectSource
+        from localtc.sim_bridge.detect import make_live_source
 
-        return SimConnectSource(cfg.live)
+        # MSFS's bridge, X-Plane's, or whichever is running ([live] sim)
+        return make_live_source(cfg.live, cache_dir=data_dir())
     if not cfg.replay.path:
         raise ConfigError("replay.path is required when source.kind = 'replay'")
     return ReplaySource(
@@ -686,7 +721,7 @@ async def run_session(
         if on_event is not None:
             consumers.append(asyncio.create_task(_dispatch(bus.subscribe(), on_event)))
         if session.source_kind == "live":
-            consumers.append(asyncio.create_task(_cache_airports(bus.subscribe(AirportData), AirportCache())))
+            consumers.append(asyncio.create_task(_cache_airports(bus.subscribe(AirportData), airport_cache(session))))
         flight_log = None
         if session.source_kind == "live" and cfg.logbook.enabled:
             from localtc.logbook import FlightLog
@@ -716,7 +751,7 @@ async def run_session(
                                   deck=deck)
                 log.info("Copilot: %s", "reads back and changes frequencies" if cfg.copilot.mode == "assist"
                          else "works the radio for the whole flight", extra=CONSOLE)
-            atc_service = AtcService(engine, bus, source, AirportCache(), copilot=copilot)
+            atc_service = AtcService(engine, bus, source, airport_cache(session), copilot=copilot)
             atc_service.deck = deck
             if session.source_kind == "live" and os.environ.get("LOCALTC_METAR", "1"):
                 from localtc.metar_data import AtisStore, MetarStore, PirepStore
@@ -749,9 +784,19 @@ async def run_session(
                 from localtc.crew.cabin_service import CabinService
                 from localtc.languages import language as crew_language
 
-                cabin = CabinCrew(cabin_settings(cfg), lambda: cabin_facts(engine, cfg), seed=int(time.time()) % 100000)
+                # The same crew for the same flight that day: LocalTC started again mid-flight isn't a new crew
+                # ("of course crew started over, new crew, pretending like we just took off")
+                day = time.strftime("%Y%m%d", time.gmtime())
+                flight_seed = zlib.crc32(f"{cfg.flight.callsign}|{day}".encode()) % 100000 if cfg.flight.callsign \
+                    else int(time.time()) % 100000
+                cabin = CabinCrew(cabin_settings(cfg), lambda: cabin_facts(engine, cfg), seed=flight_seed)
+                cabin.remember(data_dir() / "crew" / "cabin_said.json")
                 cabin.llm_mode = cfg.cabin.llm
                 cabin.backend = cabin_model(cfg, backend)  # in their own words: a cloud model only
+                if cabin.backend is None and backend is not None and cfg.cabin.llm != "scripted":
+                    # The local model only: it answers what the script has no answer to ("how are you doing?" got "Sorry,
+                    # say again?"), the announcements and the rest staying the script's (too slow on the CPU for those)
+                    cabin.backend, cabin.llm_mode = backend, "semi"
                 if (spoken := crew_language(cfg.crew.language)) is not None:  # talking with the captain in the captain's language
                     cabin.talks_in, cabin.language_name = spoken.code, spoken.english
                 cabin.model_wait_s = max(cfg.crew.timeout_s, cfg.cloud.timeout_s)
@@ -761,7 +806,9 @@ async def run_session(
             if cabin is not None:
                 cabin.turnaround = turnaround
                 cabin.critical = lambda: "emergency" in engine.state.flags
-            if cfg.ground.enabled and session.source_kind == "live":  # the ramp: their frequency, and "ramp, ..." on the intercom
+            # The ramp: their frequency, and "ramp, ..." on the intercom. Not with X-Plane: its ground services (Better
+            # Pushback, SAM ...) aren't GSX, and GSX installed for MSFS on the same PC would be asked for nothing there.
+            if cfg.ground.enabled and session.source_kind == "live" and not is_xplane(session):
                 ground = start_ground(cfg, engine, source, bus, backend, lambda: cabin)
                 if ground is not None:
                     ground.crew.turnaround = turnaround
@@ -791,9 +838,12 @@ async def run_session(
                     log.info("Copilot's language model: %s, %s", "the cloud" if getattr(crew_backend, "rich", False)
                              else crew_backend.model, crew_model.mode.replace("_", " "))
                 service = atc_service
-                pm = PilotMonitoring(engine, profiles=load_all(data_dir() / "profiles"), model=crew_model,
+                pm = PilotMonitoring(engine, profiles=load_all(data_dir() / "profiles",
+                                                               sim="xplane" if is_xplane(session) else "msfs"),
+                                     model=crew_model,
                                      checklists=checklist_library(), checklist_setting=cfg.crew.checklists,
-                                     checklist_mode=cfg.crew.checklist_mode,
+                                     checklist_mode=cfg.crew.checklist_mode, callouts=cfg.crew.callouts,
+                                     talks_first=cfg.crew.talks_first,
                                      verbosity=cfg.crew.verbosity, hands=cfg.crew.hands, perf=cfg.flight.perf,
                                      plan_source=cfg.flight.plan_source, alternate=cfg.flight.alternate,
                                      repeat_atc=cfg.crew.repeat_atc, deck=deck, personality=cfg.crew.personality,
@@ -804,7 +854,8 @@ async def run_session(
                     ground.as_read = pm.as_read  # (the FSLabs's brake lever: the sim's variable doesn't follow it)
                 crew = CrewService(pm, bus, source, cabin=cabin, ground=ground)
                 consumers.append(asyncio.create_task(crew.run()))
-        if cfg.traffic.enabled and session.source_kind == "live":  # (the live flights are now: not a replay's)
+        if cfg.traffic.enabled and session.source_kind == "live" and not is_xplane(session):
+            # (the live flights are now: not a replay's. X-Plane's traffic is its own, or a plugin's: LocalTC's needs one)
             traffic = start_traffic(cfg, engine if cfg.atc.enabled else None, source, bus)
             consumers.append(asyncio.create_task(traffic.run()))
         if cfg.atc.enabled and session.source_kind == "live":
@@ -812,7 +863,7 @@ async def run_session(
 
             guide = TaxiGuidance(engine, source, bus, enabled=cfg.atc.taxi_guide)
             consumers.append(asyncio.create_task(guide.run()))
-            if cfg.atc.taxi_guide:
+            if cfg.atc.taxi_guide and not is_xplane(session):  # (the arrows are an MSFS package)
                 from localtc import simpkg
 
                 await asyncio.to_thread(simpkg.install)
@@ -937,8 +988,8 @@ async def _stop_at_gate(events: Subscription, arrived: asyncio.Event, delay_s: f
             reading = event.status not in ("completed", "abandoned", "stopped", "")
         elif isinstance(event, FlightArrived) and parked is None:
             parked = event
-            log.info("Arrived: %s at %s. The flight stops once the batteries are off (Quick Settings → ATC → Stop the "
-                     "flight at the gate).", event.gate, event.airport, extra=CONSOLE)
+            log.info("Arrived: %s at %s. The flight stops once the batteries are off.", event.gate, event.airport,
+                     extra=CONSOLE)
         t = getattr(event, "t", 0.0)
         if parked is None or not batteries_off(systems, switches):
             off_t = None
@@ -1036,7 +1087,7 @@ class LiveSession:
         apply_plan(plan, flight)
         self.cfg.flight = flight
         if self.engine is not None:
-            self.engine.file_plan(engine_config(flight, self.cfg.atc))
+            self.engine.file_plan(engine_config(flight, self.cfg.atc, own_traffic=self.cfg.traffic.enabled))
         if self.crew is not None:
             self.crew.file_plan(flight.perf, flight.plan_source, flight.alternate)
         self.note(f"Flight plan filed: {plan.summary()}")
@@ -1162,12 +1213,14 @@ class VoiceOutput:
 
 def cabin_settings(cfg: Config):
     """[cabin] as the cabin crew take it."""
+    from localtc.languages import radio_language
     from localtc.crew.cabin import CabinSettings
 
     c = cfg.cabin
     return CabinSettings(crew=c.crew, incidents=c.incidents, announcements=c.announcements, safety_demo=c.safety_demo, service=c.service,
                          chime=c.chime, boarding_music=c.boarding_music,
-                         english_too=c.english_too, interphone=c.interphone, captain=c.captain)
+                         english_too=c.english_too, interphone=c.interphone, captain=c.captain,
+                         repeat_in=radio_language(cfg))
 
 
 def cabin_facts(engine, cfg: Config):
@@ -1194,6 +1247,18 @@ def cabin_facts(engine, cfg: Config):
                  dest_lat=dest_lat, dest_lon=dest_lon, origin_lat=origin_lat, origin_lon=origin_lon,
                  planned_s=float(planned), cruise_ft=flight.cruise_ft or cfg.flight.cruise_ft or 0,
                  sched_out_s=cfg.flight.perf.sched_out_s, pax=cfg.flight.perf.pax)
+
+
+def _destination_place(engine) -> str:
+    """Where the flight's going, as the ground crew would say it: the city ("Sint Maarten", "Chicago"), else the
+    airport's name; "" with no destination."""
+    from localtc.airports.world import world_airport
+
+    icao = (engine.state.flight.destination or "").upper()
+    if not icao:
+        return ""
+    known = world_airport(icao)
+    return (known.city or known.name) if known is not None else ""
 
 
 def _airline_name(engine) -> str:
@@ -1230,7 +1295,9 @@ def voice_chain(cfg: Config, piper: object | None):
     if t.provider == "library":
         from localtc.tts.kokoro import KokoroVoices
 
-        providers.append(KokoroVoices(voices_dir, model=t.kokoro_model, rate=t.rate, threads=t.kokoro_threads))
+        kokoro = KokoroVoices(voices_dir, model=t.kokoro_model, rate=t.rate, threads=t.kokoro_threads)
+        kokoro.casting.remember(data_dir() / "voices_cast.json")  # each controller the same voice flight after flight
+        providers.append(kokoro)
     if piper is not None:
         providers.append(PiperVoices(piper, voices_dir=voices_dir))
     return VoiceChain(providers, timeout_s=t.timeout_s) if providers else None
@@ -1264,6 +1331,7 @@ def _warm_kokoro(chain) -> None:
             try:
                 p.load()
                 p.synthesize("Radio check.", persona_for("warm up"))
+                p.casting.forget("warm up")
                 p.casting.given.clear()
                 p.casting.taken.clear()
             except Exception as exc:  # noqa: BLE001 - it's skipped, Piper speaks
@@ -1421,6 +1489,26 @@ async def warm_whisper(transcriber, wait_s: float | None = None) -> float:
         return loaded_in + await run()
 
 
+def card_memory() -> tuple[int, int] | None:
+    """The graphics card's memory now, (free, total) bytes, for Whisper's room check; None when it can't be told."""
+    from localtc.llm import vram
+
+    found = vram.card()
+    return (found.free, found.total) if found is not None else None
+
+
+def whisper_yields_to_sim() -> None:
+    """Whisper on the graphics card: this process's work there below the sim's (as Ollama's is), so a call heard
+    fills the gaps between the sim's frames rather than holding them up. Windows only; never fails."""
+    from localtc.llm import priority
+
+    try:
+        if priority.lower(os.getpid(), cpu=False):
+            log.info("Whisper's work on the graphics card below the sim's")
+    except Exception as exc:  # noqa: BLE001 - a precaution
+        log.debug("Couldn't lower Whisper's priority on the graphics card: %s", exc)
+
+
 async def start_voice(cfg: Config, bus: EventBus, source: SimSource, recorder, engine, *, speaker=None) -> VoiceInput:
     """Microphone, Whisper and the push-to-talk switch for a session."""
     from localtc.stt.audio import AudioCapture
@@ -1434,23 +1522,27 @@ async def start_voice(cfg: Config, bus: EventBus, source: SimSource, recorder, e
     talked = language(cfg.crew.language) if cfg.crew.enabled else None  # the copilot talked to in another language
     on_radio = radio_language(cfg)  # ATC called in your language answers in it
     multilingual = talked is not None or bool(on_radio)
+    memory = card_memory if v.card_check else None
     transcriber = WhisperTranscriber(radio_model(cfg) if multilingual else v.model, device=v.device,
-                                     compute_type=v.compute_type, models_dir=v.models_dir or None, beam_size=v.beam_size)
+                                     compute_type=v.compute_type, models_dir=v.models_dir or None, beam_size=v.beam_size,
+                                     card_memory=memory)
     talked_to = transcriber
     if multilingual and whisper_model(cfg) != radio_model(cfg):  # your language: a model of its own
         talked_to = WhisperTranscriber(whisper_model(cfg), device=v.device, compute_type=v.compute_type,
-                                       models_dir=v.models_dir or None, beam_size=v.beam_size)
+                                       models_dir=v.models_dir or None, beam_size=v.beam_size, card_memory=memory)
         log.info("Loading %s ...", talked_to.description, extra=CONSOLE)
         await warm_whisper(talked_to)
     log.info("Loading %s ...", transcriber.description, extra=CONSOLE)
     seconds = await warm_whisper(transcriber)
     log.info("%s ready (%.1f s)", transcriber.description, seconds, extra=CONSOLE)
+    if "cuda" in (transcriber.choice.device, talked_to.choice.device):
+        whisper_yields_to_sim()
     if v.device == "cuda" and transcriber.choice.device != "cuda":
         # The graphics card picked, and Whisper on the CPU: said why, where the pilot reads it ("the settings say the
         # card, and it settles on the CPU" was all a pilot could tell).
         from localtc.stt.whisper import card_failed, cuda_libraries
 
-        why = "its graphics card part isn't installed (Quick Settings, AI & models, Models: \"Whisper on your " \
+        why = "its graphics card part isn't installed (Settings, AI & models, Models: \"Whisper on your " \
             "graphics card\", Download)" \
             if not cuda_libraries() else f"the graphics card failed it ({card_failed() or 'no NVIDIA card found'})"
         log.warning("Whisper is on the CPU, not the graphics card: %s", why, extra=CONSOLE)
@@ -1574,11 +1666,11 @@ async def sim_check(cfg: Config, check: str, *, source=None, **kw):
     from localtc import simcheck
 
     if source is None:
-        from localtc.sim_bridge.simconnect_source import SimConnectSource
+        from localtc.sim_bridge.detect import make_live_source
 
         cfg.live.traffic_identity = check == "traffic"
         cfg.live.nearest_airport_interval_s = 10.0 if check == "traffic" else 0.0  # (an arrival's plan is filed from one)
-        source = SimConnectSource(cfg.live)
+        source = make_live_source(cfg.live, cache_dir=data_dir())  # (MSFS's or X-Plane's, whichever is running)
     run = {"aircraft": simcheck.check_aircraft, "hands": simcheck.check_hands, "traffic": simcheck.check_traffic}[check]
     async with simcheck.Probe(source) as probe:
         return await run(probe, **kw)

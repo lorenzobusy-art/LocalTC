@@ -24,6 +24,7 @@ from localtc.atc_core.airport.geometry import PHONETIC
 from localtc.sim_api import Airport
 
 MATCH_M = 90.0  # an OSM gate this far from a stand's centre names it
+LABEL_SAME_M, LABEL_SLACK_M = 30.0, 25.0  # a stand named like an OSM gate keeps it that close, or near as the nearest
 TAXIWAY_MATCH_M = 30.0  # an OSM taxiway this close to the middle of an unnamed taxi path names it ...
 TAXIWAY_MATCH_DEG = 35.0  # ... if it runs the same way (a taxiway crossing it doesn't)
 UNNAMED_SHARE = 0.3  # the scenery leaves this share of its taxi paths unnamed or more: OSM names those
@@ -52,6 +53,10 @@ class RealTaxiway:
     line: tuple[tuple[float, float], ...]  # (lat, lon) along it
 
 
+class StaleGates(ValueError):
+    """A gate cache written by an earlier LocalTC: fetched again (and used meanwhile)."""
+
+
 @dataclass(frozen=True)
 class GateData:
     icao: str
@@ -60,14 +65,16 @@ class GateData:
     taxiways: tuple[RealTaxiway, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
-        return {"icao": self.icao, "source": self.source, "version": 2,
+        return {"icao": self.icao, "source": self.source, "version": 3,
                 "gates": [[g.ref, g.lat, g.lon, int(g.international)] for g in self.gates],
                 "taxiways": [[w.ref, [[round(la, 6), round(lo, 6)] for la, lo in w.line]] for w in self.taxiways]}
 
     @classmethod
-    def from_json(cls, data: dict[str, Any]) -> "GateData":
-        if data.get("version", 1) < 2:
-            raise ValueError("cached before taxiways were kept")
+    def from_json(cls, data: dict[str, Any], *, older: bool = False) -> "GateData":
+        """``older``: one cached by an earlier LocalTC taken as it is (no taxiways, maybe a big airport's gates missed),
+        to use until it's fetched again; otherwise such a one is a ``StaleGates`` error."""
+        if data.get("version", 1) < 3 and not older:
+            raise StaleGates("cached before taxiways were kept, or by a query that missed a big airport's (version 2)")
         return cls(str(data["icao"]), tuple(RealGate(str(r), float(la), float(lo), bool(i)) for r, la, lo, i in data["gates"]),
                    str(data.get("source", "OpenStreetMap")),
                    tuple(RealTaxiway(str(r), tuple((float(a), float(b)) for a, b in line)) for r, line in data.get("taxiways", ())))
@@ -203,9 +210,15 @@ def match(spots: list[tuple[int, str, float, float]], data: GateData, xy) -> dic
     by_ref = {g.ref: g for g in data.gates}
     out: dict[int, RealGate] = {}
     used: set[str] = set()
-    for index, label, _, _ in spots:
+    for index, label, lat, lon in spots:
         if (g := by_ref.get(label.upper().replace(" ", ""))) is not None and g.ref not in used:
-            out[index], _ = g, used.add(g.ref)
+            # Its own name only where that real gate is the one at it: Haneda's scenery numbers a row of stands one off
+            # (its "148" is the stand OpenStreetMap and the paint call 149, OSM's 148 twice as far), and the pilot was
+            # sent to 148 parked at 149.
+            here = xy(lat, lon)
+            nearest = min(math.dist(here, xy(o.lat, o.lon)) for o in data.gates)
+            if math.dist(here, xy(g.lat, g.lon)) <= max(LABEL_SAME_M, nearest + LABEL_SLACK_M):
+                out[index], _ = g, used.add(g.ref)
     pairs = []
     for index, label, lat, lon in spots:
         digits = sum(c.isdigit() for c in label)

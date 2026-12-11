@@ -165,6 +165,10 @@ id = "approach.sequence"
 text = ["{callsign}, ni är {message}.", "{callsign}, {message}, vektorerna är för sekvensen."]
 
 [[template]]
+id = "approach.sequence_again"
+text = ["{callsign}, ni är nu {message}."]
+
+[[template]]
 id = "approach.extend_downwind"
 text = ["{callsign}, förläng medvinden, {message}, jag anropar er för basen."]
 
@@ -276,6 +280,11 @@ text = ["{callsign}, jag ser er {distance} mil från er rutt, vad är era avsikt
         "{callsign}, ni verkar vara ur kurs, {distance} mil från er rutt, kontrollera er navigering."]
 
 [[template]]
+id = "center.offer_direct"
+text = ["{callsign}, direkt {fix} är möjligt, sparar cirka {distance} mil, meddela om ni vill det.",
+        "{callsign}, jag kan erbjuda direkt {fix}, cirka {distance} mil kortare, vill ni det?"]
+
+[[template]]
 id = "center.advise_direct"
 text = ["{callsign}, rapportera när ni kan flyga direkt {fix}."]
 
@@ -332,6 +341,10 @@ pilot_readback = "{station} {frequency}, {callsign_short}."
 id = "clearance.standby"
 text = ["{callsign}, klarering begärd, vänta.", "{callsign}, vänta på er klarering."]
 
+[[template]]
+id = "clearance.standby_number"
+text = ["{callsign}, nummer {message} för klarering, vänta."]
+
 # --- common -------------------------------------------------------------------------------------------------------
 
 [[template]]
@@ -361,14 +374,6 @@ text = ["{callsign}, ingen fartbegränsning längre."]
 [[template]]
 id = "common.turn_for_traffic"
 text = ["{callsign}, sväng {message} för trafik."]
-
-[[template]]
-id = "common.terrain_caution"
-text = ["{callsign}, varning, bergig terräng, minsta höjd i ert område är {altitude}."]
-
-[[template]]
-id = "common.unable_terrain"
-text = ["{callsign}, inte möjligt, terräng, minsta höjd i ert område är {altitude}."]
 
 [[template]]
 id = "common.traffic_gone"
@@ -573,8 +578,18 @@ text = ["{callsign}, sväng {turn} kurs {heading}, radarvektorer till {destinati
 pilot_readback = "Svänger {turn} kurs {heading}, sjunker till {altitude}, radarvektorer till {destination}, {callsign_short}."
 
 [[template]]
+id = "common.divert_quiet"
+text = ["{callsign}, sväng {turn} kurs {heading}, radarvektorer till {destination}, {distance} mil, sjunk efter eget gottfinnande, bibehåll {altitude}, räkna med bana {runway}."]
+pilot_readback = "Svänger {turn} kurs {heading}, sjunker till {altitude}, radarvektorer till {destination}, {callsign_short}."
+
+[[template]]
 id = "common.divert_level"
 text = ["{callsign}, sväng {turn} kurs {heading}, radarvektorer till {destination}, {distance} mil, bibehåll {altitude}, räkna med bana {runway}, räddningstjänsten står beredd."]
+pilot_readback = "Svänger {turn} kurs {heading}, bibehåller {altitude}, radarvektorer till {destination}, {callsign_short}."
+
+[[template]]
+id = "common.divert_level_quiet"
+text = ["{callsign}, sväng {turn} kurs {heading}, radarvektorer till {destination}, {distance} mil, bibehåll {altitude}, räkna med bana {runway}."]
 pilot_readback = "Svänger {turn} kurs {heading}, bibehåller {altitude}, radarvektorer till {destination}, {callsign_short}."
 
 [[template]]
@@ -620,12 +635,22 @@ text = ["{callsign}, lämna vänteläget, flyg direkt {fix}."]
 pilot_readback = "Lämnar vänteläget, direkt {fix}, {callsign_short}."
 
 [[template]]
-id = "common.low_altitude"
-text = ["{callsign}, varning låg höjd, kontrollera höjden omedelbart, minsta höjd i ert område är {altitude}."]
+id = "common.hold_missed"
+text = ["{callsign}, ni gick inte in i vänteläget, väntan avbruten, flyg direkt {fix}."]
+pilot_readback = "Väntan avbruten, direkt {fix}, {callsign_short}."
 
 [[template]]
 id = "common.unable_direct_sequence"
 text = ["{callsign}, direkt inte möjligt på grund av sekvensen, räkna med det om cirka {minutes} minuter."]
+
+[[template]]
+id = "common.direct_deviations"
+text = ["{callsign}, klar direkt {fix}, avvikelser till vänster och höger om kursen godkända för vädret."]
+pilot_readback = "Direkt {fix}, avviker vid behov, {callsign_short}."
+
+[[template]]
+id = "common.unable_direct_airspace"
+text = ["{callsign}, direkt {fix} inte möjligt, restriktionsområde på den linjen, fortsätt på er rutt."]
 
 [[template]]
 id = "common.direct_now"
@@ -799,6 +824,36 @@ id = "ground.follow"
 text = ["{callsign}, lämna företräde åt {message}, följ sedan efter.", "{callsign}, följ {message}."]
 
 [[template]]
+id = "ground.continue_taxi"
+text = ["{callsign}, fortsätt taxning."]
+
+[[template]]
+id = "ground.traffic_holding"
+text = ["{callsign}, fortsätt taxning, {message} väntar på er."]
+
+[[template]]
+id = "ground.taxi_amended"
+text = ["{callsign}, ändrad färdväg, taxa via {taxi_route}."]
+pilot_readback = "Taxar via {taxi_route}, {callsign_short}."
+
+[[template]]
+id = "ground.traffic_pulling_in"
+text = ["{callsign}, håll position, {message} svänger in på en uppställningsplats för att låta er passera, fortsätt sedan taxning."]
+
+[[template]]
+id = "ground.traffic_pushing_back"
+text = ["{callsign}, håll position, {message} trycks tillbaka ur er väg, fortsätt sedan taxning."]
+
+[[template]]
+id = "ground.traffic_rerouting"
+text = ["{callsign}, fortsätt taxning, {message} tar en annan väg."]
+
+[[template]]
+id = "ground.traffic_give_way"
+text = ["{callsign}, håll position, korsande trafik framför er."]
+pilot_readback = "Håller position, {callsign_short}."
+
+[[template]]
 id = "ground.cross_behind"
 text = ["{callsign}, bakom {message}, korsa bana {runway} bakom."]
 pilot_readback = "Bakom den landande trafiken, korsar bana {runway} bakom, {callsign_short}."
@@ -841,6 +896,21 @@ text = ["{callsign}, bana {runway}, klar för start."]
 pilot_readback = "Bana {runway}, klar för start, {callsign_short}."
 
 [[template]]
+id = "tower.takeoff_heading"
+text = ["{callsign}, bana {runway}, flyg kurs {heading}, klar för start."]
+pilot_readback = "Kurs {heading}, bana {runway}, klar för start, {callsign_short}."
+
+[[template]]
+id = "tower.takeoff_backtrack"
+text = ["{callsign}, backtrack, bana {runway}, klar för start."]
+pilot_readback = "Backtrack, bana {runway}, klar för start, {callsign_short}."
+
+[[template]]
+id = "tower.luaw_backtrack"
+text = ["{callsign}, backtrack, kör upp på bana {runway} och vänta."]
+pilot_readback = "Backtrack, kör upp på bana {runway} och väntar, {callsign_short}."
+
+[[template]]
 id = "tower.luaw"
 text = ["{callsign}, kör upp på bana {runway} och vänta.", "{callsign}, bana {runway}, kör upp och vänta."]
 pilot_readback = "Kör upp på bana {runway} och väntar, {callsign_short}."
@@ -849,6 +919,11 @@ pilot_readback = "Kör upp på bana {runway} och väntar, {callsign_short}."
 id = "tower.hold_short_traffic"
 text = ["{callsign}, håll före bana {hold_short}, {message}."]
 pilot_readback = "Håller före bana {hold_short}, {callsign_short}."
+
+[[template]]
+id = "tower.hold_short_number"
+text = ["{callsign}, håll före bana {hold_short}, nummer {message} för avgång."]
+pilot_readback = "Håller före bana {hold_short}, nummer {message}, {callsign_short}."
 
 [[template]]
 id = "tower.handoff_departure"
@@ -901,6 +976,21 @@ pilot_readback = "Går om, banans kurs, stiger till {altitude}, {station} {frequ
 id = "tower.go_around_traffic"
 text = ["{callsign}, gör om, trafik på banan, flyg banans kurs, stig till {altitude}."]
 pilot_readback = "Går om, banans kurs, stiger till {altitude}, {callsign_short}."
+
+[[template]]
+id = "tower.go_around_climb_contact"
+text = ["{callsign}, trafik på banan, flyg banans kurs, stig till {altitude}, kontakta {station} {frequency}."]
+pilot_readback = "Banans kurs, stiger till {altitude}, {station} {frequency}, {callsign_short}."
+
+[[template]]
+id = "tower.go_around_now"
+text = ["{callsign}, gör om."]
+pilot_readback = "Går om, {callsign_short}."
+
+[[template]]
+id = "tower.go_around_climb"
+text = ["{callsign}, trafik på banan, flyg banans kurs, stig till {altitude}."]
+pilot_readback = "Banans kurs, stiger till {altitude}, {callsign_short}."
 
 [[template]]
 id = "tower.sequence"
@@ -1039,6 +1129,7 @@ pilot_readback = "Genomflygning godkänd, på eller under {altitude}, wilco, {ca
 [fragments]
 cross_fix = "passera {fix}"
 cross_fix_altitude = "passera {fix} på {altitude}"
+backtrack_lead = "backtrack bana {runway}"
 hold_fix = "vänteläge över {fix}"
 altitude = "bibehåll {altitude}"
 cruise = "räkna med {cruise}"
@@ -1071,3 +1162,98 @@ landing_traffic = "landande trafik"
 traffic_final = "trafik på {distance} mil final"
 rejected_vacate = "uppfattat, lämna banan via {exit} när möjligt, rapportera redo för avgång"
 rejected_vacate_runway = "uppfattat, lämna banan när möjligt, rapportera redo för avgång"
+
+[[template]]
+id = "common.diversion_cancelled"
+text = ["{callsign}, uppfattat, omdirigering avbruten, flyg direkt {destination}, behåll {altitude}."]
+pilot_readback = "Omdirigering avbruten, direkt {destination}, behåller {altitude}, {callsign_short}."
+
+[[template]]
+id = "ground.taxi_deice"
+text = ["{callsign}, taxa till avisningsplattan via {taxi_route}, rapportera avisning klar."]
+pilot_readback = "Taxar till avisningsplattan via {taxi_route}, {callsign_short}."
+
+[[template]]
+id = "ground.taxi_deice_hold_short"
+text = ["{callsign}, taxa till avisningsplattan via {taxi_route}, håll före bana {hold_short}."]
+pilot_readback = "Taxar till avisningsplattan via {taxi_route}, håller före bana {hold_short}, {callsign_short}."
+
+[[template]]
+id = "ground.taxi_deice_direct"
+text = ["{callsign}, taxa till avisningsplattan, rapportera avisning klar."]
+pilot_readback = "Taxar till avisningsplattan, {callsign_short}."
+
+[[template]]
+id = "common.released"
+text = ["{callsign}, klar för avgång, bana {runway}, rapportera i luften."]
+pilot_readback = "Klar för avgång, bana {runway}, rapporterar i luften, {callsign_short}."
+
+[[template]]
+id = "vfr.special_vfr_enter"
+text = ["{callsign}, klar in i kontrollzonen {destination}, special-VFR inte över {altitude}."]
+pilot_readback = "Klar in i kontrollzonen, special-VFR inte över {altitude}, {callsign_short}."
+
+[[template]]
+id = "vfr.special_vfr_leave"
+text = ["{callsign}, klar till zongränsen, special-VFR inte över {altitude}."]
+pilot_readback = "Klar till zongränsen, special-VFR inte över {altitude}, {callsign_short}."
+
+[[template]]
+id = "vfr.low_approach"
+text = ["{callsign}, bana {runway}, klar för låg passage."]
+pilot_readback = "Klar för låg passage bana {runway}, {callsign_short}."
+
+[[template]]
+id = "vfr.stop_and_go"
+text = ["{callsign}, bana {runway}, vind {wind}, klar för stop and go."]
+pilot_readback = "Klar för stop and go bana {runway}, {callsign_short}."
+
+[[template]]
+id = "vfr.follow"
+text = ["{callsign}, nummer två, följ {message} på final."]
+pilot_readback = "Nummer två, {callsign_short}."
+
+[[template]]
+id = "vfr.extend_downwind"
+text = ["{callsign}, förläng medvind, nummer två, nummer ett är en {message} på final."]
+pilot_readback = "Förlänger medvind, nummer två, {callsign_short}."
+
+[[template]]
+id = "vfr.orbit"
+text = ["{callsign}, för separation gör en hel varvsväng {turn}, trafik är en {message} på final."]
+pilot_readback = "Varvsväng {turn}, {callsign_short}."
+
+[[template]]
+id = "vfr.turn_base"
+text = ["{callsign}, sväng in på bas nu, bana {runway}."]
+pilot_readback = "Svänger in på bas, {callsign_short}."
+
+[[template]]
+id = "vfr.popup_ifr"
+text = ["{callsign}, klar till {destination} direkt, håll {altitude}, squawk {squawk}."]
+pilot_readback = "Klar till {destination} direkt, håller {altitude}, squawk {squawk}, {callsign_short}."
+
+[[template]]
+id = "vfr.service_ended"
+text = ["{callsign}, radartjänst avslutad, squawk 7000, frekvensbyte godkänt."]
+pilot_readback = "Squawk 7000, frekvensbyte godkänt, {callsign_short}."
+
+[[template]]
+id = "common.ifr_cancelled"
+text = ["{callsign}, uppfattat, IFR-flygning avbruten {time}."]
+pilot_readback = "IFR-flygning avbruten {time}, {callsign_short}."
+
+[[template]]
+id = "common.ifr_cancelled_terminated"
+text = ["{callsign}, uppfattat, IFR-flygning avbruten {time}, squawk 7000, frekvensbyte godkänt."]
+pilot_readback = "Squawk 7000, frekvensbyte godkänt, {callsign_short}."
+
+[[template]]
+id = "common.flight_plan_closed"
+text = ["{callsign}, uppfattat, färdplanen avslutad."]
+pilot_readback = "Tack, {callsign_short}."
+
+[[template]]
+id = "vfr.enter_zone"
+text = ["{callsign}, klar in i kontrollzonen {destination} VFR, inte över {altitude}, rapportera flygplatsen i sikte."]
+pilot_readback = "Klar in i kontrollzonen VFR, inte över {altitude}, wilco, {callsign_short}."

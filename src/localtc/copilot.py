@@ -42,6 +42,8 @@ from localtc.sim_api import (
 
 CopilotMode = Literal["assist", "full"]
 QUIET_S = 4.0  # radio silence before the copilot starts a call of its own
+READY_AGAIN_S = 300.0  # "ready for departure" said: not said again for this long (tower has it)
+VACATED_WAIT_S = 120.0  # landed and handed to ground: its call waits this long at most for the runway to be left
 AFTER_PUSH_S = 45.0  # pushed back and stopped: this long (engines going) before "ready to taxi"
 STARTED_AT_GATE_S = 20.0  # started up at the gate without a push: this long after, "ready to taxi" all the same
 MAX_REPEATS = 2  # the same words twice in a row; a third time won't go better
@@ -94,7 +96,16 @@ class Note:
     kind = "note"
 
 
-Action = Say | Tune | Note
+@dataclass(frozen=True)
+class Aside:
+    """A word to the captain on the intercom about the radio: what the copilot will do, and when."""
+
+    t: float
+    text: str
+    kind = "aside"
+
+
+Action = Say | Tune | Note | Aside
 
 
 @dataclass(order=True)
@@ -201,6 +212,14 @@ class CallWords:
         return f"{f.station}, {self._callsign()}{way}, ready to taxi" + self._with_atis(self.engine.state.flight.origin)
 
     def _ready_for_departure(self, f: Facility) -> str:
+        # Said once, whichever way it came (the check-in on tower's frequency, or at the hold line): Kennedy heard it at
+        # the check-in, then again 20 s later at the line, after "hold short, traffic landing" ("why did he ask again?").
+        self._done.add("departure")
+        said = self._ready_words_for(f)
+        self._ready_words.add(said)
+        return said
+
+    def _ready_words_for(self, f: Facility) -> str:
         runway = self.engine.state.assignments.departure_runway
         if not self._vfr() and (own := self._own("ready" if runway else "ready_no_runway", f, runway=runway or "")):
             return own
@@ -288,6 +307,8 @@ class Copilot(CallWords):
         self._answered: set[tuple[str, float]] = set()  # (instruction id, ATC transmission time) read back
         self._evaluated: dict[str, ReadbackEvaluated] = {}  # how ATC judged the last readback of each instruction
         self._done: set[str] = set()  # one-shot calls already made
+        self._ready_words: set[str] = set()  # "ready for departure" as worded, whichever way it was queued ...
+        self._ready_said_t = -math.inf  # ... and when it was last said
         self._last_said = ""
         self._last_said_t = -1e9
         self._repeats = 0
@@ -305,6 +326,7 @@ class Copilot(CallWords):
         self._joined_called: Facility | None = None  # LocalTC started in the air: the controller already called
         self._alts: list[tuple[float, float]] = []  # the last TREND_S of altitude: climbing or descending, overall
         self._when_established: tuple[Facility, float] | None = None  # "contact tower when established": who, since when
+        self._asides: list[Aside] = []  # words to the captain on the intercom, due now
         self._vfr_away = False  # a VFR flight has been out of its airport's zone (coming back in is the inbound call)
         self._started_t = self._t  # this flight's start, as the copilot saw it
 
@@ -350,7 +372,8 @@ class Copilot(CallWords):
     def due(self, t: float) -> list[Action]:
         """Actions whose time has come; call after every event."""
         self._t = max(self._t, t)
-        out: list[Action] = []
+        out: list[Action] = [*self._asides]
+        self._asides.clear()
         if getattr(self.engine, "online_muted", False):
             self._queue.clear()  # COM1 on an online network's controller: the pilot talks to them, not the copilot
             return out
@@ -449,8 +472,12 @@ class Copilot(CallWords):
         if handoff is not None and "frequency" in issued.slots and handoff.matches(float(issued.slots["frequency"])):
             if self._on_establishing(pending.instruction_id):
                 # "... contact Zurich Tower when established": tower is called on the localiser, not straight after the
-                # readback at 11,000 feet, 30 miles out.
+                # readback at 11,000 feet, 30 miles out. Said, so the wait isn't taken for forgetting ("why isn't
+                # copilot switching", on Dubai's downwind).
                 self._when_established = (handoff, tx.t)
+                if self.mode == "full" and not getattr(self.engine, "radio_language", ""):
+                    self._asides.append(Aside(readback.due + len(readback.text) * SPEECH_S_PER_CHAR + 1.0,
+                                              f"I'll go over to {handoff.station} once we're established."))
                 return
             said = readback.due + len(readback.text) * SPEECH_S_PER_CHAR
             tune = self._push("tune", tx.t, facility=handoff, after=said, pause=self._rng.uniform(*TUNE_AFTER_S))
@@ -535,7 +562,11 @@ class Copilot(CallWords):
             # Pushed back: taxi once the engines are going and the crew has had a minute after the tug let go (the
             # after-start flow), not while still being pushed.
             started = self._engines is None or self._engines > 0
-            ready = not self._lights_known or (pushed and started and t - (self._pushed_t or t) >= AFTER_PUSH_S)
+            # The push asked for and approved, not done yet: the taxi waits for it, however the stand looks (Paris's
+            # K32 isn't a "gate" in the sim, and "ready to taxi" went out seven seconds after "push back approved").
+            push_pending = "pushback" in st.clearances and not pushed
+            ready = (not self._lights_known and not push_pending) \
+                or (pushed and started and t - (self._pushed_t or t) >= AFTER_PUSH_S)
             if self._vfr() and not (self._needs_pushback() and "pushback" not in st.clearances and not pushed):
                 # No clearance to wait for first: the taxi call once the engine's going (the beacon on with it), or asked
                 # for, not the moment LocalTC connects to a light aircraft with its lights left on. (Nothing to tell by:
@@ -546,6 +577,12 @@ class Copilot(CallWords):
             elif self._needs_pushback() and "pushback" not in st.clearances and not pushed:
                 if ready or self._beacon or self.deck.take_want("pushback", t):
                     self._call_once("pushback", engine.facility("ground"), t, self._pushback_request)
+            elif push_pending:
+                # (The captain's own word: as asked. The engines going a while with the push never seen: the sim
+                # didn't show one, as at Montreal's W5.)
+                if self.deck.take_want("taxi", t) or (self._engines and self._engines_on_t is not None
+                                                      and t - self._engines_on_t >= STARTED_AT_GATE_S):
+                    self._call_once("taxi", engine.facility("ground"), t, self._taxi_request)
             elif (wanted := self.deck.take_want("taxi", t)) or not (self._needs_pushback() and not pushed) \
                     or (self._engines and self._engines_on_t is not None and t - self._engines_on_t >= STARTED_AT_GATE_S) \
                     or not self._lights_known:  # (nothing to tell a push by: as before)
@@ -564,6 +601,8 @@ class Copilot(CallWords):
             if [r for r in engine._crossings if r not in engine._crossed] \
                     or not engine._at_departure_runway(st.assignments.departure_runway or ""):
                 return  # at a runway to cross on the way (Pueblo's 35, on the way to 08R): not ready for departure there
+            if engine.departures_ahead(st.assignments.departure_runway or ""):
+                return  # others in the line in front: ready once first in it, not "holding short" from three back
             self._call_once("departure", engine.facility("tower"), t, self._ready_for_departure)
         elif self._vfr() and st.aircraft is not None and not st.aircraft.on_ground:
             self._vfr_calls(t, st.aircraft)
@@ -589,7 +628,8 @@ class Copilot(CallWords):
             # In the pattern ("enter left downwind, report midfield", or closed traffic): the downwind report, once a
             # circuit, which is what the landing clearance waits for.
             if (side := self._on_downwind(geo, own)) is not None:
-                option = {"touch_and_go": ", touch and go", "option": ", for the option", "full_stop": ", full stop"}.get(
+                option = {"touch_and_go": ", touch and go", "option": ", for the option", "full_stop": ", full stop",
+                          "stop_and_go": ", stop and go", "low_approach": ", low approach"}.get(
                     getattr(vfr, "option", None) or "", "")
                 self._call_once(f"downwind_{getattr(vfr, 'circuits', 0)}", tower, t,
                                 lambda f: f"{f.station}, {self._callsign()}, {side} downwind runway {runway}{option}")
@@ -645,6 +685,7 @@ class Copilot(CallWords):
             self._call_once("taxi", engine.facility("ground"), t, self._taxi_request)
         elif self.deck.take_want("departure", t) and not ({"takeoff", "line_up"} & st.clearances.keys()):
             self._done.discard("departure")
+            self._ready_said_t = -math.inf  # (the captain's asked: said again)
             self._call_once("departure", engine.facility("tower"), t, self._ready_for_departure)
         elif self.deck.take_want("go_around", t) and st.comms.tuned is not None:
             self._push("say", t, text=self._own("going_around", st.comms.tuned) or
@@ -843,6 +884,15 @@ class Copilot(CallWords):
                 # said "no answer" and went back to departure). Back to a controller left earlier (Boston, then New
                 # York again) is a new check-in: it was skipped, and the flight sat unannounced for six hours.
                 return self._skip(item, t, f"{item.facility.station} heard us already")
+            own = st.aircraft
+            if item.facility.controller == "ground" and getattr(self.engine, "_landed", False) and own is not None \
+                    and own.on_ground and (own.on_runway or getattr(getattr(getattr(self.engine, "tracker", None), "context", None), "on_runway", False)) \
+                    and t - item.created < VACATED_WAIT_S:
+                # Landed: "clear of runway 07R" once it is, not rolling down it at 39 knots.
+                item.due = t + 2.0
+                self._queue.append(item)
+                self._queue.sort()
+                return []
             text = self._checkin_text(item.facility, st.aircraft) or ""
             if item.item is not None:
                 item.item.text = text
@@ -851,9 +901,10 @@ class Copilot(CallWords):
             if item.tries >= 2:
                 # The frequency didn't change: the captain is told on the intercom (crew.pm), and nothing's said
                 # on a frequency nobody there is listening to.
-                self.deck.note("tune_failed", t, f"COM1 didn't change to {item.facility.station} "
+                com = f"COM{st.aircraft.tx_radio if st.aircraft is not None else 1}"
+                self.deck.note("tune_failed", t, f"{com} didn't change to {item.facility.station} "
                                                  f"{speech.frequency_display(item.facility.mhz)}", action=item.facility.station)
-                return [Note(t, f"COM1 never reached {item.facility.station} {item.facility.mhz:.3f}; skipped: {text}")]
+                return [Note(t, f"{com} never reached {item.facility.station} {item.facility.mhz:.3f}; skipped: {text}")]
             item.tries += 1
             item.due = t + 2.0
             self._queue.append(item)
@@ -861,6 +912,10 @@ class Copilot(CallWords):
             return [Tune(t, item.facility.mhz)] if item.tries == 2 else []
         if not text:
             return []
+        if text in self._ready_words or item.once == "departure":
+            if t - self._ready_said_t < READY_AGAIN_S:
+                return self._skip(item, t, "ready for departure said already")  # (queued twice: at tower, at the line)
+            self._ready_said_t = t
         if item.item is not None and item.kind == "say" and (why := self.deck.check(item.item, t)) is not None:
             if why in HELD:
                 item.due = t + 1.0

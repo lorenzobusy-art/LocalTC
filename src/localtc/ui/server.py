@@ -109,6 +109,10 @@ class AppServer:
                     return
                 method, target, headers, body = request
                 path, _, query = target.partition("?")
+                if self.refuses(method, path, headers):
+                    _write_response(writer, 404, "text/plain", b"not found", keep_alive=False)
+                    await writer.drain()
+                    return
                 if path == "/api/events":
                     await self._events(writer)
                     return
@@ -121,6 +125,10 @@ class AppServer:
             log.exception("App server request failed")
         finally:
             writer.close()
+
+    def refuses(self, method: str, path: str, headers: dict[str, str]) -> bool:
+        """A request this server won't take at all (the tablet remote's: ui/tablet.py)."""
+        return False
 
     async def _respond(self, method: str, path: str, query: str, body: bytes) -> tuple[int, str, bytes]:
         if path.startswith("/api/"):

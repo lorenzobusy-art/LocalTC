@@ -165,6 +165,10 @@ id = "approach.sequence"
 text = ["{callsign}, 你是{message}。", "{callsign}, {message}, 雷达引导是为了排序。"]
 
 [[template]]
+id = "approach.sequence_again"
+text = ["{callsign}, 你现在是{message}。"]
+
+[[template]]
 id = "approach.extend_downwind"
 text = ["{callsign}, 延长三边, {message}, 我会通知你转四边。"]
 
@@ -274,6 +278,11 @@ id = "center.off_course"
 text = ["{callsign}, 我看到你偏离航路{distance}海里, 请说明意图。", "{callsign}, 你似乎偏离航路{distance}海里, 请检查导航。"]
 
 [[template]]
+id = "center.offer_direct"
+text = ["{callsign}, 可以直飞{fix}, 能节省约{distance}海里, 如需要请告知。",
+        "{callsign}, 可以给你直飞{fix}, 缩短约{distance}海里, 需要吗？"]
+
+[[template]]
 id = "center.advise_direct"
 text = ["{callsign}, 可以直飞{fix}时报告。"]
 
@@ -329,6 +338,10 @@ pilot_readback = "{station}{frequency}, {callsign_short}。"
 id = "clearance.standby"
 text = ["{callsign}, 正在申请放行, 稍等。", "{callsign}, 稍等, 放行马上就好。"]
 
+[[template]]
+id = "clearance.standby_number"
+text = ["{callsign}, 您是第{message}个放行, 稍等。"]
+
 # --- common -------------------------------------------------------------------------------------------------------
 
 [[template]]
@@ -358,14 +371,6 @@ text = ["{callsign}, 恢复正常速度。"]
 [[template]]
 id = "common.turn_for_traffic"
 text = ["{callsign}, 因为活动{message}。"]
-
-[[template]]
-id = "common.terrain_caution"
-text = ["{callsign}, 注意, 山区地形, 你所在区域的最低高度是{altitude}。"]
-
-[[template]]
-id = "common.unable_terrain"
-text = ["{callsign}, 不能, 地形, 你所在区域的最低高度是{altitude}。"]
 
 [[template]]
 id = "common.traffic_gone"
@@ -570,8 +575,18 @@ text = ["{callsign}, {turn}转航向{heading}, 雷达引导去{destination}, {di
 pilot_readback = "{turn}转航向{heading}, 下降到{altitude}保持, 雷达引导去{destination}, {callsign_short}。"
 
 [[template]]
+id = "common.divert_quiet"
+text = ["{callsign}, {turn}转航向{heading}, 雷达引导去{destination}, {distance}海里, 自行决定下降, 保持{altitude}, 预计跑道{runway}。"]
+pilot_readback = "{turn}转航向{heading}, 下降到{altitude}保持, 雷达引导去{destination}, {callsign_short}。"
+
+[[template]]
 id = "common.divert_level"
 text = ["{callsign}, {turn}转航向{heading}, 雷达引导去{destination}, {distance}海里, 保持{altitude}, 预计跑道{runway}, 救援设备会待命。"]
+pilot_readback = "{turn}转航向{heading}, 保持{altitude}, 雷达引导去{destination}, {callsign_short}。"
+
+[[template]]
+id = "common.divert_level_quiet"
+text = ["{callsign}, {turn}转航向{heading}, 雷达引导去{destination}, {distance}海里, 保持{altitude}, 预计跑道{runway}。"]
 pilot_readback = "{turn}转航向{heading}, 保持{altitude}, 雷达引导去{destination}, {callsign_short}。"
 
 [[template]]
@@ -617,12 +632,22 @@ text = ["{callsign}, 退出等待, 直飞{fix}。"]
 pilot_readback = "退出等待, 直飞{fix}, {callsign_short}。"
 
 [[template]]
-id = "common.low_altitude"
-text = ["{callsign}, 低高度警告, 立即检查高度, 你所在区域的最低高度是{altitude}。"]
+id = "common.hold_missed"
+text = ["{callsign}, 你没有进入等待, 取消等待, 直飞{fix}。"]
+pilot_readback = "取消等待, 直飞{fix}, {callsign_short}。"
 
 [[template]]
 id = "common.unable_direct_sequence"
 text = ["{callsign}, 因为排序不能直飞, 预计大约{minutes}分钟后。"]
+
+[[template]]
+id = "common.direct_deviations"
+text = ["{callsign}, 可以直飞{fix}, 因天气同意航路左右偏置。"]
+pilot_readback = "直飞{fix}, 按需绕飞, {callsign_short}。"
+
+[[template]]
+id = "common.unable_direct_airspace"
+text = ["{callsign}, 不能直飞{fix}, 该航线上有限制空域, 继续按原航路飞行。"]
 
 [[template]]
 id = "common.direct_now"
@@ -795,6 +820,36 @@ id = "ground.follow"
 text = ["{callsign}, 避让{message}, 然后跟随它。", "{callsign}, 跟随{message}。"]
 
 [[template]]
+id = "ground.continue_taxi"
+text = ["{callsign}, 继续滑行。"]
+
+[[template]]
+id = "ground.traffic_holding"
+text = ["{callsign}, 继续滑行, {message}在等你。"]
+
+[[template]]
+id = "ground.taxi_amended"
+text = ["{callsign}, 滑行路线更改, 经{taxi_route}滑行。"]
+pilot_readback = "经{taxi_route}滑行, {callsign_short}。"
+
+[[template]]
+id = "ground.traffic_pulling_in"
+text = ["{callsign}, 原地等待, {message}正在滑入机位为你让路, 然后继续滑行。"]
+
+[[template]]
+id = "ground.traffic_pushing_back"
+text = ["{callsign}, 原地等待, {message}正被推出你的路线, 然后继续滑行。"]
+
+[[template]]
+id = "ground.traffic_rerouting"
+text = ["{callsign}, 继续滑行, {message}改走其他路线。"]
+
+[[template]]
+id = "ground.traffic_give_way"
+text = ["{callsign}, 原地等待, 前方有交叉活动。"]
+pilot_readback = "原地等待, {callsign_short}。"
+
+[[template]]
 id = "ground.cross_behind"
 text = ["{callsign}, 在{message}后面, 穿越跑道{runway}。"]
 pilot_readback = "在落地飞机后面, 穿越跑道{runway}, {callsign_short}。"
@@ -837,6 +892,21 @@ text = ["{callsign}, 跑道{runway}, 可以起飞。"]
 pilot_readback = "跑道{runway}, 可以起飞, {callsign_short}。"
 
 [[template]]
+id = "tower.takeoff_heading"
+text = ["{callsign}, 跑道{runway}, 飞航向{heading}, 可以起飞。"]
+pilot_readback = "航向{heading}, 跑道{runway}, 可以起飞, {callsign_short}。"
+
+[[template]]
+id = "tower.takeoff_backtrack"
+text = ["{callsign}, 沿跑道{runway}反向滑行, 可以起飞。"]
+pilot_readback = "沿跑道{runway}反向滑行, 可以起飞, {callsign_short}。"
+
+[[template]]
+id = "tower.luaw_backtrack"
+text = ["{callsign}, 沿跑道{runway}反向滑行, 进跑道等待。"]
+pilot_readback = "沿跑道{runway}反向滑行, 进跑道等待, {callsign_short}。"
+
+[[template]]
 id = "tower.luaw"
 text = ["{callsign}, 跑道{runway}进跑道等待。"]
 pilot_readback = "跑道{runway}进跑道等待, {callsign_short}。"
@@ -845,6 +915,11 @@ pilot_readback = "跑道{runway}进跑道等待, {callsign_short}。"
 id = "tower.hold_short_traffic"
 text = ["{callsign}, 跑道{hold_short}外等待, {message}。"]
 pilot_readback = "跑道{hold_short}外等待, {callsign_short}。"
+
+[[template]]
+id = "tower.hold_short_number"
+text = ["{callsign}, 跑道{hold_short}外等待, 你是第{message}个起飞。"]
+pilot_readback = "跑道{hold_short}外等待, 第{message}个, {callsign_short}。"
 
 [[template]]
 id = "tower.handoff_departure"
@@ -897,6 +972,21 @@ pilot_readback = "复飞, 跑道航向, 上升到{altitude}保持, {station}{fre
 id = "tower.go_around_traffic"
 text = ["{callsign}, 复飞, 跑道上有飞机, 保持跑道航向, 上升到{altitude}保持。"]
 pilot_readback = "复飞, 跑道航向, 上升到{altitude}保持, {callsign_short}。"
+
+[[template]]
+id = "tower.go_around_climb_contact"
+text = ["{callsign}, 跑道上有飞机, 保持跑道航向, 上升到{altitude}保持, 联系{station}{frequency}。"]
+pilot_readback = "跑道航向, 上升到{altitude}保持, {station}{frequency}, {callsign_short}。"
+
+[[template]]
+id = "tower.go_around_now"
+text = ["{callsign}, 复飞。"]
+pilot_readback = "复飞, {callsign_short}。"
+
+[[template]]
+id = "tower.go_around_climb"
+text = ["{callsign}, 跑道上有飞机, 保持跑道航向, 上升到{altitude}保持。"]
+pilot_readback = "跑道航向, 上升到{altitude}保持, {callsign_short}。"
 
 [[template]]
 id = "tower.sequence"
@@ -1035,6 +1125,7 @@ pilot_readback = "同意穿越, {altitude}或以下, wilco, {callsign_short}。"
 [fragments]
 cross_fix = "过{fix}"
 cross_fix_altitude = "{altitude}过{fix}"
+backtrack_lead = "沿跑道{runway}反向滑行"
 hold_fix = "在{fix}上空等待"
 altitude = "保持{altitude}"
 cruise = "预计{cruise}"
@@ -1067,3 +1158,98 @@ landing_traffic = "落地飞机"
 traffic_final = "五边{distance}海里有飞机"
 rejected_vacate = "收到, 可以时从{exit}脱离跑道, 准备好起飞报告"
 rejected_vacate_runway = "收到, 可以时脱离跑道, 准备好起飞报告"
+
+[[template]]
+id = "common.diversion_cancelled"
+text = ["{callsign}, 收到, 备降取消, 直飞{destination}, 保持{altitude}。"]
+pilot_readback = "备降取消, 直飞{destination}, 保持{altitude}, {callsign_short}。"
+
+[[template]]
+id = "ground.taxi_deice"
+text = ["{callsign}, 经由{taxi_route}滑行到除冰坪, 除冰完毕报告。"]
+pilot_readback = "经由{taxi_route}滑行到除冰坪, {callsign_short}。"
+
+[[template]]
+id = "ground.taxi_deice_hold_short"
+text = ["{callsign}, 经由{taxi_route}滑行到除冰坪, 跑道{hold_short}外等待。"]
+pilot_readback = "经由{taxi_route}滑行到除冰坪, 跑道{hold_short}外等待, {callsign_short}。"
+
+[[template]]
+id = "ground.taxi_deice_direct"
+text = ["{callsign}, 滑行到除冰坪, 除冰完毕报告。"]
+pilot_readback = "滑行到除冰坪, {callsign_short}。"
+
+[[template]]
+id = "common.released"
+text = ["{callsign}, 可以离场, 跑道{runway}, 起飞后报告。"]
+pilot_readback = "可以离场, 跑道{runway}, 起飞后报告, {callsign_short}。"
+
+[[template]]
+id = "vfr.special_vfr_enter"
+text = ["{callsign}, 可以进入{destination}管制地带, 特殊目视飞行, 高度不高于{altitude}。"]
+pilot_readback = "可以进入管制地带, 特殊目视飞行不高于{altitude}, {callsign_short}。"
+
+[[template]]
+id = "vfr.special_vfr_leave"
+text = ["{callsign}, 可以飞至管制地带边界, 特殊目视飞行, 高度不高于{altitude}。"]
+pilot_readback = "可以飞至管制地带边界, 特殊目视飞行不高于{altitude}, {callsign_short}。"
+
+[[template]]
+id = "vfr.low_approach"
+text = ["{callsign}, 跑道{runway}, 可以低空通场。"]
+pilot_readback = "可以低空通场, 跑道{runway}, {callsign_short}。"
+
+[[template]]
+id = "vfr.stop_and_go"
+text = ["{callsign}, 跑道{runway}, 风{wind}, 可以停住再起飞。"]
+pilot_readback = "可以停住再起飞, 跑道{runway}, {callsign_short}。"
+
+[[template]]
+id = "vfr.follow"
+text = ["{callsign}, 你是第二个, 跟随五边上的{message}。"]
+pilot_readback = "第二个, {callsign_short}。"
+
+[[template]]
+id = "vfr.extend_downwind"
+text = ["{callsign}, 延长三边, 你是第二个, 第一个是五边上的{message}。"]
+pilot_readback = "延长三边, 第二个, {callsign_short}。"
+
+[[template]]
+id = "vfr.orbit"
+text = ["{callsign}, 为了间隔向{turn}盘旋一圈, 活动是五边上的{message}。"]
+pilot_readback = "向{turn}盘旋一圈, {callsign_short}。"
+
+[[template]]
+id = "vfr.turn_base"
+text = ["{callsign}, 现在转四边, 跑道{runway}。"]
+pilot_readback = "转四边, {callsign_short}。"
+
+[[template]]
+id = "vfr.popup_ifr"
+text = ["{callsign}, 可以直飞{destination}, 保持{altitude}, 应答机{squawk}。"]
+pilot_readback = "直飞{destination}, 保持{altitude}, 应答机{squawk}, {callsign_short}。"
+
+[[template]]
+id = "vfr.service_ended"
+text = ["{callsign}, 雷达服务终止, 应答机7000, 可以转换频率。"]
+pilot_readback = "应答机7000, 可以转换频率, {callsign_short}。"
+
+[[template]]
+id = "common.ifr_cancelled"
+text = ["{callsign}, 收到, 仪表飞行在{time}取消。"]
+pilot_readback = "仪表飞行在{time}取消, {callsign_short}。"
+
+[[template]]
+id = "common.ifr_cancelled_terminated"
+text = ["{callsign}, 收到, 仪表飞行在{time}取消, 应答机7000, 可以转换频率。"]
+pilot_readback = "应答机7000, 可以转换频率, {callsign_short}。"
+
+[[template]]
+id = "common.flight_plan_closed"
+text = ["{callsign}, 收到, 飞行计划已关闭。"]
+pilot_readback = "谢谢, {callsign_short}。"
+
+[[template]]
+id = "vfr.enter_zone"
+text = ["{callsign}, 可以目视飞行进入{destination}管制地带, 高度不高于{altitude}, 看到机场报告。"]
+pilot_readback = "可以目视进入管制地带, 不高于{altitude}, 照办, {callsign_short}。"

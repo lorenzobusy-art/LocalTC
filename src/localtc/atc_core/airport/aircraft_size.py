@@ -21,7 +21,7 @@ WINGSPAN_M: dict[str, float] = {
     "B772": 60.9, "B77L": 64.8, "B77W": 64.8, "B778": 64.8, "B779": 64.8, "B788": 60.1, "B789": 60.1, "B78X": 60.1,
     "C17": 51.8, "MD11": 51.7, "DC10": 50.4, "MD82": 32.9, "MD83": 32.9, "MD88": 32.9, "MD90": 32.9,
     # Regional and turboprops
-    "E170": 26.0, "E75L": 26.0, "E75S": 26.0, "E190": 28.7, "E195": 28.7, "E290": 33.7, "E295": 35.1,
+    "E170": 26.0, "E175": 26.0, "E75L": 26.0, "E75S": 26.0, "E190": 28.7, "E195": 28.7, "E290": 33.7, "E295": 35.1,
     "CRJ2": 21.2, "CRJ7": 23.2, "CRJ9": 24.9, "CRJX": 26.2, "DH8A": 25.9, "DH8C": 27.4, "DH8D": 28.4,
     "AT43": 24.6, "AT45": 24.6, "AT72": 27.1, "AT75": 27.1, "AT76": 27.1, "SF34": 21.4, "SB20": 24.8,
     "F70": 28.1, "F100": 28.1, "RJ85": 26.3, "B461": 26.3, "SU95": 27.8, "C919": 35.8, "ARJ": 27.3,
@@ -30,7 +30,7 @@ WINGSPAN_M: dict[str, float] = {
     "DA42": 13.4, "DA62": 14.6, "BE20": 16.6, "BE36": 10.2, "BE58": 11.5, "PC12": 16.3, "TBM9": 12.8, "TBM8": 12.8,
     "C25A": 15.5, "C25B": 15.5, "C510": 13.2, "C56X": 17.2, "C680": 19.4, "C700": 22.0, "CL30": 19.5, "CL35": 21.0,
     "CL60": 19.6, "GLEX": 28.6, "GL7T": 31.7, "GLF5": 28.5, "GLF6": 30.4, "F900": 19.3, "FA7X": 26.2, "FA8X": 26.3,
-    "E55P": 16.2, "E50P": 12.3, "HDJT": 12.1, "LJ45": 14.6, "LJ75": 15.5, "SF50": 11.8,
+    "E55P": 16.2, "E50P": 12.3, "E545": 20.3, "E550": 20.3, "C750": 19.4, "HDJT": 12.1, "LJ45": 14.6, "LJ75": 15.5, "SF50": 11.8,
 }
 # A type not listed, by its family (the A330s, the 777s).
 FAMILY_M = {"A33": 60.3, "A34": 63.5, "A35": 64.8, "A38": 79.8, "A32": 35.8, "A31": 35.8, "B73": 35.8, "B74": 64.4,
@@ -42,8 +42,14 @@ TITLE_TYPES = ((r"A330-?9|A339", "A339"), (r"A330-?8|A338", "A338"), (r"A330-?3|
                (r"A321|A21N", "A321"), (r"A320|A20N", "A320"), (r"A319|A19N", "A319"), (r"A220|BCS", "BCS3"),
                (r"777-?3|77W", "B77W"), (r"777-?2|77L", "B77L"), (r"777-?[89]", "B779"), (r"787-?10|78X", "B78X"),
                (r"787", "B789"), (r"747-?8", "B748"), (r"747", "B744"), (r"737 ?MAX|B3[789]M", "B38M"), (r"737", "B738"),
-               (r"757", "B752"), (r"767", "B763"), (r"MD-?11", "MD11"), (r"E-?1[79]\d|EMB", "E190"),
+               (r"757", "B752"), (r"767", "B763"), (r"777", "B772"), (r"MD-?11", "MD11"), (r"A330|A33\d", "A333"),
+               (r"E-?17[05]", "E170"), (r"E-?1[79]\d|EMB", "E190"), (r"PHENOM ?100", "E50P"), (r"PHENOM", "E55P"),
+               (r"PRAETOR ?500", "E545"), (r"PRAETOR|LEGACY", "E550"), (r"CITATION ?X|C750", "C750"),
+               (r"KING ?AIR", "BE20"), (r"CARAVAN", "C208"),
                (r"CRJ", "CRJ9"), (r"ATR", "AT76"), (r"DASH ?8|Q400|DH8", "DH8D"), (r"172", "C172"), (r"208", "C208"))
+# A designator among a model's words ("FSLTL_FAIB_B738_AAL-American", "FSLTL_TFS_B77L_UAE"): FSLTL's titles carry it.
+TOKEN = re.compile(r"[A-Z0-9]+")
+DESIGNATOR_LIKE = re.compile(r"[A-Z]{1,2}\d{1,3}[A-Z0-9]?")
 
 # ICAO Annex 14: the code letter by wingspan, and the taxiway width each needs.
 CODE_LETTERS = ((15.0, "A"), (24.0, "B"), (36.0, "C"), (52.0, "D"), (65.0, "E"), (80.0, "F"))
@@ -57,9 +63,16 @@ def designator(text: str) -> str:
         return word
     if (bare := re.sub(r"[^A-Z0-9]+$", "", word)) in WINGSPAN_M:
         return bare  # the sim's "C680+" (the Latitude's model name)
+    tokens = TOKEN.findall(word)
+    for token in tokens:
+        if token in WINGSPAN_M:
+            return token
     for pattern, code in TITLE_TYPES:
         if re.search(pattern, word):
             return code
+    for token in tokens:  # one of a family that's known ("B77F"), as it's written
+        if DESIGNATOR_LIKE.fullmatch(token) and token[:3] in FAMILY_M:
+            return token
     return ""
 
 
@@ -142,3 +155,26 @@ def departure_gap_s(leader: str, follower: str, base_s: float) -> float:
     if (follower or "")[:1].upper() == (leader or "")[:1].upper() and leader[:1].upper() == "H":
         gap = 90.0  # heavy behind heavy: the runway's pace with a little more
     return max(base_s, gap)
+
+
+# How high a type goes, for the levels other flights are given on the radio (a Ryanair 737 was climbed to FL410): the
+# turboprops in the mid twenties, the regional jets and narrowbodies in the high thirties, the widebodies above.
+TURBOPROPS = ("AT4", "AT7", "DH8", "SF3", "F50", "JS4", "B19", "PC1", "C20", "DHC", "SW4", "D22", "D32", "E12")
+REGIONAL_JETS = ("CRJ", "E13", "E14", "E17", "E19", "E29", "E75", "RJ8", "RJ1", "B46", "SU9", "AJ2")
+
+
+def ceiling_ft(aircraft_type: str) -> int:
+    """The highest level a type is usually flown at, in feet (41,000 when not known)."""
+    code = designator(aircraft_type) or (aircraft_type or "").strip().upper()
+    if not code:
+        return 41000
+    if code.startswith(TURBOPROPS):
+        return 25000
+    wake = wake_category(code)
+    if wake == "L":
+        return 17000
+    if wake in ("H", "J"):
+        return 41000
+    if code.startswith(REGIONAL_JETS):
+        return 37000
+    return 39000

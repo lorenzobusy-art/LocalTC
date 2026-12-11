@@ -1,4 +1,4 @@
-"""The app's logbook tab and the optional account (Quick Settings > Account).
+"""The app's logbook tab and the optional account (Settings > Account).
 
 The logbook works for everyone. The account calls only happen after the pilot signs in; until then this
 never contacts the server.
@@ -83,6 +83,7 @@ class PilotRoutes:
             (get, "account/sharing"): self.api_sharing,
             (post, "account/sharing"): self.api_set_sharing,
             (post, "account/sharing/stop"): self.api_stop_sharing,
+            (post, "account/name"): self.api_name,
         }
 
     # --- logbook ------------------------------------------------------------------------------------------------
@@ -165,7 +166,7 @@ class PilotRoutes:
 
     def _signed_in(self) -> None:
         if not self.account.signed_in:
-            raise HttpError(401, "Sign in to the account first (Quick Settings > Account).")
+            raise HttpError(401, "Sign in to the account first (Settings > Account).")
 
     async def api_share(self, args: dict) -> dict:
         """A public card for a flight: the page has already shown the pilot the card and the line it quotes."""
@@ -257,7 +258,8 @@ class PilotRoutes:
         return {"signed_in": a.signed_in, "email": a.email, "api_url": c.api_url, "dashboard": c.dashboard_url,
                 "sync": c.sync, "companion": c.companion, "companion_lan": c.companion_lan,
                 "companion_remote_map": c.companion_remote_map, "upload_replays": c.upload_replays, "stats": c.stats,
-                "last_sync": self.sync_state, "sharing": self.sharing_view()}
+                "last_sync": self.sync_state, "sharing": self.sharing_view(),
+                "display_name": getattr(a, "display_name", "") if a.signed_in else ""}
 
     # --- Live Flights: the public map of pilots who chose to share their flight (server/src/sky.ts) -----------------
 
@@ -296,6 +298,14 @@ class PilotRoutes:
             await self.sky_stop()
         self.publish("sharing", self.sharing_view())
         return self.sharing_view()
+
+    async def api_name(self, args: dict) -> dict:
+        """The pilot's name, set from the app's Account card: the account's too (the dashboard shows it)."""
+        name = " ".join(str(args.get("name") or "").split())[:40]
+        if not self.account.signed_in:
+            raise HttpError(409, "Not signed in.")
+        kept = await self._do(functools.partial(self.account.set_name, name))
+        return {"display_name": kept}
 
     async def api_stop_sharing(self, args: dict) -> dict:
         """Stop sharing: off the map now, and off for the flights after."""

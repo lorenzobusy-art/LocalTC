@@ -57,21 +57,37 @@ class Write:
     keys: dict[str, int] = field(default_factory=dict)
     release: int = 0
     clear: int = 0  # a keypad's key that rubs out a digit (CLR): pressed once a digit first, the code typed after
+    # A keypad on the aircraft's own input events instead of clickspots (the iniBuilds A330's transponder,
+    # "AIRLINER_TCAS_1"): each key's input event, and its CLR's
+    key_inputs: dict[str, str] = field(default_factory=dict)
+    clear_input: str = ""
     gap_s: float = 0.0  # between one click and the next (0: the usual): a slow keypad's
     # A switch to put somewhere first, when the value wants it ("fine" = an FCU altitude that isn't a whole thousand:
     # the 100/1,000 switch at 100): ``fine_var`` reads ``fine_value`` there, ``fine_codes`` put it there.
     fine_var: str = ""
     fine_value: float = 0.0
     fine_codes: tuple[int, ...] = ()
+    # ... or an input event set to ``fine_value`` for a value between thousands, to ``coarse_value`` for a whole
+    # thousand (the stock A320neo V2's AIRLINER_FCU_ALT_UNITS: 3,500 couldn't be set with the knob in thousands)
+    fine_input: str = ""
+    coarse_value: float = 1.0
 
     @property
     def clicks(self) -> bool:
-        return bool(self.click_up or self.click_down or self.knobs or self.press or self.keys)
+        return bool(self.click_up or self.click_down or self.knobs or self.press or self.keys or self.key_inputs)
 
 
 # A reading of the aircraft's own variables, for a field of the sim's state ("L:VC_GEAR_Lever >= 50"): the variable, and
 # optionally an operator and a number.
-READ = re.compile(r"^\s*(L:[\w.]+)\s*(?:(>=|<=|==|!=|>|<|/|\*)\s*(-?[\d.]+))?\s*$")
+# An L:var, or one of the sim's own variables as a number ("A:CABIN SEATBELTS ALERT SWITCH == 0": the stock 737 MAX's
+# three-way switch, read as on/off, had its sign on when it was off and off when it was on)
+READ = re.compile(r"^\s*(L:[\w.]+|A:[A-Za-z0-9_: ]+?)\s*(?:(>=|<=|==|!=|>|<|/|\*)\s*(-?[\d.]+))?\s*$")
+
+
+def var_name(read: str) -> str:
+    """The name a variable of a ``reads`` expression is asked for (and comes back) by: an L:var as written, one of the
+    sim's own without its "A:"."""
+    return read[2:].strip() if read.startswith("A:") else read
 OPS = {">=": operator.ge, "<=": operator.le, "==": operator.eq, "!=": operator.ne, ">": operator.gt, "<": operator.lt,
        "/": operator.truediv, "*": operator.mul}
 
@@ -83,9 +99,9 @@ def read_var(expr: str, values: dict[str, float]) -> float | bool | None:
     except ValueError:
         pass
     m = READ.match(expr)
-    if not m or m.group(1) not in values:
+    if not m or var_name(m.group(1)) not in values:
         return None
-    value = values[m.group(1)]
+    value = values[var_name(m.group(1))]
     return OPS[m.group(2)](value, float(m.group(3))) if m.group(2) else value
 
 
@@ -93,6 +109,9 @@ def read_var(expr: str, values: dict[str, float]) -> float | bool | None:
 class Profile:
     name: str = "stock"
     match: tuple[str, ...] = ()
+    # The simulator it's for: "msfs", "xplane", or "" both (the stock profile). A profile naming an aircraft is MSFS's
+    # unless it says: its input events and L:vars mean nothing to X-Plane, whose aircraft have datarefs and commands.
+    sim: str = ""
     flaps: str = "set"  # "set": FLAPS_SET with the handle position; "detents": FLAPS_UP, FLAPS_1..3, FLAPS_DOWN
     detents: tuple[str, ...] = ()  # names by handle index ("up", "1", "2", "3", "full"); () counted from the aircraft
     aliases: dict[str, str] = field(default_factory=dict)
@@ -141,7 +160,7 @@ class Profile:
     @property
     def watch(self) -> tuple[str, ...]:
         """The variables to read for this aircraft: its ``reads``, and the switches its actions look at first."""
-        names = [m.group(1) for expr in self.reads.values() if (m := READ.match(expr))]
+        names = [var_name(m.group(1)) for expr in self.reads.values() if (m := READ.match(expr))]
         names += [w.fine_var for w in self.actions.values() if w.fine_var]
         return tuple(dict.fromkeys(names))
 
@@ -200,6 +219,7 @@ def parse(data: dict) -> Profile:
                for name, spec in data.get("actions", {}).items()}
     return Profile(
         name=str(a.get("name", "stock")), match=tuple(a.get("match", ())), flaps=str(a.get("flaps", "set")),
+        sim=str(a.get("sim", "msfs" if a.get("match") else "")).lower(),
         detents=tuple(str(d).lower() for d in a.get("detents", ())),
         aliases={str(k).lower(): str(v).lower() for k, v in a.get("aliases", {}).items()},
         vfe=tuple(float(v) for v in a.get("vfe", ())), gear_extend_kt=float(a.get("gear_extend_kt", 0)),
@@ -217,8 +237,9 @@ def parse(data: dict) -> Profile:
     )
 
 
-def load_all(user_dir: Path | None = None) -> list[Profile]:
-    """The pilot's profiles first (they win), then the shipped ones; ``stock`` last."""
+def load_all(user_dir: Path | None = None, sim: str = "") -> list[Profile]:
+    """The pilot's profiles first (they win), then the shipped ones; ``stock`` last. ``sim``: only that simulator's
+    ("msfs", "xplane"; "" every one)."""
     out: list[Profile] = []
     for directory in (user_dir, SHIPPED):
         if directory is None or not directory.is_dir():
@@ -228,6 +249,8 @@ def load_all(user_dir: Path | None = None) -> list[Profile]:
                 out.append(parse(tomllib.loads(path.read_text(encoding="utf-8"))))
             except (OSError, tomllib.TOMLDecodeError, TypeError, ValueError) as exc:
                 log.warning("Aircraft profile %s not used: %s", path.name, exc)
+    if sim:
+        out = [p for p in out if p.sim in ("", sim)]
     return sorted(out, key=lambda p: not p.match)  # the catch-all stock profile after the specific ones
 
 

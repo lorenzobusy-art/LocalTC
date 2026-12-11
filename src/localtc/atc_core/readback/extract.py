@@ -420,7 +420,26 @@ def headings(tokens: list[Token], expected: Any = None) -> list[int]:
 ROUTE_FILLER = ("and", "then", "hold", "holding", "short", "point", "at", "to")
 
 
+def _split_run_together(tokens: list[Token], expected: Any) -> list[Token]:
+    """Taxiways speech-to-text ran together, split again: "via FA, G, Z" for "via F, A, G, Z" (the route given has F
+    then A: "FA", one word, matched none of it, and the readback was "negative")."""
+    want = [str(n).lower().replace(" ", "") for n in expected] if expected else []
+    if len(want) < 2:
+        return tokens
+    out: list[Token] = []
+    for token in tokens:
+        if token.kind == "word" and 2 <= len(token.text) <= 6 and token.text not in want:
+            split = next((want[i:j] for i in range(len(want)) for j in range(i + 2, len(want) + 1)
+                          if "".join(want[i:j]) == token.text), None)
+            if split is not None:
+                out += [Token("letter" if len(n) == 1 and n.isalpha() else "word", n) for n in split]
+                continue
+        out.append(token)
+    return out
+
+
 def taxi_routes(tokens: list[Token], expected: Any = None) -> list[tuple[str, ...]]:
+    tokens = _split_run_together(tokens, expected)
     names = {str(n).lower() for n in expected} if expected else set()
     names |= {n.split()[0] for n in names if " " in n}  # "link 54": "link" is a taxiway's word (Heathrow's links)
     # "GATE4" said "gate four": its word too, or the route stopped at "gate" (Barajas, a perfect readback "negative").
@@ -430,7 +449,7 @@ def taxi_routes(tokens: list[Token], expected: Any = None) -> list[tuple[str, ..
         # "Taxi runway 27, B, B6, C6, C, C1": read back without "via". With a route to compare against, every
         # taxiway name said is the route, in order, skipping the letter of a runway ("25 L") and a callsign
         # ("Delta 2543"); words in between are speech-to-text slips ("Foxtrop") that the comparison forgives.
-        skip = _runway_letters(tokens) | _holding_points(tokens)
+        skip = _runway_letters(tokens) | _holding_points(tokens) | _gate_names(tokens)
         route: list[str] = []
         i = 0
         while i < len(tokens):
@@ -483,6 +502,19 @@ def _runway_letters(tokens: list[Token]) -> set[int]:
                 and tokens[i + 1].text in ("l", "r", "c") and ((i > 0 and tokens[i - 1].text == "runway") or len(token.text) == 2):
             skip.add(i + 1)
     return skip
+
+
+def _gate_names(tokens: list[Token]) -> set[int]:
+    """Indices of a gate's name ("to gate B6", "stand 214"): where the taxi ends, not a taxiway ("K8, Kilo Whiskey
+    Uniform to gate B6" was "negative" for a taxiway B6 in the route)."""
+    out = set()
+    for i in range(1, len(tokens)):
+        if tokens[i - 1].text in ("gate", "stand", "bay", "parking") and tokens[i].kind in ("letter", "number", "word") \
+                and (tokens[i].kind != "word" or len(tokens[i].text) <= 3):
+            out.add(i)
+            if i + 1 < len(tokens) and tokens[i].kind != "number" and tokens[i + 1].kind == "number":
+                out.add(i + 1)
+    return out
 
 
 def _holding_points(tokens: list[Token]) -> set[int]:
@@ -765,6 +797,8 @@ def callsigns(tokens: list[Token], expected: Callsign | None = None) -> list[Cal
             if words[i : i + n] == telephony and (_flight_number_end(tokens, i + n, expected.flight_number) is not None
                                                   or ((num := _number(tokens, i + n)) and num.lstrip("0") == expected.flight_number.lstrip("0"))):
                 return [expected]
+        if _code_and_number(tokens, expected) is not None:
+            return [expected]
         return []
     ident = expected.ident.lower().replace("-", "")
     suffix = expected.suffix.lower()
@@ -794,6 +828,25 @@ AIRLINE_IDENT = re.compile(r"([A-Z]{3})(\d{1,4}[A-Z]{0,2})")  # VND1128: three l
 VALUE_WORDS = {"runway", "heading", "level", "squawk", "maintain", "speed", "inbound", "radial", "qnh", "altimeter"}
 
 
+def _code_and_number(tokens: list[Token], callsign: Callsign) -> tuple[int, int] | None:
+    """Where the airline's code and the flight's number are said ("alpha zulu victor three five two niner", "AZV3529"):
+    (from, to). Ours whatever the radio name: a pilot flying as Azur Air read back the code, "missing" the callsign."""
+    code = "".join(c for c in callsign.ident[:3].lower() if c.isalpha())
+    if len(code) != 3:
+        return None
+    for i, token in enumerate(tokens):
+        if token.text.lower() == code:
+            after = i + 1
+        elif i + 3 <= len(tokens) and all(t.kind == "letter" for t in tokens[i:i + 3])                 and "".join(t.text.lower() for t in tokens[i:i + 3]) == code:
+            after = i + 3
+        else:
+            continue
+        end = _flight_number_end(tokens, after, callsign.flight_number)
+        if end is not None:
+            return i, end
+    return None
+
+
 def without_callsign(tokens: list[Token], callsign: Callsign | None) -> list[Token]:
     """The tokens with the callsign taken out, so its letters can't be read as taxiways
     ("taxi via alpha four, delta papa six niner" is route A4 from DP69, not A4, D, P69)."""
@@ -810,6 +863,8 @@ def without_callsign(tokens: list[Token], callsign: Callsign | None) -> list[Tok
                 # (All of it: "via V, D, A, Emirates ninety-eight papa" left "98 P", read as taxiways A98 and P.)
                 end = _flight_number_end(tokens, end, callsign.flight_number) or end
                 return tokens[:i] + tokens[end:]
+        if (span := _code_and_number(tokens, callsign)) is not None:
+            return tokens[:span[0]] + tokens[span[1]:]
         if not AIRLINE_IDENT.fullmatch(callsign.ident):
             return tokens
     ident = callsign.ident.lower().replace("-", "")
@@ -1098,12 +1153,24 @@ def values_equal(element: str, heard: Any, expected: Any) -> bool:
     if isinstance(heard, Unclear):
         return False
     if element == "frequency":
-        return abs(float(heard) - float(expected)) < 0.0005
-    if element == "hold_short":
-        # The runway to hold short of or cross, by either end: "19R" for "01L" is the same strip of concrete.
-        return normalize_runway(heard) in (normalize_runway(expected), opposite_end(normalize_runway(expected)))
-    if element == "runway":
-        return normalize_runway(heard) == normalize_runway(expected)
+        if abs(float(heard) - float(expected)) < 0.0005:
+            return True
+        # "One two four decimal five" written down by speech-to-text as "124.005": the same digits with the decimal's
+        # zeros put in front of its one digit (the tester said "decimal five" every time, and was told "negative").
+        h, _, h_dec = str(heard).partition(".")
+        e, _, e_dec = f"{float(expected):.3f}".rstrip("0").partition(".")
+        return h == e and len(e_dec) == 1 and h_dec == "00" + e_dec
+    if element in ("hold_short", "runway"):
+        # A letter on a runway that has none: "29R" for runway 29, "niner" written down as "9R" (a pilot couldn't
+        # say "two niner" without it: "runway 29R" was "unclear" every time). An airport with a 29 has no 29R.
+        want = normalize_runway(expected)
+        said = normalize_runway(heard)
+        if want.endswith("9") and said == want + "R":  # (only the "niner": "08 left" for runway 08 is what was said)
+            said = want
+        if element == "hold_short":
+            # The runway to hold short of or cross, by either end: "19R" for "01L" is the same strip of concrete.
+            return said in (want, opposite_end(want))
+        return said == want
     if element == "approach":
         if not expected.runway:  # VOR-A: the name is all there is
             return same_approach(heard.kind, expected.kind) and heard.suffix == expected.suffix

@@ -23,6 +23,7 @@ from localtc.ground.lines import SPOKEN, Words, spoken_list
 from localtc.ground.menu import Close, MenuRun, Open, Pick, Want, find, has_words, is_question, norm, real_entries, row_of
 from localtc.ground.menu import stand as _stand
 from localtc.sim_api import OwnshipState, RampSpeech
+from localtc.sim_api.geo import haversine_nm
 from localtc.sim_api.ramp import RAMP_MHZ, on_ramp
 
 log = logging.getLogger(__name__)
@@ -52,7 +53,10 @@ READ_AGAIN_S = 60.0  # one of GSX's questions isn't read out again sooner than t
 GATE_AGAIN_S = 60.0
 CALL_WAIT_S = 45.0  # a call that couldn't be said this long (ATC talking, the pilot keyed): dropped
 DOOR_AGAIN_S = 120.0
-BRAKE_AGAIN_S = 20.0
+BRAKE_AGAIN_S = 45.0  # "set parking brake" said again after this long, once ("bro chill with the brakes")
+ANSWER_LATER_S = 90.0  # an answer given with GSX's menu shut: put in if the question's back within this
+PUSH_STILL_S = 8.0  # stopped this long, well back from the stand: the push is done (GSX pauses on the way)
+PUSH_DONE_M = 25.0  # ... this far from where it stood at least
 FULL_SERVICE = ("GPU", "Cleaning", "Catering", "Refueling", "Water", "Lavatory")
 RELAYED = ("Boarding", "Deboarding")
 OPERATOR_CHOICE = "gsx choice"
@@ -66,6 +70,9 @@ GOOD_START_ROW = ("good engine start", "good start", "confirm")
 TUG_ON = ("raising nose gear", "nose gear raised", "pushing back", "release parking brake", "release brake")
 TUG_OFF = ("lowering nose gear", "tug backing away", "removing bypass pin", "disconnect")
 ENGINE_WAIT = ("engine-start confirmation", "engine start confirmation")
+PUSH_END_WAIT = ("set parking brake",)  # GSX's push at its end: "waiting for you to set parking brakes"
+COMPLETE_PUSH_ROW = ("stop here and complete", "complete pushback", "complete the pushback")
+TAXI_NOT_PUSH_KT = 8.0  # faster than a tug pushes, on its own engines: taxiing
 RELEASE_AGAIN_S = 25.0  # released before the tug was on, and still nothing: the pilot is told to set it and let it go
 ENGINE_OPEN_AGAIN_S = 20.0  # GSX waiting on the good start with its menu shut: opened again after this long
 OURS_OPEN_S = 5.0  # a menu page this soon after the crew opened GSX's menu is the crew's
@@ -90,11 +97,29 @@ class RampLink:
     gate: Callable[[], str] = lambda: ""  # the gate ATC gave
     cleared_push_way: Callable[[], str] = lambda: ""  # the way ATC cleared the push: grammar.NOSE_LEFT, NOSE_RIGHT or ""
     airline: Callable[[], str] = lambda: ""  # the flight's airline by name ("Delta"): the handler to ask for
+    destination: Callable[[], str] = lambda: ""  # where the flight's going, as a place ("Sint Maarten"): the crew's goodbye
     request_gate: Callable[[str], tuple[bool, str]] = lambda label: (False, "there's no ATC to ask.")
     locale: Callable[[str], str] = lambda airport: ""  # the crew's English, by the airport
     # The cabin crew's or the copilot's turn on boarding and deboarding: ("boarding_start", ...) -> what they say ([]: they'll
     # say it in their own time), or None when there's nobody and the ramp says it itself.
     relay: Callable[[str, float], list[Any] | None] = lambda what, t: None
+    # At the de-icing spot the pilot pinned in the EFB, sent there by ATC: de-iced there, and ATC told when it's done.
+    deice_due: Callable[[], bool] = lambda: False
+    deice_done: Callable[[], None] = lambda: None
+
+
+DEICE_PAD_TAKE_S = 120.0  # GSX asked to de-ice at the pad and not started by then: the crew's own trucks instead
+DEICED_FRESH_S = 20 * 60.0  # de-iced this recently: the pad's de-icing is done already
+# Called through GSX's menu rather than its Remote API's trigger when off its stands (``_send_next``).
+BY_MENU_OFF_STAND = ("DeIce",)
+DEICE_PAD_OWN_S = 240.0  # the crew's own trucks (GSX can't de-ice there, or there's no GSX): this long
+
+
+@dataclass
+class PadDeice:
+    stage: str = "arrived"  # arrived, gsx, own, done
+    t: float = 0.0
+    seen: bool = False  # GSX's de-icing seen under way
 
 
 @dataclass
@@ -105,6 +130,8 @@ class Push:
     told: set[str] = field(default_factory=set)
     brake_said_t: float = 0.0
     release_t: float = 0.0  # when the pilot was told to release the brake
+    start: tuple[float, float] | None = None  # where the aircraft stood as the push began
+    still_since: float | None = None  # stopped since (a pause in the push isn't its end)
 
 
 class RampCrew:
@@ -143,10 +170,15 @@ class RampCrew:
         self._push: Push | None = None
         self._offer: tuple[str, Any] | None = None  # asked the pilot: ("push", direction), ("finish", service)
         self._asking: Menu | None = None  # a question of GSX's read out, waiting for the pilot
+        # The pilot's answer to it once GSX had shut its menu: (its title, the words of the row, when), put in as soon as
+        # the menu's open again (Montreal's "Yeah" to the de-icing question was "say again?")
+        self._answered: tuple[str, tuple[str, ...], float] | None = None
         self._seen_question: Menu | None = None
         self._read_out: dict[str, float] = {}  # GSX's questions read to the pilot, and when
         self._cleaning_waits = False  # the cleaners asked for with passengers still on board: called once they're off
         self._gate_sent: dict[str, float] = {}  # stands GSX has been told of, and when
+        self._pad: PadDeice | None = None  # de-icing at the spot the pilot pinned
+        self._deiced_t: float | None = None  # GSX's de-icing last done (one done at the pad isn't called again there)
         self._cancelled: set[str] = set()
         self._calls: list[tuple[float, int, str, dict]] = []
         self._call_t = -1e9
@@ -167,6 +199,11 @@ class RampCrew:
     @property
     def tuned(self) -> bool:
         return self.own is not None and on_ramp(self.own.tx_mhz, self.ramp_mhz)
+
+    @property
+    def asked(self) -> bool:
+        """A question of the crew's waiting on the pilot's yes or no: "push anyway?", or one of GSX's put to them."""
+        return self._offer is not None or self._asking is not None
 
     @property
     def parked(self) -> bool:
@@ -190,6 +227,8 @@ class RampCrew:
     def braked(self) -> bool:
         """The parking brake: as the aircraft shows it, or where it has never shown it set, as the pilot says."""
         own = self.own
+        if own is not None and own.gs_kt > 1.0:
+            return False  # rolling: the brake's off, whatever it reads (the 777's showed "set" through the whole push)
         return own is not None and (own.parking_brake or (self._brake_said and not self._brake_read))
 
     def read(self, text: str) -> str:
@@ -199,9 +238,11 @@ class RampCrew:
     def _name(self, service: str) -> str:
         return foreign.NAMES.get(self.language, {}).get(service) or SPOKEN.get(service, service.lower())
 
-    def _names(self, names: list[str]) -> str:
+    def _names(self, names: list[str], *, either: bool = False) -> str:
+        """A list said: "catering and fuel", or for a choice ``either`` "nose left or nose right" (it asked "nose left
+        and nose right?")."""
         joined = spoken_list(names)
-        word = foreign.AND.get(self.language)
+        word = (foreign.OR if either else foreign.AND).get(self.language) or ("or" if either else "")
         return joined.replace(" and ", f" {word} ") if word else joined
 
     def _said_direction(self, direction: str) -> str:
@@ -251,7 +292,7 @@ class RampCrew:
     def do(self, ask: g.Ask, t: float) -> list[Any]:  # noqa: C901 - one reading per kind of call
         a = ask.action
         if a == g.YES or a == g.NO:
-            return self._answer(a == g.YES, t)
+            return self._answer(a == g.YES, t, ask.services)
         if a == g.OPTION:
             return self._option(ask.option, t)
         if a == g.BRAKES_SET or a == g.BRAKES_RELEASED or a == g.GOOD_START:
@@ -316,7 +357,10 @@ class RampCrew:
                 elif service == "Cleaning" and self._deboarding() and not svc.active:
                     self._cleaning_waits = True
                     out.append(self._speech("cleaning_after", t))
-                elif svc.active or service in self._queue or self._bridge.get(service) is True:
+                elif self._bridge.get(service) is True and service not in self._queue:
+                    # On the aircraft: said so ("the jetway is under way already" to a connected one, Montreal).
+                    out.append(self._speech("already_on", t, name=self._name(service)))
+                elif svc.active or service in self._queue:
                     out.append(self._speech("already", t, name=self._name(service)))
                 elif svc.state == "unavailable" or (not svc.can_trigger and svc.state != "completed"):
                     out.append(self._speech("not_here", t, name=self._name(service)))
@@ -527,7 +571,7 @@ class RampCrew:
             out.append(self._speech("gate_told", t))
         return out
 
-    def _answer(self, yes: bool, t: float) -> list[Any]:
+    def _answer(self, yes: bool, t: float, services: tuple[str, ...] = ()) -> list[Any]:
         offer, self._offer = self._offer, None
         if offer is not None:
             if not yes:
@@ -541,21 +585,37 @@ class RampCrew:
                 and (found := find(menu, GOOD_START_ROW)).index is not None:
             self._asking = None
             return self._picked(menu, found.index, t)
+        word = ("yes", "confirm", "ok") if yes else ("no", "cancel", "back")
         if self._asking is not None and menu is not None:
-            word = ("yes", "confirm", "ok") if yes else ("no", "cancel", "back")
             found = find(menu, word)
             if found.index is not None:
                 return self._picked(menu, found.index, t)
+        if self._asking is not None and menu is None:
+            return self._answer_later(word, t)
+        if not yes and services:
+            # "No de-icing" with nothing asked: called off, where it was called (else just "okay").
+            called = [s for s in services if s in self._queue or s in self._after_brake
+                      or ((svc := self._service(s)) is not None and svc.active)]
+            if called:
+                return [line for s in called for line in self._cancel(s, t)]
         return [self._speech("ok", t)] if not yes else [self._speech("say_again", t)]
 
     def _option(self, number: int, t: float) -> list[Any]:
         menu = self.state.menu
+        if self._asking is not None and menu is None and 1 <= number <= len(real_entries(self._asking)):
+            return self._answer_later((real_entries(self._asking)[number - 1][1],), t)
         if self._asking is None or menu is None:
             return [self._speech("say_again", t)]
         real = real_entries(menu)
         if not 1 <= number <= len(real):
             return [self._speech("say_again", t)]
         return self._picked(menu, real[number - 1][0], t)
+
+    def _answer_later(self, words: tuple[str, ...], t: float) -> list[Any]:
+        """The question's page shut before the pilot answered: GSX's menu opened again, the answer put in then."""
+        asked = self._asking
+        self._answered = (asked.title, words, t) if asked is not None else None
+        return [Open(), self._speech("ok", t)]
 
     def _by_label(self, text: str, t: float) -> list[Any] | None:
         """The answer to a question read out, said by name: "Swissport"."""
@@ -574,6 +634,8 @@ class RampCrew:
     # ---- the push --------------------------------------------------------------------------------------------------
 
     def _ask_push(self, direction: str, t: float) -> list[Any]:
+        # Nothing said about the way: the way ground cleared it ("tail right"), as the push is picked in GSX.
+        direction = direction or self.link.cleared_push_way()
         if self._push is not None:
             if direction and self._asking is not None and (said := self._direction_given(direction, t)):
                 return said
@@ -596,6 +658,11 @@ class RampCrew:
             if own.engine_running:
                 return [self._speech("engines_off_first", t)]
         running = [s for s in self.state.services.values() if s.active and s.id not in ("Departure",)]
+        if running and self._offer is not None and self._offer[0] == "push":
+            # Asked "push anyway?" and the push asked for again ("yes, I'd like to push anyway"): that's the yes. Asked
+            # again each time, the GPU kept the push waiting through five answers.
+            offer, self._offer = self._offer, None
+            return self._begin_or_arm(direction or offer[1], t)
         if running:
             self._offer = ("push", direction)
             return [self._speech("warn_push", t, list=self._names([self._name(s.id) for s in running]))]
@@ -646,7 +713,13 @@ class RampCrew:
         """De-iced (or being de-iced): GSX has the engines started once the push is done, not on it (Calgary at -8 °C:
         "cleared to start" came as the push began, and GSX said to start after it)."""
         deice = self._service("DeIce")
-        return deice is not None and (deice.active or deice.state == "completed")
+        if deice is not None and (deice.active or deice.state == "completed"):
+            return True
+        # De-iced at the gate earlier (GSX's service has gone back to "available" by the push: Paris got "cleared to
+        # start engines" as the push began), or GSX's own words through the push say to wait.
+        if self._deiced_t is not None:
+            return True
+        return bool(re.search(r"\b(?:do not|don t|dont|not to)\s+start", norm(self.state.message)))
 
     def _push_moves(self, t: float) -> list[Any]:
         """The push as it goes: what the aircraft and GSX are doing, the standard words at each point."""
@@ -664,6 +737,11 @@ class RampCrew:
             return out
         message = norm(self.state.message)
         status = norm(svc.status)
+        if own.engine_running and own.gs_kt > TAXI_NOT_PUSH_KT:
+            self._push = None  # taxiing on its own engines: whatever the push was, it's over
+            return out
+        if any(w in status for w in TUG_OFF):
+            push.told.add("tug_off")
         if push.stage in ("called", "asked") and svc.active:
             push.stage = "connecting"
         # The tug on: GSX says so (its status), or an older GSX that says nothing but "performing".
@@ -673,20 +751,28 @@ class RampCrew:
             push.release_t = t
             if self.braked:
                 out.append(self._speech("release_brakes", t))
-        moving = own.gs_kt > 0.5 or "pushing back" in status or not status
+        moving = own.gs_kt > 0.5 or "pushing back" in status or (not status and svc.active)
+        if push.stage == "connecting" and own.gs_kt > 0.5 and "pushing back" in status:
+            push.told.add("release")  # under way: the brake's off, whatever the aircraft shows
         if push.stage == "connecting" and not self.braked and "release" in push.told and moving:
             push.stage = "pushing"
             if "pushing" not in push.told:  # (once: GSX can stop to ask which way, and go on)
                 push.told.add("pushing")
                 out.append(self._speech("pushing", t))
         elif push.stage == "connecting" and not self.braked and "release" in push.told and "again" not in push.told \
-                and t - push.release_t >= RELEASE_AGAIN_S and self.state.menu is None:
+                and t - push.release_t >= RELEASE_AGAIN_S and self.state.menu is None and svc.active \
+                and not any(w in status for w in ENGINE_WAIT + PUSH_END_WAIT + TUG_OFF):
             push.told.add("again")  # let go before GSX was ready for it: it waits for the brake to come off again
             out.append(self._speech("release_again", t))
         after = self._start_after_push()
         if push.stage == "pushing":
+            if push.start is None:
+                push.start = (own.lat, own.lon)
             if own.gs_kt > 0.5:
                 push.told.add("moved")
+                push.still_since = None
+            elif push.still_since is None:
+                push.still_since = t
             if "start" not in push.told and own.gs_kt > 0.5 and not after:
                 push.told.add("start")
                 out.append(self._speech("cleared_start", t))
@@ -695,11 +781,23 @@ class RampCrew:
             # service showing "available" while GSX waits on which way to go.)
             # (Stopped, for the brake: GSX's words about the brake as it rolled back had "Pushback complete. Set parking
             # brake" said three seconds into the push, in the same breath as "cleared to start engines".)
-            if ("brake" in message and "release" not in message and moved and own.gs_kt < 0.5) or svc.state == "completing" \
-                    or (moved and not svc.active and own.gs_kt < 0.5 and self.state.menu is None):
+            # (A pause isn't the end: "Pushback complete" came three seconds into Montreal's push, GSX still pushing,
+            # then "set parking brake" every 20 seconds. Well back from the stand and stopped a while, or GSX done.)
+            # GSX saying to set it is the end ("do not set the parking brake", its words through the push, isn't).
+            set_it = bool(re.search(r"\bset (?:the )?parking brake", message)) and "release" not in message \
+                and not re.search(r"\b(?:do not|don't|dont|not)\b", message)
+            back = push.start is not None and haversine_nm(own.lat, own.lon, *push.start) * 1852.0 >= PUSH_DONE_M
+            stopped_s = t - push.still_since if push.still_since is not None and own.gs_kt < 0.5 else 0.0
+            still = stopped_s >= PUSH_STILL_S and (back or stopped_s >= 3 * PUSH_STILL_S)
+            set_it = set_it or any(w in status for w in PUSH_END_WAIT)  # GSX's status: "waiting for you to set parking brakes"
+            if (set_it and moved and own.gs_kt < 0.5) or svc.state == "completing" \
+                    or (moved and not svc.active and still and self.state.menu is None):
                 push.stage = "set_brake"
         if push.stage == "set_brake":
-            if not self.braked and ("brake" not in push.told or t - push.brake_said_t >= BRAKE_AGAIN_S):
+            if not self.braked and ("brake" not in push.told
+                                    or ("brake_again" not in push.told and t - push.brake_said_t >= BRAKE_AGAIN_S)):
+                if "brake" in push.told:
+                    push.told.add("brake_again")  # reminded once, then left to the pilot
                 out.append(self._speech("brake_again" if "brake" in push.told else "set_brake", t))
                 push.told.add("brake")
                 push.brake_said_t = t
@@ -711,6 +809,9 @@ class RampCrew:
         if push.stage == "start" and (not svc.active or any(w in status for w in TUG_OFF)):
             side = SIDE.get(push.direction)
             out.append(self._speech("disconnecting" if side else "disconnecting_no_side", t, side=side or ""))
+            # The tug off and the pin out: the crew's goodbye, the push done ("have a nice trip to Sint Maarten")
+            place = self.link.destination()
+            out.append(self._speech("farewell" if place else "farewell_no_place", t, place=place))
             self._push = None
         return out
 
@@ -731,9 +832,24 @@ class RampCrew:
 
     def _question(self, menu: Menu, t: float) -> list[Any]:
         """A page of GSX's that's asking something. Answered when it's known and ours to answer, otherwise read out."""
+        if (answered := self._answered) is not None and t - answered[2] <= ANSWER_LATER_S \
+                and norm(menu.title) == norm(answered[0]) and (found := find(menu, answered[1])).index is not None:
+            self._answered = None
+            return self._picked(menu, found.index, t)
         if menu == self._seen_question or not self._is_ours(t):
             return []
+        run = self._run
+        if run is not None and not run.finished and run._at < len(run.wants) \
+                and find(menu, run.wants[run._at].words).index is not None:
+            return []  # the row the crew is going for is on it (GSX's "Select Position" page, de-icing off a stand)
         self._seen_question = menu
+        if has_words(menu.title, "interrupt") and self._push_over()                 and (found := find(menu, COMPLETE_PUSH_ROW)).index is not None:
+            # The aircraft back and stopped, GSX still on the push (waiting for the brakes or the good start) and asking
+            # "Interrupt pushback?": "Stop here and complete pushback" ("that's a perfectly fine option"). Left, the
+            # good start was waited on a minute, and the pilot went into GSX for it.
+            log.info("Ground crew: %r: %s, the push is over", menu.title, menu.entries[found.index])
+            self._seen_question = None
+            return [Pick(found.index, menu.entries[found.index])]
         if has_words(menu.title, "interrupt"):
             # "Interrupt pushback?": GSX's page while it's already doing what was asked. It went up and down four times in
             # ten seconds, read out each time, and "yes" would have stopped the push. Never read out. Put away only when the
@@ -853,6 +969,14 @@ class RampCrew:
         self._fuel_wanted = percent
         return [self._speech("fuel_noted", t, percent=str(percent))]
 
+    def _push_over(self) -> bool:
+        """Pushed back and stopped, GSX only waiting for the brakes or the good start (its push still "performing")."""
+        svc = self._service("Departure")
+        if svc is None or self.own is None or self.own.gs_kt > 0.5:
+            return False
+        status = norm(svc.status)
+        return any(w in status for w in ENGINE_WAIT + PUSH_END_WAIT)
+
     def _engines_answer(self, t: float) -> list[Any]:
         """GSX waiting on the good-start question with its menu shut (it asks only once the menu's open): opened, so the
         question comes up and is put to the pilot. Answered by the pilot, or put in once the engines are seen running."""
@@ -864,6 +988,9 @@ class RampCrew:
             self._seen_question = None
             return [Pick(found.index, menu.entries[found.index]), self._speech("good_start", t)]
         svc = self._service("Departure")
+        if self._push is not None and self._push.stage in ("connecting", "pushing", "set_brake") \
+                or (self.own is not None and self.own.gs_kt > 0.5):
+            return []  # still being pushed: GSX's menu then is "Interrupt pushback?" (opened twice at Montreal)
         if svc is None or self.state.menu is not None or not any(w in norm(svc.status) for w in ENGINE_WAIT) \
                 or t - self._engine_open_t < ENGINE_OPEN_AGAIN_S or self._run is not None:
             return []
@@ -885,8 +1012,9 @@ class RampCrew:
         if push is not None:
             push.stage = "asked"
         if wanted:
-            return [self._speech("no_direction", t, direction=self._said_direction(wanted), choices=self._names(available))]
-        return [self._speech("ask_direction", t, choices=self._names(available))]
+            return [self._speech("no_direction", t, direction=self._said_direction(wanted),
+                                 choices=self._names(available, either=True))]
+        return [self._speech("ask_direction", t, choices=self._names(available, either=True))]
 
     def _direction_given(self, direction: str, t: float) -> list[Any]:
         """The pilot's answer to which way: the row picked now, while the question's up."""
@@ -935,6 +1063,10 @@ class RampCrew:
 
     def observe(self, own: OwnshipState) -> None:
         self.own = own
+        if not own.on_ground or own.gs_kt > 5.0:
+            # Moving (pushed back and taxiing, or flying): no jetway or stairs are on it, whatever GSX said last. At
+            # Orlando "the jetway here" got "already sorted, the jetway is working": Las Vegas's, pulled off at the push.
+            self._bridge.clear()
         self._brake_read = self._brake_read or own.parking_brake
         if own.gs_kt > 1.0:
             self._brake_said = False  # rolling: whatever was said about it is over
@@ -987,6 +1119,13 @@ class RampCrew:
         return []
 
     def _done(self, service: str, t: float) -> list[Any]:
+        if service == "DeIce":
+            self._deiced_t = t
+        if service == "Departure" and self._push is not None and self._push.stage not in ("armed", "called", "start") \
+                and ("tug_off" in self._push.told or getattr(self._service("Departure"), "state", "") == "completed"):
+            # GSX's push over (the tug gone): followed no further. Left, the push's words came round again as the aircraft
+            # taxied ("pushing back", "cleared to start", "set parking brake", "tug's coming off" at the runway crossing).
+            self._push = None
         if service in self._cancelled:
             self._cancelled.discard(service)
             return []
@@ -1051,7 +1190,60 @@ class RampCrew:
         out += self._due_calls(t)
         out += self._gate_to_gsx(t)
         out += self._parked_elsewhere(t)
+        out += self._deice_pad(t)
         return out
+
+    def _deice_pad(self, t: float) -> list[Any]:
+        """At the de-icing spot the pilot pinned, where ground sent them: GSX's de-icing there once the brake's set
+        (the crew's own trucks where GSX can't, or without GSX), then "call ground for taxi", and ATC told it's done."""
+        if not self.link.deice_due():
+            self._pad = None
+            return []
+        if self._pad is None:
+            if not self.parked:
+                return []  # (still rolling in)
+            self._pad = PadDeice(t=t)
+            if self._deiced_t is not None and t - self._deiced_t <= DEICED_FRESH_S:
+                # De-iced here already (the pilot called GSX's de-icing on the pad before ATC saw them there): not
+                # called again. It was, and GSX's parking page came up twice ("cmon brother what are we doing").
+                log.info("Ground crew: de-iced %.0f s ago: the pad's de-icing is done", t - self._deiced_t)
+                return self._deice_pad_done(t)
+            if not self.braked:
+                return [self._speech("deice_pad_brake", t)]
+        pad = self._pad
+        if pad.stage == "arrived":
+            if not self.braked:
+                return []
+            svc = self._service("DeIce")
+            if svc is not None and svc.can_trigger and not svc.active and svc.state != "unavailable":
+                if "DeIce" not in self._queue:
+                    self._queue.append("DeIce")
+                pad.stage, pad.t = "gsx", t
+                log.info("Ground crew: de-icing at the pinned spot, by GSX")
+                return [self._speech("deice_pad_start", t)]
+            pad.stage, pad.t = "own", t
+            log.info("Ground crew: de-icing at the pinned spot by the crew's own trucks (GSX's: %s)",
+                     "none" if svc is None else svc.state)
+            return [self._speech("deice_pad_own", t)]
+        if pad.stage == "gsx":
+            svc = self._service("DeIce")
+            pad.seen = pad.seen or (svc is not None and svc.active) or self._gsx_took("DeIce")
+            if pad.seen and svc is not None and not svc.active and svc.state == "completed":
+                return self._deice_pad_done(t)
+            if not pad.seen and t - pad.t > DEICE_PAD_TAKE_S:
+                pad.stage, pad.t = "own", t
+                log.info("Ground crew: GSX never started its de-icing at the pinned spot: the crew's own trucks instead")
+                return [self._speech("deice_pad_own", t)]
+            return []
+        if pad.stage == "own" and t - pad.t >= DEICE_PAD_OWN_S:
+            return self._deice_pad_done(t)
+        return []
+
+    def _deice_pad_done(self, t: float) -> list[Any]:
+        assert self._pad is not None
+        self._pad.stage = "done"
+        self.link.deice_done()
+        return [self._speech("deice_pad_done", t)]
 
     def _gate_to_gsx(self, t: float) -> list[Any]:
         """The gate ground gave, as GSX's parking too, so its services go there. Only where GSX says it can (``gate``, newer
@@ -1122,6 +1314,13 @@ class RampCrew:
         self._called_again = False
         self._menu_tried = False
         self._ours[service] = t
+        if service in BY_MENU_OFF_STAND and not self.state.parking:
+            # Off GSX's stands (the de-icing pad): GSX's own call picks its menu's eighth row whatever page is up, and
+            # on its "Select Position" page that was "Gate W", its ramp's gates read out twice at Montreal. The row
+            # itself instead: "Request De-icing service here".
+            log.info("Ground crew: %s through GSX's menu (not on one of its stands)", service)
+            self._menu_tried = True
+            return self._start_run((row_of(service),), "call", service, t)
         return [Send(service)]
 
     def _parked_elsewhere(self, t: float) -> list[Any]:

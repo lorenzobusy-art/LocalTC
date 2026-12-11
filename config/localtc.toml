@@ -41,7 +41,7 @@ atis_source = "hybrid"        # the ATIS: "hybrid" (or "real", the same: the rea
                               # elsewhere; else LocalTC's from the real METAR; else the
                               # sim), "sim" (the sim's weather only). The sim's weather only where there's no real
                               # report at all, however old the real one is
-chatter = true                # other flights heard on the frequency now and then (nothing behind them to answer)
+chatter = true                # the other flights on the frequency, whoever's traffic they are (not in the app's settings: always on)
 enforce_fpln_runways = false  # true: ATC gives the flight plan's runways; false: the runways in use (ATIS, else wind), and a SID from that runway
 real_gates = true             # gates by their real names (E9), international flights to international gates: from OpenStreetMap, cached
 traffic_runways = true        # the runway in use goes the way the sim's AI traffic takes off and lands (wind allowing)
@@ -92,6 +92,12 @@ order = ["mistral", "groq", "aistudio", "cloudflare", "nvidia", "siliconflow", "
 copilot = true                # the copilot asks the cloud too (its own connection); off: the model on this PC
 local_fallback = false        # on: every service failing, the local model answers
 timeout_s = 6.0               # per call, every service tried in it
+# Your own service speaking the OpenAI chat-completions API (OpenAI, OpenRouter, LM Studio, vLLM ...), tried first
+# unless order names "custom": its address up to the version (https://, or http:// on this PC or your network), its
+# models first to last, a name. Its key (if it needs one) goes in Settings > Cloud, kept with the others.
+custom_url = ""               # e.g. "https://api.openai.com/v1", "http://localhost:1234/v1"
+custom_models = []            # e.g. ["gpt-4.1-mini", "gpt-4.1"]
+custom_name = ""
 
 [traffic]                     # EXPERIMENTAL. LocalTC's traffic: the real flights around (free ADS-B), FSLTL's models, the gates filled, under ATC's control
 enabled = false               # on: set MSFS's own air traffic and parked aircraft to off (Options > General > Traffic)
@@ -101,7 +107,9 @@ parked = true                 # aircraft parked on the cargo and GA ramps of the
 max_parked = 12               # more costs frames (each model loads its textures)
 parked_fill = "auto"          # "auto": as full as the airport is at that hour (its size, the local time, how
                               # busy the live traffic shows it), up to max_parked; "fixed": max_parked of them
-fill_gates = false            # true: the gates filled with made-up aircraft too (false: only the real ones)
+gates = "auto"                # the gates filled with the airlines that fly here, as busy as the hour, the real
+                              # ones counted and a quarter left free; "none": only the real ones; "fixed": max_gates
+max_gates = 12
 live_delay_s = 30.0           # each real flight shown this far behind, so it always moves between known positions
 atc_control = true            # real flights sent around, held short or stopped to give way when they'd be in your way
 
@@ -120,10 +128,11 @@ intercom_joystick = ""        # ... or a joystick button for it, as MSFS names i
 cabin_key = ""                # hold to talk to the cabin crew (keyboard; blank: none, the app's button still works)
 cabin_joystick = ""           # ... or a joystick button for it, as MSFS names it
 input_device = ""             # blank = default microphone; or part of its name (localtc voice devices)
-model = "auto"                # auto: small.en with an NVIDIA GPU, base.en otherwise; tiny.en ... large-v3
+model = "auto"                # auto: small.en with an NVIDIA GPU, tiny.en on a small computer, base.en otherwise; tiny.en ... large-v3
 device = "auto"               # auto | cpu | cuda
 compute_type = "auto"
 models_dir = ""               # blank = %LOCALAPPDATA%\LocalTC\models (filled by localtc setup)
+card_check = true             # Whisper on the graphics card only with room left there for the sim (else that call on the CPU)
 beam_size = 5
 vocabulary = true             # prime Whisper with aviation words and this flight's callsign, stations, runways
 pre_roll_ms = 300
@@ -134,7 +143,7 @@ enabled = true
 provider = "piper"            # piper (quick) | kokoro (more natural, slower; Piper stands in): both on this PC
 kokoro_model = "fp32"         # fp32 (310 MB) | int8 (88 MB)
 kokoro_threads = 4            # CPU threads Kokoro may use
-timeout_s = 8.0               # a provider slower than this for a line hands it to the next
+timeout_s = 20.0              # a provider slower than this for a line hands it to the next
 regional = true               # stations speak their region's English where the provider has it
 voice = "en_US-libritts_r-medium"   # multi-speaker: every controller gets its own voice (localtc setup downloads it)
 voices_dir = ""               # blank = %LOCALAPPDATA%\LocalTC\voices
@@ -161,6 +170,8 @@ hands = "calls"               # calls: it says what's due and does what you ask 
 repeat_atc = false            # chatty only: the key part of each ATC instruction said back to you before your readback
 checklists = "offer"          # the checklists (the aircraft's own, else its family's normal one; none made up): "offer"
                               # each when it's due, "run" it straight away, "off" only when you ask for one
+callouts = true               # the standard callouts: "eighty knots", "rotate", "positive rate", "minimums" ...
+talks_first = true            # it speaks first (greeting, reminders, what it heard, offers); off: it answers you only
 checklist_mode = "challenge"  # challenge (it asks, you answer) | read (it reads and checks) | auto (it also sets what it can)
 
 [turnaround]                  # the turnaround as a timeline, against the plan's off-block time

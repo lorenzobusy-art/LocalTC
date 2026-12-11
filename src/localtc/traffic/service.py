@@ -20,11 +20,14 @@ from localtc.sim_api import (
 )
 from localtc.traffic.feed import FlightBook, LiveFeed
 from localtc.traffic.manager import TrafficManager
+from localtc.traffic.replayed import OPENSKY_EVERY_S, TRACK_BUSY_S, opensky_departures, opensky_track
 
 log = logging.getLogger(__name__)
 
-FEED_EVERY_S = 6.0  # the live positions asked for this often (the free sources' fair use)
+FEED_EVERY_S = 8.0  # the live positions asked for this often (the free sources' fair use: adsb.lol said it was busy 69 times in a flight at 6)
 FEED_SLOWER_S = 30.0  # ... and this often while none answers
+REPLAY_EVERY_S = 20.0  # the replayed departures' sources looked at this often
+OPENSKY_RETRY_S = 180.0  # OpenSky's list of departures that didn't come: asked for again after this long
 TICK_S = 1.0
 
 
@@ -52,7 +55,8 @@ class TrafficService:
     async def run(self) -> None:
         if self.source is not None:
             await self.source.send(EnumerateModels())
-        self._tasks = [asyncio.create_task(self._poll()), asyncio.create_task(self._tick())]
+        self._tasks = [asyncio.create_task(self._poll()), asyncio.create_task(self._tick()),
+                       asyncio.create_task(self._replays())]
         try:
             async for ev in self._inputs:
                 try:
@@ -101,6 +105,39 @@ class TrafficService:
                 else:
                     wait = FEED_SLOWER_S
             await asyncio.sleep(wait)
+
+    async def _replays(self) -> None:
+        """The departures replayed at the user's airport (``replayed.py``): OpenSky's list of today's, now and then, and
+        each one's aircraft and route from adsbdb, off the event loop."""
+        while True:
+            await asyncio.sleep(REPLAY_EVERY_S)
+            try:
+                r = self.manager.replays
+                due = r.opensky_due(time.time())
+                if due is not None:
+                    rows = await asyncio.to_thread(opensky_departures, *due)
+                    if rows is None and r.watch is not None:
+                        # Didn't come (OpenSky busy at Paris): asked again in a few minutes, not a quarter of an hour.
+                        r.watch.asked_t -= max(0.0, OPENSKY_EVERY_S - OPENSKY_RETRY_S)
+                    if rows is not None:
+                        new = r.add_opensky(rows, due[0])
+                        log.info("Traffic: OpenSky has %d departures from %s since %s, %d new", len(rows), due[0],
+                                 time.strftime("%H:%MZ", time.gmtime(due[1])), new)
+                waiting = [d for d in r.departures.values() if not d.looked]
+                if waiting:
+                    await asyncio.to_thread(self.book.fill, waiting)
+                for d in r.track_due(time.time())[:4]:  # each one's real track, before its push
+                    d.track_asked = time.time()
+                    path = await asyncio.to_thread(opensky_track, d.hex, d.takeoff_t)
+                    if path == "busy":
+                        r.tracks_busy_until = time.time() + TRACK_BUSY_S
+                        log.info("Traffic: OpenSky's busy: no tracks asked for %.0f min", TRACK_BUSY_S / 60)
+                        break
+                    if path and r.set_track(d, path):
+                        log.info("Traffic: %s's real track, %d min of it, for its replay", d.callsign,
+                                 (d.track[-1].t - d.track[0].t) / 60)
+            except Exception:  # noqa: BLE001 - the traffic failing must never stop the flight
+                log.exception("Traffic: replayed departures failed")
 
     async def _tick(self) -> None:
         while True:

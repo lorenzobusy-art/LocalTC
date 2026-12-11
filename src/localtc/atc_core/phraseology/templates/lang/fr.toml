@@ -165,6 +165,10 @@ id = "approach.sequence"
 text = ["{callsign}, vous êtes {message}.", "{callsign}, {message}, le guidage est pour la séquence."]
 
 [[template]]
+id = "approach.sequence_again"
+text = ["{callsign}, vous êtes maintenant {message}."]
+
+[[template]]
 id = "approach.extend_downwind"
 text = ["{callsign}, prolongez la vent arrière, {message}, je vous rappelle pour la base."]
 
@@ -276,6 +280,11 @@ text = ["{callsign}, je vous vois à {distance} nautiques de votre route, intent
         "{callsign}, vous semblez hors route, à {distance} nautiques de votre route, vérifiez votre navigation."]
 
 [[template]]
+id = "center.offer_direct"
+text = ["{callsign}, direct {fix} possible, environ {distance} nautiques de moins, rappelez si vous le souhaitez.",
+        "{callsign}, je peux vous proposer direct {fix}, environ {distance} nautiques de gagnés, vous le voulez ?"]
+
+[[template]]
 id = "center.advise_direct"
 text = ["{callsign}, rappelez quand vous pourrez procéder direct {fix}."]
 
@@ -332,6 +341,10 @@ pilot_readback = "{station} {frequency}, {callsign_short}."
 id = "clearance.standby"
 text = ["{callsign}, clairance en cours de demande, restez à l'écoute.", "{callsign}, attendez pour votre clairance."]
 
+[[template]]
+id = "clearance.standby_number"
+text = ["{callsign}, numéro {message} pour la clairance, restez à l'écoute."]
+
 # --- common -------------------------------------------------------------------------------------------------------
 
 [[template]]
@@ -361,14 +374,6 @@ text = ["{callsign}, reprenez une vitesse normale."]
 [[template]]
 id = "common.turn_for_traffic"
 text = ["{callsign}, virez {message} pour un trafic."]
-
-[[template]]
-id = "common.terrain_caution"
-text = ["{callsign}, attention, relief, l'altitude minimale dans votre secteur est {altitude}."]
-
-[[template]]
-id = "common.unable_terrain"
-text = ["{callsign}, impossible, relief, l'altitude minimale dans votre secteur est {altitude}."]
 
 [[template]]
 id = "common.traffic_gone"
@@ -573,8 +578,18 @@ text = ["{callsign}, virez à {turn} cap {heading}, guidage vers {destination}, 
 pilot_readback = "Virons à {turn} cap {heading}, descendons et maintenons {altitude}, guidage vers {destination}, {callsign_short}."
 
 [[template]]
+id = "common.divert_quiet"
+text = ["{callsign}, virez à {turn} cap {heading}, guidage vers {destination}, à {distance} nautiques, descente à votre discrétion, maintenez {altitude}, prévoyez la piste {runway}."]
+pilot_readback = "Virons à {turn} cap {heading}, descendons et maintenons {altitude}, guidage vers {destination}, {callsign_short}."
+
+[[template]]
 id = "common.divert_level"
 text = ["{callsign}, virez à {turn} cap {heading}, guidage vers {destination}, à {distance} nautiques, maintenez {altitude}, prévoyez la piste {runway}, les secours seront en place."]
+pilot_readback = "Virons à {turn} cap {heading}, maintenons {altitude}, guidage vers {destination}, {callsign_short}."
+
+[[template]]
+id = "common.divert_level_quiet"
+text = ["{callsign}, virez à {turn} cap {heading}, guidage vers {destination}, à {distance} nautiques, maintenez {altitude}, prévoyez la piste {runway}."]
 pilot_readback = "Virons à {turn} cap {heading}, maintenons {altitude}, guidage vers {destination}, {callsign_short}."
 
 [[template]]
@@ -620,12 +635,22 @@ text = ["{callsign}, quittez l'attente, procédez direct {fix}."]
 pilot_readback = "Quittons l'attente, direct {fix}, {callsign_short}."
 
 [[template]]
-id = "common.low_altitude"
-text = ["{callsign}, alerte altitude basse, vérifiez votre altitude immédiatement, l'altitude minimale dans votre secteur est {altitude}."]
+id = "common.hold_missed"
+text = ["{callsign}, vous n'êtes pas entré dans l'attente, attente annulée, procédez direct {fix}."]
+pilot_readback = "Attente annulée, direct {fix}, {callsign_short}."
 
 [[template]]
 id = "common.unable_direct_sequence"
 text = ["{callsign}, direct impossible pour la séquence, prévoyez-le dans environ {minutes} minutes."]
+
+[[template]]
+id = "common.direct_deviations"
+text = ["{callsign}, autorisé direct {fix}, déviations à gauche et à droite de la route approuvées pour la météo."]
+pilot_readback = "Direct {fix}, déviations selon besoin, {callsign_short}."
+
+[[template]]
+id = "common.unable_direct_airspace"
+text = ["{callsign}, impossible direct {fix}, espace aérien réglementé sur cette ligne, poursuivez votre route."]
 
 [[template]]
 id = "common.direct_now"
@@ -799,6 +824,36 @@ id = "ground.follow"
 text = ["{callsign}, cédez le passage au {message}, puis suivez-le.", "{callsign}, suivez le {message}."]
 
 [[template]]
+id = "ground.continue_taxi"
+text = ["{callsign}, poursuivez le roulage."]
+
+[[template]]
+id = "ground.traffic_holding"
+text = ["{callsign}, poursuivez le roulage, {message} vous attend."]
+
+[[template]]
+id = "ground.taxi_amended"
+text = ["{callsign}, nouvel itinéraire, roulez via {taxi_route}."]
+pilot_readback = "Roulons via {taxi_route}, {callsign_short}."
+
+[[template]]
+id = "ground.traffic_pulling_in"
+text = ["{callsign}, maintenez position, {message} se gare sur un poste pour vous laisser passer, puis poursuivez le roulage."]
+
+[[template]]
+id = "ground.traffic_pushing_back"
+text = ["{callsign}, maintenez position, {message} est repoussé hors de votre chemin, puis poursuivez le roulage."]
+
+[[template]]
+id = "ground.traffic_rerouting"
+text = ["{callsign}, poursuivez le roulage, {message} prend un autre chemin."]
+
+[[template]]
+id = "ground.traffic_give_way"
+text = ["{callsign}, maintenez position, trafic en croisement devant vous."]
+pilot_readback = "Maintenons position, {callsign_short}."
+
+[[template]]
 id = "ground.cross_behind"
 text = ["{callsign}, derrière {message}, traversez la piste {runway} derrière."]
 pilot_readback = "Derrière le trafic à l'atterrissage, traversons la piste {runway} derrière, {callsign_short}."
@@ -841,6 +896,21 @@ text = ["{callsign}, piste {runway}, autorisé décollage.", "{callsign}, piste 
 pilot_readback = "Piste {runway}, autorisés décollage, {callsign_short}."
 
 [[template]]
+id = "tower.takeoff_heading"
+text = ["{callsign}, piste {runway}, prenez le cap {heading}, autorisé décollage."]
+pilot_readback = "Cap {heading}, piste {runway}, autorisés décollage, {callsign_short}."
+
+[[template]]
+id = "tower.takeoff_backtrack"
+text = ["{callsign}, remontez la piste {runway}, autorisé décollage."]
+pilot_readback = "On remonte la piste {runway}, autorisés décollage, {callsign_short}."
+
+[[template]]
+id = "tower.luaw_backtrack"
+text = ["{callsign}, remontez la piste {runway}, alignez-vous et attendez."]
+pilot_readback = "On remonte la piste {runway}, on s'aligne et on attend, {callsign_short}."
+
+[[template]]
 id = "tower.luaw"
 text = ["{callsign}, piste {runway}, alignez-vous et attendez.", "{callsign}, alignez-vous piste {runway} et attendez."]
 pilot_readback = "On s'aligne piste {runway} et on attend, {callsign_short}."
@@ -849,6 +919,11 @@ pilot_readback = "On s'aligne piste {runway} et on attend, {callsign_short}."
 id = "tower.hold_short_traffic"
 text = ["{callsign}, maintenez avant la piste {hold_short}, {message}."]
 pilot_readback = "Maintenons avant la piste {hold_short}, {callsign_short}."
+
+[[template]]
+id = "tower.hold_short_number"
+text = ["{callsign}, maintenez avant la piste {hold_short}, numéro {message} au départ."]
+pilot_readback = "Maintenons avant la piste {hold_short}, numéro {message}, {callsign_short}."
 
 [[template]]
 id = "tower.handoff_departure"
@@ -901,6 +976,21 @@ pilot_readback = "Remise de gaz, cap de la piste, montons et maintenons {altitud
 id = "tower.go_around_traffic"
 text = ["{callsign}, remettez les gaz, trafic sur la piste, maintenez le cap de la piste, montez et maintenez {altitude}."]
 pilot_readback = "Remise de gaz, cap de la piste, montons et maintenons {altitude}, {callsign_short}."
+
+[[template]]
+id = "tower.go_around_climb_contact"
+text = ["{callsign}, trafic sur la piste, maintenez le cap de la piste, montez et maintenez {altitude}, contactez {station} {frequency}."]
+pilot_readback = "Cap de la piste, montons et maintenons {altitude}, {station} {frequency}, {callsign_short}."
+
+[[template]]
+id = "tower.go_around_now"
+text = ["{callsign}, remettez les gaz."]
+pilot_readback = "Remise de gaz, {callsign_short}."
+
+[[template]]
+id = "tower.go_around_climb"
+text = ["{callsign}, trafic sur la piste, maintenez le cap de la piste, montez et maintenez {altitude}."]
+pilot_readback = "Cap de la piste, montons et maintenons {altitude}, {callsign_short}."
 
 [[template]]
 id = "tower.sequence"
@@ -1039,6 +1129,7 @@ pilot_readback = "Transit approuvé, à ou en dessous de {altitude}, on rappelle
 [fragments]
 cross_fix = "croisez {fix}"
 cross_fix_altitude = "croisez {fix} à {altitude}"
+backtrack_lead = "remontez la piste {runway}"
 hold_fix = "attente à {fix}"
 altitude = "maintenez {altitude}"
 cruise = "prévoyez {cruise}"
@@ -1071,3 +1162,98 @@ landing_traffic = "trafic à l'atterrissage"
 traffic_final = "trafic en finale à {distance} nautiques"
 rejected_vacate = "bien reçu, dégagez par {exit} dès que possible, rappelez prêt au départ"
 rejected_vacate_runway = "bien reçu, dégagez la piste dès que possible, rappelez prêt au départ"
+
+[[template]]
+id = "common.diversion_cancelled"
+text = ["{callsign}, bien reçu, déroutement annulé, procédez direct {destination}, maintenez {altitude}."]
+pilot_readback = "Déroutement annulé, direct {destination}, maintenons {altitude}, {callsign_short}."
+
+[[template]]
+id = "ground.taxi_deice"
+text = ["{callsign}, roulez aire de dégivrage via {taxi_route}, rappelez dégivrage terminé."]
+pilot_readback = "Roulons aire de dégivrage via {taxi_route}, {callsign_short}."
+
+[[template]]
+id = "ground.taxi_deice_hold_short"
+text = ["{callsign}, roulez aire de dégivrage via {taxi_route}, maintenez avant la piste {hold_short}."]
+pilot_readback = "Roulons aire de dégivrage via {taxi_route}, maintenons avant la piste {hold_short}, {callsign_short}."
+
+[[template]]
+id = "ground.taxi_deice_direct"
+text = ["{callsign}, roulez aire de dégivrage, rappelez dégivrage terminé."]
+pilot_readback = "Roulons aire de dégivrage, {callsign_short}."
+
+[[template]]
+id = "common.released"
+text = ["{callsign}, départ autorisé, piste {runway}, rappelez en l'air."]
+pilot_readback = "Départ autorisé, piste {runway}, rappellerai en l'air, {callsign_short}."
+
+[[template]]
+id = "vfr.special_vfr_enter"
+text = ["{callsign}, autorisé à pénétrer dans la zone de contrôle de {destination}, VFR spécial pas au-dessus de {altitude}."]
+pilot_readback = "Autorisé à pénétrer dans la zone de contrôle, VFR spécial pas au-dessus de {altitude}, {callsign_short}."
+
+[[template]]
+id = "vfr.special_vfr_leave"
+text = ["{callsign}, autorisé jusqu'à la limite de zone, VFR spécial pas au-dessus de {altitude}."]
+pilot_readback = "Autorisé jusqu'à la limite de zone, VFR spécial pas au-dessus de {altitude}, {callsign_short}."
+
+[[template]]
+id = "vfr.low_approach"
+text = ["{callsign}, piste {runway}, autorisé approche basse."]
+pilot_readback = "Autorisé approche basse piste {runway}, {callsign_short}."
+
+[[template]]
+id = "vfr.stop_and_go"
+text = ["{callsign}, piste {runway}, vent {wind}, autorisé arrêt-décollage."]
+pilot_readback = "Autorisé arrêt-décollage piste {runway}, {callsign_short}."
+
+[[template]]
+id = "vfr.follow"
+text = ["{callsign}, numéro deux, suivez le {message} en finale."]
+pilot_readback = "Numéro deux, {callsign_short}."
+
+[[template]]
+id = "vfr.extend_downwind"
+text = ["{callsign}, prolongez la vent arrière, numéro deux, le numéro un est un {message} en finale."]
+pilot_readback = "Prolongeons la vent arrière, numéro deux, {callsign_short}."
+
+[[template]]
+id = "vfr.orbit"
+text = ["{callsign}, pour espacement faites un trois-cent-soixante par la {turn}, trafic un {message} en finale."]
+pilot_readback = "Trois-cent-soixante par la {turn}, {callsign_short}."
+
+[[template]]
+id = "vfr.turn_base"
+text = ["{callsign}, virez en étape de base maintenant, piste {runway}."]
+pilot_readback = "Virons en base, {callsign_short}."
+
+[[template]]
+id = "vfr.popup_ifr"
+text = ["{callsign}, autorisé {destination} direct, maintenez {altitude}, transpondeur {squawk}."]
+pilot_readback = "Autorisé {destination} direct, maintenons {altitude}, transpondeur {squawk}, {callsign_short}."
+
+[[template]]
+id = "vfr.service_ended"
+text = ["{callsign}, fin du service radar, affichez sept mille, changement de fréquence approuvé."]
+pilot_readback = "Sept mille, changement de fréquence approuvé, {callsign_short}."
+
+[[template]]
+id = "common.ifr_cancelled"
+text = ["{callsign}, reçu, vol IFR annulé à {time}."]
+pilot_readback = "Vol IFR annulé à {time}, {callsign_short}."
+
+[[template]]
+id = "common.ifr_cancelled_terminated"
+text = ["{callsign}, reçu, vol IFR annulé à {time}, affichez sept mille, changement de fréquence approuvé."]
+pilot_readback = "Sept mille, changement de fréquence approuvé, {callsign_short}."
+
+[[template]]
+id = "common.flight_plan_closed"
+text = ["{callsign}, reçu, plan de vol clôturé."]
+pilot_readback = "Merci, {callsign_short}."
+
+[[template]]
+id = "vfr.enter_zone"
+text = ["{callsign}, autorisé à pénétrer dans la zone de contrôle de {destination} VFR, pas au-dessus de {altitude}, rappelez terrain en vue."]
+pilot_readback = "Autorisé à pénétrer dans la zone de contrôle VFR, pas au-dessus de {altitude}, wilco, {callsign_short}."

@@ -44,6 +44,13 @@ FIXED = {
 }
 
 LINES = {
+    "deice_pad_brake": ("De-icing crew at the pad. Set parking brake and we'll start spraying.",
+                        "We're at the pad with the trucks: set parking brake, then we'll start."),
+    "deice_pad_start": ("Brake's set, starting the de-icing now.", "Thanks, brake set. Spraying now, I'll tell you when you're clean."),
+    "deice_pad_own": ("GSX can't de-ice you here: our own trucks are doing it, a few minutes.",
+                      "Our own trucks are on it, GSX can't de-ice here. A few minutes."),
+    "deice_pad_done": ("De-icing complete, you're clean. Call ground when you're ready to taxi.",
+                       "All done, de-icing complete. Contact ground for your taxi."),
     "ack": ("Copy, {list} coming up.", "No problem: {list}. On the way.", "Sure, I'll get {list} moving.",
             "You got it, {list}.", "{List}, on it."),
     "fuel_level": ("Fuel truck's in position. How much do you want? {low} to {high} percent.",
@@ -52,6 +59,7 @@ LINES = {
     "fuel_noted": ("{percent} percent, got it. I'll tell the truck.",),
     "already": ("{Name}'s already on it.", "{Name} is under way already.", "Already sorted, {name} is working."),
     "already_done": ("{Name} is done already.", "That's finished: {name}."),
+    "already_on": ("{Name}'s connected already.", "{Name} is on already."),
     "not_here": ("I can't get you {name} here.", "{Name} isn't available right now."),
     "no_gsx": ("We've got no ground handling set up here: without GSX running I can't get you {name}.",
                "No GSX running, so no {name}, I'm afraid."),
@@ -115,6 +123,9 @@ LINES = {
     "done_OperateStairs": ("Stairs are done.", "That's the stairs sorted."),
     "done_Boarding": ("Boarding's complete.",),
     "done_Deboarding": ("Everyone's off.", "Deboarding's complete."),
+    "farewell": ("Have a nice trip to {place}!", "Have a good one, enjoy {place}.", "Safe trip to {place}, see you next time.",
+                 "Enjoy {place}, have a good flight."),
+    "farewell_no_place": ("Have a nice trip!", "Have a good flight, see you next time.", "Safe trip, have a good one."),
     "done_Departure": ("All clear on the ramp, have a good flight.", "That's you clear, have a good one."),
     "relay_boarding": ("That's one for the cabin crew, I'll pass it on.", "Cabin crew handle that, I'll let them know."),
 }

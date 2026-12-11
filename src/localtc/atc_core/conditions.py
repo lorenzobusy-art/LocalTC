@@ -43,6 +43,7 @@ from localtc.atc_core.airport import aircraft_size
 from localtc.atc_core.phraseology import speech
 from localtc.atc_core.values import Phrase
 from localtc.sim_api import OwnshipState, TrafficTarget
+from localtc.sim_api.geo import dlon
 
 if TYPE_CHECKING:
     from localtc.atc_core.facilities import Facility
@@ -63,6 +64,8 @@ WAKE_DEPARTURE_S = {"H": 120.0, "J": 180.0}  # behind a heavy (a super) departin
 WAKE_LANDING_S = 150.0  # a heavy landed this recently ahead on the same runway: the landing clearance cautions
 FOLLOW_CLOSE_NM = 2.5  # closing on the traffic followed inside this: slow down
 FOLLOW_CLOSING_KT = 20.0
+FOLLOW_SLOW_LAST_NM = 4.0  # ... and no "reduce to final approach speed" inside this on the final: it's flown already
+FOLLOW_SLOW_LOWEST_FT = 1000.0  # ... nor this low (over the threshold, or landed: Fort Lauderdale said it at 83 ft)
 SPEED_UNTIL_NM = 5.0  # "maintain 170 knots until five mile final"
 SPEED_OFF_KT = 15.0  # this far off the assigned speed ...
 SPEED_OFF_S = 20.0  # ... this long, and it's said again (once)
@@ -135,7 +138,11 @@ class ConditionsMixin:
     # --- what the conditions know of the traffic -----------------------------------------------------------------
 
     def _wake_of(self, target: TrafficTarget) -> str:
-        return aircraft_size.wake_category(target.atc_model)
+        """Its wake category by its type (the sim's model words and title), and a heavy whatever its type when the sim's
+        AI says it is (ATC HEAVY)."""
+        wake = aircraft_size.wake_category(self._type_of(target))  # type: ignore[attr-defined]
+        flight = self._flights.get(target.object_id) if hasattr(self, "_flights") else None  # type: ignore[attr-defined]
+        return "H" if flight is not None and flight.heavy and wake not in ("H", "J") else wake
 
     def _own_wake(self) -> str:
         return aircraft_size.wake_category(self.state.flight.aircraft_type or self._aircraft_title) or "M"
@@ -436,6 +443,9 @@ class ConditionsMixin:
         tuned = self.state.comms.tuned
         if geo is None or c.reminded or tuned is None or tuned.controller != "tower" or own.on_ground:
             return False
+        final = self.tracker.context.final
+        if own.alt_agl_ft < FOLLOW_SLOW_LOWEST_FT or (final is not None and final.distance_nm < FOLLOW_SLOW_LAST_NM):
+            return False
         gap = _nm(own.lat, own.lon, target.lat, target.lon)
         if gap < FOLLOW_CLOSE_NM and own.gs_kt - target.gs_kt > FOLLOW_CLOSING_KT:
             c.reminded = True
@@ -529,5 +539,5 @@ LANDING_OR_ROLL_KT = 200.0  # (on the ground at all: landed)
 
 def _nm(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dy = (lat2 - lat1) * 60.0
-    dx = (lon2 - lon1) * 60.0 * math.cos(math.radians((lat1 + lat2) / 2))
+    dx = dlon(lon1, lon2) * 60.0 * math.cos(math.radians((lat1 + lat2) / 2))
     return math.hypot(dx, dy)

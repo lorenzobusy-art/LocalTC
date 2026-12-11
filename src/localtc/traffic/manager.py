@@ -39,6 +39,8 @@ just made carries on from where it was made (the bridge holds it there the momen
 """
 
 import logging
+import contextlib
+import functools
 import math
 import random
 import zlib
@@ -47,26 +49,32 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from localtc.atc_core.airport.aircraft_size import departure_gap_s, wake_category, wingspan_m
+from localtc.atc_core import airlines
+from localtc.atc_core.airport.aircraft_size import departure_gap_s, fits_stand, wake_category, wingspan_m
 from localtc.atc_core.airport.geometry import AirportGeometry
 from localtc.atc_core.airport.taxi_route import TaxiGraph
+from localtc.atc_core.ground_priority import Arbiter, Decision, Mover, Pilot, between, goes_first, stop_speed_kt
 from localtc.sim_api import (
     AiLights,
     AiObjectAssigned,
     AiTrack,
     Airport,
+    LocalTrafficFlights,
     OwnshipState,
     RemoveAiAircraft,
     SetAiVar,
     SpawnAiAircraft,
     TrafficControlStatus,
+    TrafficFlight,
     TrafficSnapshot,
 )
 from localtc.sim_api.geo import advance, bearing_deg, haversine_nm, unit
 from localtc.traffic import airlines as airline_data
 from localtc.traffic.feed import Flight
-from localtc.traffic.ground import TURN_RADIUS_M, Follower, free_stand, rounded, taxi_in_path
+from localtc.traffic.ground import TURN_RADIUS_M, WHEELBASE_M, Follower, free_stand, rounded, taxi_in_path
 from localtc.traffic.models import ModelPicker
+from localtc.traffic.models import parse as parse_model
+from localtc.traffic.replayed import HEX_PREFIX, REPLAY_S, Departure, Replays
 
 log = logging.getLogger(__name__)
 
@@ -75,6 +83,7 @@ KT_TO_FPM = 101.27
 M_PER_NM = 1852.0
 LEAVE = 1.15  # beyond the radius by this much: taken away (a little past, so one on the edge doesn't flicker)
 STALE_S = 40.0  # no position for this long: lost (or, standing at a gate, parked there for good)
+RUNWAY_STALE_S = 45.0  # a live one on a runway with no report this long: taken away (it was rolling or lining up)
 LOST_S = 75.0  # carried on this long without a position at most
 RECKON_FT = 20000  # a cruise this high or higher, lost to the feed, is carried on along its track...
 RECKON_MAX_S = 900.0  # ...for this long at most after its last real move
@@ -83,6 +92,18 @@ FIRST_LOT_S = 30.0  # the first lot: everything around when the traffic comes on
 SNAP_M = 45.0  # a live aircraft standing this close to a parking spot is put on it
 CLEAR_OF_USER_M = 70.0
 RESERVED_M = 35.0
+SPAN_BUCKETS = (24.0, 36.0, 52.0, 65.0, 80.0)  # taxi routes planned for the wings of the next size up
+JUNCTION_M = 15.0  # a point of a way this close to where three taxiways meet is at that junction
+JUNCTION_SHORT_M = 25.0  # waiting for a stretch to clear: this far short of the junction before it, out of the crossing
+STANDOFF_M = 150.0  # two this close, nose to nose and both stopped ...
+STANDOFF_SEEN_S = 6.0  # ... this long: a standoff, got out of at once
+STANDOFF_FACING_DEG = 70.0  # each within this of the other's nose
+CLEAR_PUSH_M = 160.0  # pushed back this far along its way at most, to clear the other's
+STAND_NEAR_M = 400.0  # a free stand to pull into, this close
+STAND_WAIT_S = 45.0  # in it this long at least (the other past), then out again
+SAFETY_LOOK_S = 1.0
+PRELOAD_NM = 40.0  # the destination's gates filled once the user is this close, well before it's in sight
+USER_ROUTE_CLEAR_M = 40.0  # a planned parked aircraft not made this close to the user's taxi route in
 COUNTED_EVERY_S = 300.0
 # The live flights' places, shared out: the nearest alone were all on the ground at a busy airport (29 of the nearest 30
 # at Phoenix, within 0.7 nm of the user, with 53 descending further out). What a share doesn't use goes to the others.
@@ -110,6 +131,7 @@ HIGH_CLIMB_FT = 18000.0  # climbing above this: on its way through
 SHOWN_ALREADY = 0.6  # one already in the sim counts as this much nearer, so two about as near don't swap places
 FLOWN_IN = ("approach", "landing", "go_around")
 FLOWN_OUT = ("departing", "hold", "give_way", "taxi_out")
+IN_VIEW_M = 400.0  # nothing's made on the ground this near the user once the first lot is in: seen appearing
 OWN_STAND_CLEAR_M = 1500.0  # the stand the user left is kept empty until they're this far away (or off the ground)
 LINE_UP_IN_M, LINE_UP_ON_M = 60.0, 70.0  # a held departure joins the centreline this far along, and rolls on this far
 # Parked aircraft are put at the airport the user is on the ground at (the nearest within this), never while flying:
@@ -119,6 +141,10 @@ LINE_UP_IN_M, LINE_UP_ON_M = 60.0, 70.0  # a held departure joins the centreline
 # the controller to tell it (``_calls``). A new one appears this long after it's first heard.
 LIVE_DELAY_S = 30.0
 HISTORY_S = 240.0
+# Coming in to the destination this close: its replayed departures at the gates and taxiing out by the time the user
+# lands ("make sure a healthy amount of departures are still there when we come into approach").
+REPLAY_ARRIVING_NM = 40.0
+REPLAY_CLEARANCE_S = 10 * 60.0  # a replayed departure's clearance on delivery this long before its push
 PARKED_STAY_S = 45 * 60.0  # an arrival on its stand stays this long (turning round), then goes
 CALLS_GAP_S = 20.0  # the controllers' calls to the real flights at one airport this far apart at least
 # ... and each said within this long of when it was due, or not at all: saved up while the user was on another
@@ -128,8 +154,8 @@ FINAL_CALL_NM = 6.0  # an arrival is cleared to land this far out
 PARKED_AROUND_NM = 5.0
 PARKED_SLOW_KT = 40.0  # ... once off the landing roll
 PARKED_LEAVE_NM = 30.0  # and taken away once the user is this far from the airport again
+PARKED_LEAVE_FLYING_NM = 10.0  # ... the made-up ones this far, flying (the real ones at their gates stay to PARKED_LEAVE_NM)
 PARKED_PER_TICK = 1  # made one at a time: the sim loads each model's textures as it comes (all at once stutters)
-JETWAY_WAIT_S = 20.0  # an airliner the sim's ATC was asked to park and didn't (no stand for it): placed as before
 PARKED_EVERY_S = 3.0  # and one every 3 s: ten in ten seconds held a 757's frame rate at 7 while they loaded
 LIVE_PER_TICK = 2
 GATES_AUTO_MAX = 0.75  # "auto" leaves a quarter of the gates free at least (the real arrivals, the user's)
@@ -138,6 +164,7 @@ STATUS_EVERY_S = 5.0
 SHORT_FINAL_NM = 4.0
 # Sent around for the user taking off: rolling, only this close in; cleared and about to roll, this close
 ROLLING_USER_KT, ROLLING_FINAL_NM, CLEARED_FINAL_NM = 10.0, 1.5, 2.5
+TURNING_OFF_KT, TURNING_OFF_FINAL_NM, ROLLOUT_FINAL_NM = 3.0, 1.0, 2.0  # the user landed and taxiing off: closer still
 SHORT_FINAL_AGL = 2000.0
 RUNWAY_NEAR_M = 120.0
 HELD_RELEASE_S = 20.0  # the user off the runway this long: the held departure goes
@@ -149,11 +176,28 @@ GIVE_WAY_CLEAR_M = 150.0  # ... and goes on once the user is this far away (or b
 GIVE_WAY_AGAIN_S = 45.0  # ... and isn't stopped again for this long after it goes on
 HANDOFF_AGL = 600.0  # a departure this high: tower hands it to departure
 VACATE_KT = 70.0  # an arrival slowed to this on its rollout: tower sends it to ground
-USER_SPAN_M = 45.0  # one taxiing out whose route comes this close to the user standing still waits for them
+USER_BODY_M = 30.0  # its route this close to the user: through the aircraft itself, never driven on
+USER_SPAN_M = 45.0
+NEAR_GROUND_M = 400.0  # LocalTC's aircraft this close to the user on the ground: ATC decides who gives way
+GUARD_MARGIN_M = 10.0
+SAFETY_SHARE = 0.9  # the safety net: wing tips (a span's half each, a little less: the tips aren't at the nose) ...
+SAFETY_MARGIN_M = 4.0  # ... and this apart at least
+SAFETY_LOOK_M = 30.0  # (beyond its braking distance)  # never closer to the user ahead of it than half its span, half theirs and this
+GUARD_LOOK_M = 40.0  # (beyond its braking distance)
+GUARD_CONE_DEG = 75.0
+BEHIND_DEG = 110.0  # this far off the user's nose: behind them, out of sight
+YIELD_LONGEST_S = 600.0
+YIELD_TTL_LEFT_S = 300.0  # waiting for the user this long: taken away, only out of their sight
+USER_AT_HOLD_M = 150.0  # the user standing this close to a runway's edge: at its holding point
+USER_FIRST_MAX_S = 300.0  # the user there first: LocalTC's departures wait for them this long at most  # one taxiing out whose route comes this close to the user standing still waits for them
+REROUTE_AFTER_S = 8.0  # one stood this long waiting for a user standing on its way takes another way round, if any (20 s: "another standoff")
 GIVE_WAY_MAX_S = 180.0  # ... or after this long at most
 # Taxiing, it stops this far (nose to nose) behind another of LocalTC's ahead going the same way: a line to the hold
 # short, not all of them piled onto it ("the aircraft ahead of me are all bundled up together").
 QUEUE_M = 75.0
+USER_PATH_M = 35.0  # a stretch of taxiway this near the user's cleared route still ahead of them ...
+USER_PATH_PENALTY_M = 400.0  # ... costs this much more, so another way round is taken where there's one
+USER_PATH_STEP_M = 25.0
 # In line, it brakes to stop this far behind the one ahead (nose to nose), slowing in good time (v = sqrt(2 a d)):
 # stopped dead from taxi speed, the one in front of the user "stopped so suddenly", again and again.
 QUEUE_GAP_M = 55.0
@@ -175,6 +219,7 @@ LOCAL_TTL_S = 300.0  # a go-around or a released departure flown by LocalTC this
 FEED_FRESH_S = 15.0  # the feed answered, with something new, this recently: it's working
 HEARD_AGAIN_M = 1500.0  # one LocalTC is landing, heard again this close to where LocalTC has it: the real one again
 QUIET_S = 20.0  # an arrival on final not heard from this long (low, out of the receivers' sight): LocalTC lands it
+QUIET_LANDING_AGL = 3000.0  # ... only one this low over the field (and the glide path's height further out)
 FINAL_NM = 15.0
 GLIDE = math.tan(math.radians(3.0))
 EXTRAPOLATE_S = 60.0  # carried on past its last position this long at most (as the bridge does) ...
@@ -211,17 +256,24 @@ NATIVE_PARKED = 6  # this many of the sim's own standing about: its parked aircr
 # a third or more are out flying.
 BY_HOUR = (0.92, 0.93, 0.93, 0.92, 0.9, 0.85, 0.75, 0.62, 0.58, 0.6, 0.62, 0.62, 0.6, 0.58, 0.6, 0.6, 0.58, 0.58,
            0.6, 0.65, 0.72, 0.8, 0.86, 0.9)
-GA_TYPES = ("C172", "PA28", "SR22", "C208", "TBM9", "C25C", "DA62")
+GA_TYPES = ("C172", "PA28", "SR22", "C208", "TBM9", "C25C", "DA62", "DA40", "C182", "BE36", "BE58", "SR20", "PC12")
 # A big airport's GA ramp is business jets (no Cessnas at an international airport), a mid-size one's turboprops too.
-BIZJET_TYPES = ("C56X", "CL60", "GLF5", "E55P", "C680", "GLEX", "FA7X", "C25A")
-TURBOPROP_TYPES = ("C208", "PC12", "BE20", "TBM9", "C56X", "E55P")
-GA_SAME_MODEL = 3  # this many of one model on an airport's GA ramps: a whole ramp of TBMs is the one model installed, not an airport
+BIZJET_TYPES = ("C56X", "CL60", "GLF5", "E55P", "C680", "GLEX", "FA7X", "C25A", "C25C", "C25B", "C68A", "C700",
+                "C750", "E50P", "E545", "E550", "PC24", "B350", "PC12")
+TURBOPROP_TYPES = ("C208", "PC12", "BE20", "B350", "TBM9", "KODI", "C56X", "E55P", "E50P", "C25C", "SF50", "BE58")
+GA_SAME_MODEL = 3  # this many of one model on an airport's GA ramps at least may stand there ...
+GA_SAME_SHARE = 0.25  # ... or this share of them: a whole ramp of the one black and red TBM is the model installed, not an airport
+GA_MODELS = 8  # an airport's GA ramps drawn with this many models (and liveries) at most
+GA_ALL = frozenset(GA_TYPES + BIZJET_TYPES + TURBOPROP_TYPES)
+NEAR_GATES_M = 60.0  # a "GA ramp" spot this close to a gate is the scenery's way of typing a gate (Kennedy's Gate 31)
 CARGO_TYPES = ("B744", "B77L", "MD11", "B763", "A306")
 CARGO_AIRLINES = ("FDX", "UPS", "DHK", "CLX", "GTI", "CKS", "ABX", "BOX", "CAO", "QTR", "ATN")
 HUB_GATES, REGIONAL_GATES = 40, 10  # an airport with this many gates is a hub; under the other, a small field
 # A large "GA" ramp spot at an airline airport is a remote airliner stand (Haneda's scenery calls its 157 remote stands
 # RAMP_GA_LARGE): it gets an airliner of its size, not a light aircraft.
 REMOTE_STAND_M = 18.0
+# A stand this big takes an A320 or a 737 (``fits_stand``: half its 36 m span, a metre given): smaller, a regional jet.
+MEDIUM_STAND_M = 17.0
 # The ground, LocalTC's: pushed back this far onto the taxiway at a walking pace, engines started for this long, then
 # the taxi; an arrival this close in and this low is LocalTC's to land and taxi in; a departure LocalTC took off goes
 # back to the live data once up this high and this close to the real one.
@@ -239,6 +291,8 @@ GO_AROUND_CLIMB_S = 60.0  # a go-around climbs away this long at least before it
 # Transat came down on 06L with only 06R in use). It's flown to that runway's final (round by a downwind and a base
 # when it's on the wrong side), spaced behind the one ahead, and landed.
 APPROACH_NM = 25.0
+HUB_GATES = 20  # an airport with this many gates is an airliners' one ...
+LIGHT_HUB_FINAL_NM = 4.0  # ... where a light aircraft with no route lands only from this close in on a final
 APPROACH_AGL = 10000.0
 JOIN_NM, JOIN_LIGHT_NM = 8.0, 3.0  # the final, joined about this far out (a light aircraft: a circuit's)
 DOWNWIND_NM, DOWNWIND_LIGHT_NM = 4.0, 1.5  # the downwind and the base turn this far from the centreline
@@ -247,6 +301,10 @@ APPROACH_TURN_DPS = 3.0  # a rate one turn
 APPROACH_DESCENT_FPM = 2500.0
 GLIDE_FT_NM = 318.0  # 3 degrees
 SPACING_NM, SPACING_LIGHT_NM = 4.0, 2.0  # on one final, this far behind the one ahead at least: else a turn round first
+# Taken over, each is given its place in the line: its way to the final stretched to come in this far behind the
+# last one ahead (``_slot``), so the turn round in front of the final is for what can't be helped
+SEQUENCE_NM, SEQUENCE_LIGHT_NM = 6.0, 3.0
+STRETCH_MAX_NM = 30.0  # the base turned no further out than this
 TOO_HIGH_FT = 1000.0  # this much over the glide path turning final: a turn round to lose it
 ORBITS_MAX = 3
 ESTABLISHED_M = 150.0  # this close to the centreline, and lined up with it: on the final (``_fly_landing`` from here)
@@ -256,6 +314,7 @@ RUNWAY_SHORT_M = 1500.0  # an airliner's airport has a runway this long at least
 LINE_UP_CLEAR_NM = 4.0  # a departure doesn't line up with one of LocalTC's arrivals this close in on that runway
 HEAD_ON_NM = 15.0  # ... nor go off the other end of the user's landing runway with the user this close to it
 OCCUPIED_NM = 1.0  # an arrival this close in with another of LocalTC's on the runway: sent around
+IN_USE_ARRIVAL_NM = 2.5  # an arrival this close in: nothing taxis across its runway
 LAND_CALL_CLEAR_NM = 3.0  # ... and this close in, not cleared to land while the runway is still taken
 REJOIN_TTL_S = 15 * 60.0  # a departure off ATC's runway flies to the real one's track this long at most
 REJOIN_LEAD_S = 60.0  # ... steering for where the real one will be this far ahead
@@ -267,6 +326,12 @@ SPOT_LEAVE_M = 20.0  # one on its stand leaves it (pushed back) only when the re
 # An arrival stays on its stand this long whatever the real one does: still taxiing in behind LocalTC's (it was parked
 # first), stopping and going again on the way, its position wandering at the gate. Every one of them was a pushback.
 TURNAROUND_S = 1500.0
+# A real departure first heard this far from every stand is out on the taxiways (``_join_taxi_out``); this near a
+# holding point and stopped, it's holding short there.
+JOIN_AWAY_FROM_STANDS_M, JOIN_HOLD_M = 80.0, 60.0
+# Listening this long before a real one was first heard moving on the ground, it would have been heard landing if it
+# had: never heard in the air, it's on its way out
+LANDED_UNHEARD_S = 600.0
 MOVING_OFF_KT = 5.0  # first heard on the ground this fast (not the receivers' knot or two at a gate): it's taxiing
 OVERLAP_M = 30.0  # a live one standing this close to another of LocalTC's isn't made (two on one stand)
 TAXI_TTL_S = 20 * 60.0  # one LocalTC taxies in itself, this long at most
@@ -286,11 +351,19 @@ class TrafficSettings:
     # Made-up airliners at the gates too, with their own limit: "none" (the gates have the real ones only: at a gate
     # with its transponder on, or an arrival on its stand), "auto" (as busy as the airport is at that hour, counting the
     # real ones there, and never every gate: GATES_AUTO_MAX at most), or "fixed" (``max_gates`` of them, the hour aside)
-    gates: str = "none"
+    gates: str = "auto"
     max_gates: int = 12
-    ai_jetways: bool = True  # the made-up airliners at the gates parked by the sim's ATC: jetways (it picks the gate)
     ground_vehicles: bool = False  # the sim's vehicles driving about the user's airport (vehicles.py)
     live_delay_s: float = 30.0  # LIVE_DELAY_S
+    # Today's real departures replayed at the user's airport (replayed.py): "auto" where the live feed has nobody moving
+    # on its ground, "on" always, "off" never
+    replay_departures: str = "auto"
+    # On the ground: LocalTC's traffic always gives way to the user (else the rules decide, the user included); a
+    # standoff got out of within this long at each step (held, round another way, into a stand, pushed back, gone);
+    # nose to tail in a line this far
+    yield_to_me: bool = True
+    standoff_s: float = 30.0
+    gap_m: float = 20.0
 
 
 @dataclass
@@ -323,6 +396,16 @@ class AtcLink:
     # The user arriving: (airport, the runway end ATC gave it), in the air for it; None otherwise. No departure off the
     # other end of that runway towards it (Fort Lauderdale's went off 10L into the user's landing on 28R).
     user_arrival: Callable[[], tuple[str, str] | None] = lambda: None
+    # The user's cleared taxi route still ahead of them: (airport, [(lat, lon), ...]), or None. LocalTC's traffic plans
+    # its own ways round it (Madrid: an arrival taxied in head-on along it, and stood nose to nose with the user).
+    user_taxi: Callable[[], tuple[str, list[tuple[float, float]]] | None] = lambda: None
+    # Who gives way on the ground between the user and each of LocalTC's aircraft near them (ground_priority.py),
+    # decided by ATC, which tells the pilot: (the aircraft, now) -> {object id: decision}. None: decided here alone
+    # (a test, the traffic with no ATC).
+    ground_priority: Callable[[list[Mover], float], dict[int, Decision]] | None = None
+    # The runway the user is taxiing out to: (airport, runway end), or None. Its line at the holding point counts them.
+    user_departure: Callable[[], tuple[str, str] | None] = lambda: None
+    user_span: Callable[[], float] = lambda: 36.0  # the user aircraft's wingspan, metres
 
 
 @dataclass
@@ -351,6 +434,7 @@ class Local:
     roll_after: float = 0.0  # a departure lined up: rolls from here on (once tower's cleared it on the radio)
     behind: tuple[str, float, float, float] | None = None  # in line: the one ahead, since when, and where it was then
     user_wait_t: float | None = None  # taxiing out: since when it's stood waiting for the user
+    rerouted_t: float | None = None  # when it last looked for another way round the user standing in its way
     pitch: float = 0.0  # the attitude shown, eased towards what it's doing (rotation, the flare, the nose lowered)
     spoilers: bool = False  # out on the landing roll
     path: list[tuple[float, float]] = field(default_factory=list)  # flying an approach: the points still ahead
@@ -363,6 +447,18 @@ class Local:
     rejoin: bool = False  # a departure off ATC's runway, flying to the real one's track
     go_t: float = 0.0  # taxiing out: moves on once its clearance has been heard (the taxi, a crossing, the takeoff)
     crossed: tuple[str, ...] = ()  # the runways it's been cleared across
+    no_way_round: bool = False  # looked for another way round the user and found none
+    # Getting out of a standoff (``_standoffs``): the step it's on (1 round another way, 2 into a stand, 3 pushed back,
+    # 4 taken away), since when, what it's doing ("reroute", "stand", "push"), and from whom ("user" or a plane's key)
+    resolve_step: int = 0
+    resolve_t: float = 0.0
+    resolving: str = ""
+    resolve_from: str = ""
+    clear_path: list[tuple[float, float]] | None = None  # being pushed back along these (lat, lon), clear of the other
+    pull_in: bool = False  # taxiing out, into a stand to let another by: out again from it afterwards
+    waiting_for: str = ""  # stopped for: "user", another's key, or "" (what a standoff and a deadlock are found by)
+    stopped_t: float | None = None  # stood still (taxiing) since
+    yielded_t: float | None = None  # since when it's been waiting for the user (ATC's decision): taken away out of sight after long
 
 
 @dataclass
@@ -381,6 +477,7 @@ class Plane:
     turn_dps: float = 0.0
     last_track: tuple[float, float] | None = None  # (track, when): the turn worked out from the next one
     lights: tuple = ()
+    squawk_sent: str = ""  # the transponder code the sim was last given for it
     spoilers_shown: bool = False  # what the sim was last told of its spoilers
     gear_told_t: float = -1e9  # when it was last told again that its gear should be down
     created_t: float = 0.0
@@ -401,14 +498,16 @@ class Plane:
     stood_t: float = 0.0  # on its stand, when the real one was last seen standing still (its next move is its push)
     push_due: bool = False  # first heard taxiing out: pushed back as soon as it's made
     departed: bool = False  # took off by LocalTC and handed back to the live data: not an arrival where it took off
-    jetway: bool = False  # parked by the sim's ATC (its jetway docks), on a stand the sim picked
-    located: bool = True  # (a jetway one: its stand known, from where the sim put it)
-    jetway_tried: bool = False  # the sim's ATC was asked and couldn't (or put it where it can't stand): placed by LocalTC
-    asked_t: float = 0.0  # when it was asked of the sim
 
     @property
     def live(self) -> bool:
         return self.key.startswith("live:")
+
+
+def _ga_flight(airline: str, kind: str) -> bool:
+    """A private or business flight: no airline's, or a light aircraft or business jet (NetJets' Citations): parked on a
+    GA ramp, never at a jetway."""
+    return not airline or (kind or "").upper() in GA_ALL
 
 
 def _light(title: str) -> bool:
@@ -435,6 +534,12 @@ class TrafficManager:
         self.flights: dict[str, Flight] = {}  # by hex: the newest position of each
         self.history: dict[str, list[Flight]] = {}  # by hex: its positions over the last few minutes, oldest first
         self._moved_t: dict[str, float] = {}  # by hex: when its reported position last really moved
+        # By hex, for the session: when it was first heard, and whether it was ever heard flying or standing on the
+        # ground (one moving on the ground without a known route is a departure if it stood first, or was never in the air)
+        self._heard_t: dict[str, float] = {}
+        self._flew: set[str] = set()
+        self._stood: set[str] = set()
+        self._reported_t: dict[str, float] = {}  # by hex: its latest report (a stale one re-sent too): what "frozen" is judged by
         self._calls_t: dict[str, float] = {}  # by airport: the last call to one of the real flights there
         # The calls made to each real flight, kept when it's taken away and made again (out of the nearest few, back
         # in): N711UW was cleared to taxi twice, the same long route four minutes apart.
@@ -448,7 +553,6 @@ class TrafficManager:
         from localtc.traffic.vehicles import VehicleFleet
 
         self.vehicles = VehicleFleet(self)  # the ground vehicles ([traffic] ground_vehicles)
-        self._jetway_undo: list[Plane] = []  # parked by the sim's ATC where it can't stay: made again by LocalTC
         self._gear_again: list[Plane] = []  # gear seen up that should be down: told again on the next tick
         self.airports: dict[str, Airport] = {}
         self._geometry: dict[str, AirportGeometry] = {}
@@ -459,6 +563,7 @@ class TrafficManager:
         self.recent: deque[str] = deque(maxlen=6)
         self._next_request = FIRST_REQUEST
         self._status_t = -1e9
+        self._cards: dict[int, TrafficFlight] = {}  # each aircraft's card as the Live Map was last sent it
         self._first_t: float | None = None
         self._user_runway: tuple[str, str, str] | None = None
         self._user_runway_t = 0.0  # when the user last had a runway
@@ -474,6 +579,19 @@ class TrafficManager:
         self._fps_t, self._fps_high = 0.0, 0
         self._gates_here = 0  # the gates at the airport being filled (what kind of airport it is)
         self._ga_standing: Counter = Counter()  # ... and the models on its GA ramps so far
+        self._ga_cap = GA_SAME_MODEL  # ... and how many of one model at most
+        self._gate_spots: dict[str, frozenset[int]] = {}  # by airport: its airliners' gates (``_gate_like``)
+        self._radius_at: dict[tuple[float, float], float] = {}
+        self.replays = Replays(self.s.replay_departures)  # real departures replayed where the feed has no ground
+        self._replay_next = 0.0  # when the next replayed departure may be made (one at a time, as the parked ones)
+        self._arbiter = Arbiter(yield_to_me=self.s.yield_to_me, gap_m=self.s.gap_m)  # with no ATC to say
+        self._decisions: dict[int, Decision] = {}  # ... this second's, by object id
+        self._user_holding: dict[tuple[str, str], float] = {}  # the user at a runway's holding point: since when
+        self._traffic_yield: dict[int, tuple[float, str, str]] = {}  # object id: (stop along its way, from whom, why)
+        self._pair_loser: dict[tuple[int, int], int] = {}  # two of LocalTC's in each other's way: the one waiting
+        self._standoff_t: dict[tuple[str, str], float] = {}  # two nose to nose, both stopped: since when
+        self._junction_xy: dict[str, list[tuple[float, float]]] = {}  # by airport: where three or more taxiways meet
+        self._native_ground: list[tuple[float, float, float, float]] = []  # the sim's own on the ground: lat, lon, hdg, gs
 
     # --- what happens ------------------------------------------------------------------------------------------
 
@@ -489,14 +607,25 @@ class TrafficManager:
     def on_feed(self, flights: list[Flight] | None, source: str, now: float) -> None:
         """A new set of live positions (None: no source answered)."""
         self.feed_ok = flights is not None
-        if flights is None:
-            return
-        self.source = source
-        self.feed_t = now
+        if flights is not None:
+            self.source = source
+            self.feed_t = now
+        # (No source answering, all busy: the cruising ones are still carried on below, and the lost let go. Left as
+        # they were, every one of them was "stood still in the air" 45 s later, and taken away: over Turkey and Iraq,
+        # adsb.lol busy every other minute, "is there really not a single soul in my area?")
         mine = "".join(self.atc.user_callsign().split()).upper()
         # (The real DAL1827 was flying beside the user's DAL1827, and taxied in to a gate at La Guardia.)
-        fresh = {f.hex: f for f in flights if f.hex and not (mine and "".join(f.callsign.split()).upper() == mine)}
+        fresh = {f.hex: f for f in flights or () if f.hex and not (mine and "".join(f.callsign.split()).upper() == mine)}
+        if flights is not None and self.replays.active and (a := self.airports.get(self.replays.active)) is not None:
+            kept = self.replays.observe(list(fresh.values()), (a.icao, a.lat, a.lon, a.elev_ft), self.routes, now)
+            fresh = {f.hex: f for f in kept}
         for hex_, f in fresh.items():
+            self._reported_t[hex_] = max(self._reported_t.get(hex_, f.t), f.t)
+            self._heard_t.setdefault(hex_, now)
+            if not f.on_ground:
+                self._flew.add(hex_)
+            elif f.gs_kt < MOVING_OFF_KT:
+                self._stood.add(hex_)
             old = self.flights.get(hex_)
             if old is not None and (stuck(old, f) or _still(old, f)) and self._reckons(hex_, old, f.t):
                 f = reckoned(old, f.t)  # out of the receivers' sight in the cruise: on along its track (see ``reckoned``)
@@ -520,6 +649,7 @@ class TrafficManager:
         for hex_ in [h for h, f in self.flights.items() if now - f.t > LOST_S * 2]:
             del self.flights[hex_]
             self._moved_t.pop(hex_, None)
+            self._reported_t.pop(hex_, None)
             self.history.pop(hex_, None)
             self._said.pop(f"live:{hex_}", None)
 
@@ -586,10 +716,11 @@ class TrafficManager:
             # Who it is, for ATC (and the map): the airline's code and number, or a registration.
             out += [SetAiVar(object_id=ev.object_id, name="ATC ID", text=plane.callsign[:9])]
             if plane.flight is not None and plane.flight.airline:
-                out += [SetAiVar(object_id=ev.object_id, name="ATC AIRLINE", text=plane.flight.airline),
-                        SetAiVar(object_id=ev.object_id, name="ATC FLIGHT NUMBER", text=plane.callsign[3:])]
-        if plane.jetway:
-            return out  # where the sim parked it, at its jetway: never moved (its stand is learned from the traffic)
+                # The airline as it's said ("United", as the sim's own traffic carries it: not "UAL"), and its number
+                parts = airlines.split(plane.callsign)
+                said, number = (parts[1], parts[2]) if parts is not None else (plane.flight.airline, plane.callsign[3:])
+                out += [SetAiVar(object_id=ev.object_id, name="ATC AIRLINE", text=said),
+                        SetAiVar(object_id=ev.object_id, name="ATC FLIGHT NUMBER", text=number)]
         out += self._track(plane, now)  # from where it was made (the bridge holds it there): eased, not jumped
         return out
 
@@ -607,15 +738,13 @@ class TrafficManager:
                 self._gear_again.append(plane)
 
     def on_snapshot(self, snap: TrafficSnapshot) -> None:
-        self._gear_seen(snap)
-        for target in snap.targets:
-            plane = self.by_object.get(target.object_id)
-            if plane is not None and plane.jetway and not plane.located:
-                self._stood_by_sim(plane, target.lat, target.lon)
         """The sim's traffic: anything not LocalTC's is the sim's own (it should be off while this is on)."""
+        self._gear_seen(snap)
         others = [t for t in snap.targets if t.object_id not in self.by_object]
         self.native = sum(1 for t in others if t.gs_kt > 1.0 or not t.on_ground)
         self.native_spots = [(t.lat, t.lon) for t in others if t.on_ground]
+        # (where the sim's own are on the ground, moving or not: LocalTC's never taxi into them)
+        self._native_ground = [(t.lat, t.lon, t.hdg_true, t.gs_kt) for t in others if t.on_ground]
 
     def set_on(self, on: bool) -> list[Any]:
         """Switched on or off from the app: off takes every aircraft of LocalTC's away at once."""
@@ -649,9 +778,9 @@ class TrafficManager:
         if not self.on or self.own is None:
             return []
         out: list[Any] = self._gear_commands()
-        out += self._jetway_undone()
         out += self.vehicles.tick(now, self._vehicles_at() if self.s.ground_vehicles else "")
         out += self._live(now)
+        out += self._replay(now)
         if self.s.parked or self.s.gates != "none":
             out += self._parked(now)
         out += self._dedupe()
@@ -659,11 +788,79 @@ class TrafficManager:
         self.atc.managed({p.object_id for p in self.planes.values() if p.object_id is not None})
         if self.s.atc_control:
             out += self._atc(now)
+        self._decide_ground(now)
+        self._decide_traffic(now)
+        out += self._standoffs(now)
         out += self._local(now)
         if now - self._status_t >= STATUS_EVERY_S:
             self._status_t = now
             out.append(self.status(now))
+            if (cards := self.cards(now)) is not None:
+                out.append(cards)
         return out
+
+    def cards(self, now: float) -> LocalTrafficFlights | None:
+        """What the Live Map's card says of each of LocalTC's aircraft (its model and livery, where it's flying from and
+        to, what it's doing, its runway, stand and squawk), the ones changed since last time; None: nothing has."""
+        cards = {p.object_id: self._card(p, now) for p in self.planes.values() if p.object_id is not None}
+        changed = tuple(c for k, c in cards.items() if self._cards.get(k) != c)
+        gone = tuple(k for k in self._cards if k not in cards)
+        self._cards = cards
+        if not changed and not gone:
+            return None
+        return LocalTrafficFlights(t=self.own.t if self.own else now, flights=changed, gone=gone)
+
+    def _card(self, plane: Plane, now: float) -> TrafficFlight:
+        route = self.routes(plane.callsign) if plane.callsign else None
+        loc, f = plane.local, plane.flight
+        runway = (loc.runway if loc is not None and loc.runway else None) or plane.runway
+        parking = ""
+        if plane.spot is not None and (airport := self.airports.get(plane.spot[0])) is not None \
+                and 0 <= plane.spot[1] < len(airport.parking):
+            parking = " ".join(w.capitalize() if w.isalpha() else w for w in airport.parking[plane.spot[1]].name.split())
+        kind = (f.type if f is not None else "") or plane.title
+        origin, destination = getattr(route, "origin", "") or "", getattr(route, "destination", "") or ""
+        state = self._state_word(plane)
+        # Where LocalTC is landing it or taking it off from, over what the route database says: SWT223's route was
+        # Palma to Barcelona, and its card said Barcelona as it rolled out on Madrid's 32R.
+        here = (runway[0] if runway else "") or (plane.spot[0] if plane.spot is not None else "")
+        if here and state in ("STATE_LANDING", "STATE_LANDING_ROLLOUT", "STATE_TAXI_TO_PARKING") and destination != here:
+            origin, destination = ("" if origin == here else origin), here
+        elif here and state in ("STATE_PUSH_BACK_BEGIN", "STATE_TAXI_FOR_TAKEOFF", "STATE_TAXI_ONTO_RUNWAY",
+                                "STATE_TAKEOFF") and origin != here:
+            origin, destination = here, ("" if destination == here else destination)
+        return TrafficFlight(object_id=plane.object_id or 0, title=plane.title, livery=plane.livery,
+                             origin=origin, destination=destination,
+                             state=state, runway=runway[1] if runway else "", parking=parking,
+                             heavy=wake_category(kind) in ("H", "J"),
+                             squawk=int(plane.squawk_sent) if plane.squawk_sent.isdigit() else 0)
+
+    @staticmethod
+    def _state_word(plane: Plane) -> str:
+        """What one of LocalTC's aircraft is doing, in the sim AI's state words (``atc_core.sim_flights.stage`` reads
+        both): at its stand, pushing, taxiing out or in, lining up, rolling, flying, landing."""
+        loc, f = plane.local, plane.flight
+        if plane.mode == "parked":
+            return "STATE_SLEEP"
+        stage = loc.stage if loc is not None else ""
+        if stage in ("push", "start"):
+            return "STATE_PUSH_BACK_BEGIN"
+        if stage in ("taxi", "hold_short"):
+            return "STATE_TAXI_FOR_TAKEOFF"
+        if stage == "line_up":
+            return "STATE_TAXI_ONTO_RUNWAY"
+        on_ground = loc.on_ground if loc is not None else (f.on_ground if f is not None else True)
+        gs = loc.gs_kt if loc is not None else (f.gs_kt if f is not None else 0.0)
+        if on_ground:
+            if plane.airborne_seen or plane.arrived:
+                return "STATE_LANDING_ROLLOUT" if gs > 40 else "STATE_TAXI_TO_PARKING"
+            if gs > 40:
+                return "STATE_TAKEOFF"
+            return "STATE_TAXI_FOR_TAKEOFF" if gs > 1 or plane.left_stand else "STATE_SLEEP"
+        if plane.mode != "go_around" and loc is not None and loc.runway is not None and not plane.departed \
+                and loc.vs_fpm <= 0:
+            return "STATE_LANDING"
+        return "STATE_ENROUTE_AS_FILED"
 
     def status(self, now: float) -> TrafficControlStatus:
         live = sum(1 for p in self.planes.values() if p.live and p.object_id is not None and p.mode != "parked")
@@ -671,8 +868,12 @@ class TrafficManager:
         note = NATIVE_NOTE if self.native > 2 else PARKED_NOTE if len(self.native_spots) >= NATIVE_PARKED \
             else NO_FEED_NOTE if not self.feed_ok else ""
         return TrafficControlStatus(t=self.own.t if self.own else 0.0, mode="on" if self.on else "off", source=self.source,
-                                    live=live, parked=parked, native=self.native, fsltl=self.picker.fsltl, note=note,
-                                    recent=tuple(reversed(self.recent)))
+                                    live=live, parked=parked, native=self.native, fsltl=self.picker.fsltl,
+                                    light_models=len(self.picker.light_ones()) if self.picker.models else -1, note=note,
+                                    recent=tuple(reversed(self.recent)),
+                                    vehicles=tuple((f"{v.telephony} {v.number}", round(v.lat, 6), round(v.lon, 6),
+                                                    round(v.hdg)) for v in self.vehicles.vehicles.values()
+                                                   if v.object_id is not None))
 
     # --- the live flights --------------------------------------------------------------------------------------
 
@@ -681,7 +882,10 @@ class TrafficManager:
         o = self.own
         if o is None or not o.altimeter_setting_inhg:
             return pressure_ft
-        pressure_own = o.alt_indicated_ft - (o.altimeter_setting_inhg - 29.92) * 1000.0
+        # (Up in the flight levels, what the user's altimeter reads is its pressure altitude, whatever setting the sim
+        # reports: an Airbus on STD kept 30.09 there, and every flight was put 170 ft off)
+        pressure_own = o.alt_indicated_ft if o.alt_indicated_ft >= 18000 \
+            else o.alt_indicated_ft - (o.altimeter_setting_inhg - 29.92) * 1000.0
         return pressure_ft + (o.alt_msl_ft - pressure_own)
 
     def _dist_nm(self, lat: float, lon: float) -> float:
@@ -729,7 +933,15 @@ class TrafficManager:
                 # taxiing out there, and three at their gates).
                 out += self._remove(plane)
                 continue
-            if f is not None and plane.mode == "live" and self._frozen(plane, f, now):
+            if f is not None and plane.mode == "live" and f.on_ground and now - f.t > RUNWAY_STALE_S \
+                    and (near := self._near_airport(f.lat, f.lon, 3.0)) is not None \
+                    and (geo := self._geo(near)) is not None and geo.runway_at(f.lat, f.lon) is not None:
+                # Stood on a runway with no word from it for a while (the feed lost it lining up): Kennedy's sat half on
+                # 04L at an angle and LocalTC's arrivals went round for it, one after another.
+                self._did(f"{plane.callsign or 'An aircraft'} stood on the runway with no reports: taken away")
+                out += self._remove(plane)
+                continue
+            if f is not None and plane.mode == "live" and self._frozen(plane, f, self._reported_t.get(key[5:], f.t)):
                 # Hanging in the air, its reports flying but never moving: a departure stood at 4,100 ft south of
                 # Seattle for eight minutes. (Judged by what was sent, the arrivals the bridge was carrying on between
                 # two sends were taken away by the dozen.)
@@ -771,6 +983,7 @@ class TrafficManager:
                 lat, lon = self._spot_latlon(plane.spot) if plane.spot is not None else \
                     (plane.sent[0], plane.sent[1]) if plane.sent is not None else (self.own.lat, self.own.lon)
                 quiet = f is None or now - f.t > STALE_S  # (a departure still heard at its gate waits for its push)
+                quiet = quiet and self.replays.by_key(key) is None  # (a replayed one waits for its own)
                 if f is not None and key not in keep:
                     out += self._remove(plane)  # one too many (or now too far to see)
                 elif (quiet and now - plane.parked_t > PARKED_STAY_S) or self._dist_nm(lat, lon) > PARKED_LEAVE_NM:
@@ -822,13 +1035,128 @@ class TrafficManager:
             if f.on_ground and d * M_PER_NM < CLEAR_OF_USER_M and own.on_ground:
                 continue  # where the user is (the sim's gate and the real one the same)
             spot = self._spot_for(f) if f.on_ground and f.gs_kt < 3 else None
-            if spot is not None and self._reserved_at(*self._spot_latlon(spot)):
-                continue  # the user's gate: not loaded there
+            if spot is not None and (self._reserved_at(*self._spot_latlon(spot)) or self._pops_in(*self._spot_latlon(spot), now)):
+                continue  # the user's gate: not loaded there (nor beside the user, seen appearing)
             if f.on_ground and f.gs_kt < 3 and spot is None and self._overlaps(f.lat, f.lon):
                 continue  # standing where another of LocalTC's is (two BAWs on one stand): not made on top of it
             made += 1
             out += self._create_live(f, spot, now)
         return out
+
+    # --- real departures, replayed (replayed.py) --------------------------------------------------------------------
+
+    def _replay(self, now: float) -> list[Any]:
+        """At the user's airport, where the feed has nobody moving on its ground: today's real departures from it, each
+        at a gate ``LOAD_BEFORE_S`` before its push, pushed back on time, its track after takeoff the real one's."""
+        r = self.replays
+        icao = self._vehicles_at() or None
+        if icao is None and r.watch is not None and (a := self.airports.get(r.watch.icao)) is not None \
+                and self._dist_nm(a.lat, a.lon) <= PARKED_LEAVE_NM:
+            icao = a.icao  # (rolling fast, or just off the ground: still there)
+        dest = self.atc.destination()
+        arriving = icao is None and self.own is not None and not self.own.on_ground and bool(dest) \
+            and (b := self.airports.get(dest)) is not None and self._dist_nm(b.lat, b.lon) <= REPLAY_ARRIVING_NM
+        if arriving:
+            icao = dest  # on the way in: its departures at the gates and out on the taxiways when the user's down
+        a = self.airports.get(icao) if icao else None
+        if a is None or not r.at(a.icao, a.elev_ft, a.lat, a.lon, self.flights, self._feed_fresh(now), now,
+                                 arriving=lambda f: self._landed_here(f, a.icao)):
+            if a is None and r.watch is None:
+                return []
+            if a is None:
+                r.at(None, 0.0, 0.0, 0.0, self.flights, False, now)
+            return []
+        out: list[Any] = []
+        r.forget(now)
+        # On its ground, or coming in to it: at the gates; else seen once it's flying
+        here = self._vehicles_at() == a.icao or arriving
+        for d in r.to_load(now) if here else ():
+            if now < self._replay_next:
+                break
+            if not d.type and not d.looked:
+                continue  # its aircraft still being looked up
+            self._replay_next = now + PARKED_EVERY_S
+            out += self._create_replay(d, now)
+        for d in list(r.departures.values()):
+            if d.state == "known" and not here and now >= d.push_t and d.airport == a.icao:
+                d.state = "pushed"  # the user not at its gates: it's seen once it's flying, as a live one is
+            if d.state not in ("loaded", "pushed"):
+                continue
+            plane = self.planes.get(d.key)
+            if plane is None and d.state == "loaded":
+                d.state = "gone"  # taken away (one too many, the airport left)
+                continue
+            if d.state == "loaded":
+                if now >= d.push_t - REPLAY_CLEARANCE_S and plane.spot is not None:
+                    route = self.routes(d.callsign)
+                    where = (route.destination_name or route.destination) if route is not None else d.destination
+                    if where:
+                        out += self._try_call(plane, "clearance", plane.spot[0], "", now, destination=where)
+                if now >= d.push_t and plane.mode == "parked":
+                    plane.push_due, d.state = True, "pushed"  # (``_live`` pushes it back when there's room)
+                continue
+            if plane is not None and plane.mode == "parked":
+                continue  # (still at its gate, waiting for room to push: its real one's track once it's off)
+            track = r.replayed(d, now)
+            if plane is None:
+                track = [f for f in track if not f.on_ground]  # never made at the gates: only once it's flying
+            if track and now - track[-1].t <= LOST_S:
+                hex_ = track[-1].hex
+                self.flights[hex_] = track[-1]
+                self.history[hex_] = [f for f in track if track[-1].t - f.t <= HISTORY_S] or track[-1:]
+                self._moved_t[hex_] = track[-1].t
+        return out
+
+    def _landed_here(self, f: Flight, icao: str) -> bool:
+        """A live one on the ground that came in: heard in the air in the last few minutes, or LocalTC landed it, or
+        its route ends at ``icao``."""
+        plane = self.planes.get(f"live:{f.hex}")
+        if plane is not None and (plane.airborne_seen or plane.mode in FLOWN_IN):
+            return True
+        if any(not x.on_ground for x in self.history.get(f.hex, ())):
+            return True
+        route = self.routes(f.callsign) if f.callsign else None
+        return route is not None and route.destination == icao and route.origin != icao
+
+    def _create_replay(self, d: Departure, now: float) -> list[Any]:
+        """A replayed departure at a gate its wings fit, near its airline's others: parked, waiting for its push."""
+        icao = d.airport
+        geo, airport = self._geo(icao), self.airports.get(icao)
+        if not d.type:
+            d.type = self.picker.fleet_type(d.airline)  # nobody could say: its airline's usual (SkyWest's CRJ/E175)
+        model = self.picker.pick(d.type, d.airline, d.category, seed=d.callsign) if geo is not None else None
+        span, near, seed = wingspan_m(d.type), self._airline_near(d.airline, icao), f"{d.callsign}{icao}"
+        index = free_stand(geo, self._taken(icao), span, near, seed=seed, gate_like=self._gate_like(icao)) \
+            if model is not None else None
+        out: list[Any] = []
+        if index is None and model is not None:
+            # Every gate it fits taken: one LocalTC parked there gives way to it, as to a live one.
+            index = free_stand(geo, self._taken(icao, filler=False), span, near, seed=seed, gate_like=self._gate_like(icao))
+            if index is not None and not self._reserved_at(*self._spot_latlon((icao, index))):
+                for other in [p for p in self.planes.values() if p.spot == (icao, index) and p.key.startswith("parked:")]:
+                    out += self._remove(other)
+        if index is not None and self._pops_in(*self._spot_latlon((icao, index)), now):
+            return out  # beside the user: made once the user has gone on
+        if index is None or self._reserved_at(*self._spot_latlon((icao, index))):
+            d.state = "gone"
+            log.info("Traffic: %s (a replayed %s departure) not loaded: %s", d.callsign, icao,
+                     "no model for it" if model is None else "no free gate")
+            return []
+        spot = (icao, index)
+        p = airport.parking[index]
+        f = Flight(hex=HEX_PREFIX + d.hex, callsign=d.callsign, registration=d.registration, type=d.type,
+                   category=d.category or "A3", lat=p.lat, lon=p.lon, alt_ft=None, on_ground=True, gs_kt=0.0,
+                   track=p.heading_true, vs_fpm=0.0, squawk="", t=now)
+        plane = Plane(d.key, self._request(), model[0], model[1], callsign=d.callsign, flight=f, spot=spot,
+                      mode="parked", created_t=now, said=self._said.setdefault(d.key, set()))
+        plane.parked_t = now
+        self._add(plane)
+        plane.sent = (p.lat, p.lon, airport.elev_ft, p.heading_true, 0.0, 0.0, 0.0, now)
+        d.state = "loaded"
+        self._did(f"{d.callsign} at {p.name or 'a gate'}, off it at {_hhmm(d.push_t)}Z (today's, replayed)")
+        return out + [SpawnAiAircraft(request_id=plane.request_id, kind="parked", title=plane.title,
+                                      livery=plane.livery, tail=(d.registration or d.callsign)[:9], lat=p.lat,
+                                      lon=p.lon, alt_ft=airport.elev_ft, heading=p.heading_true, on_ground=True)]
 
     def _scene(self) -> str:
         """Where the user is, for how the places are shared out."""
@@ -875,14 +1203,13 @@ class TrafficManager:
             if plane.mode == "parked":
                 return "gate" if d <= self._ground_nm() else None
         if f.on_ground:
-            if d > self._ground_nm():
-                return None
+            if d > self._ground_nm() or f.category.startswith("C"):
+                return None  # (too far to see; or a vehicle with a transponder, a follow-me car)
             if f.gs_kt < MOVING_OFF_KT:
                 return "gate"
             if plane is not None:
                 return "arrival" if plane.airborne_seen else "departure"
-            route = self.routes(f.callsign)
-            return "departure" if route is not None and route.origin == self._near_airport(f.lat, f.lon) else None
+            return "departure" if self._taxiing_out(f) else None
         if f.category in LIGHT_CATEGORIES:
             return "other"
         alt = f.alt_ft or 0.0
@@ -927,7 +1254,7 @@ class TrafficManager:
 
     def _create_live(self, f: Flight, spot: tuple[str, int] | None, now: float) -> list[Any]:
         kind = f.type or self.types(f.hex)
-        model = self.picker.pick(kind, f.airline, f.category)
+        model = self.picker.pick(kind, f.airline, f.category, seed=f.callsign or f.hex)
         if model is None:
             return []
         out: list[Any] = []
@@ -947,6 +1274,21 @@ class TrafficManager:
                                    on_ground=f.on_ground, airspeed_kt=gs))
         return out
 
+    def _taxiing_out(self, f: Flight) -> bool:
+        """A real one moving on the ground is on its way out: its route starts at the airport it's at; or, with no route
+        known, it was heard standing before it moved (pushed back, taxiing), or never heard in the air in a feed that's
+        been listening long enough to have heard it land. At Heathrow 17 of 25 on the ground were moving with no route
+        the free source knew, and none was made: "so little live departures on the ground"."""
+        route = self.routes(f.callsign)
+        if route is not None and route.origin:
+            return route.origin == self._near_airport(f.lat, f.lon) and route.destination != route.origin
+        if f.hex in self._flew:
+            return False
+        if f.hex in self._stood:
+            return True
+        first = self._first_t
+        return first is not None and self._heard_t.get(f.hex, first) - first >= LANDED_UNHEARD_S
+
     def _create_on_ground(self, f: Flight, now: float) -> list[Any]:
         """A real one first heard on the ground: on a stand LocalTC picks, never where it's reported (its gate in the
         real world isn't the scenery's, and one reported rolling on a runway was made there, in front of the user). One
@@ -959,18 +1301,21 @@ class TrafficManager:
         route = self.routes(f.callsign)
         standing = f.gs_kt < MOVING_OFF_KT
         arriving = route is not None and route.destination == icao and route.origin != icao
-        departing = route is not None and route.origin == icao and not arriving
+        departing = not arriving and self._taxiing_out(f)
         if not standing and not departing:
             return []
+        if (joined := self._join_taxi_out(f, icao, geo, now, standing)) is not None:
+            return joined  # out on the taxiways already, or holding short: there, as the real one is
         spot = self._spot_for(f) if standing else None
         kind = f.type or self.types(f.hex)
         if spot is None:
             index = free_stand(geo, self._taken(icao), wingspan_m(kind),
-                               self._airline_near(f.airline, icao) or [(f.lat, f.lon)], seed=f"{f.callsign}{icao}")
+                               self._airline_near(f.airline, icao) or [(f.lat, f.lon)], seed=f"{f.callsign}{icao}",
+                               ga=_ga_flight(f.airline, kind), gate_like=self._gate_like(icao))
             spot = (icao, index) if index is not None else None
-        if spot is None or self._reserved_at(*self._spot_latlon(spot)):
+        if spot is None or self._reserved_at(*self._spot_latlon(spot)) or self._pops_in(*self._spot_latlon(spot), now):
             return []
-        model = self.picker.pick(kind, f.airline, f.category)
+        model = self.picker.pick(kind, f.airline, f.category, seed=f.callsign or f.hex)
         if model is None:
             return []
         out: list[Any] = []
@@ -988,6 +1333,61 @@ class TrafficManager:
                                    tail=(f.registration or f.callsign)[:9], lat=p.lat, lon=p.lon,
                                    alt_ft=geo.airport.elev_ft, heading=p.heading_true, on_ground=True))
         return out
+
+    def _join_taxi_out(self, f: Flight, icao: str, geo: AirportGeometry, now: float, standing: bool) -> list[Any] | None:
+        """A real departure first heard out on the taxiways, away from the gates (taxiing, or standing at a runway's
+        holding point): made there, taxiing on to the runway or holding short, as the real one is. At Phoenix, loaded
+        with departures already out at the runways, they were made at gates and pushed back minutes behind their real
+        ones, or not at all. None when it's at the gates (parked, or pushed back from there, as before), on a runway
+        (never made in front of the user), or nowhere this can say."""
+        graph = self._graph(icao, wingspan_m(f.type or self.types(f.hex)))
+        if graph is None or geo.runway_at(f.lat, f.lon, 10.0) is not None:
+            return None
+        if self._pops_in(f.lat, f.lon, now):
+            return []  # out on the taxiways right beside the user: not made there, seen appearing
+        stand_m = min((haversine_nm(f.lat, f.lon, p.lat, p.lon) * M_PER_NM for p in geo.airport.parking
+                       if p.kind.startswith(("gate", "ramp"))), default=math.inf)
+        if stand_m < JOIN_AWAY_FROM_STANDS_M:
+            return None
+        held = geo.nearest_hold_short(f.lat, f.lon)
+        at_hold = held is not None and held[1] <= JOIN_HOLD_M
+        if standing and not at_hold:
+            return None  # stopped somewhere on the taxiways: nothing to say where it's going
+        kind = f.type or self.types(f.hex)
+        model = self.picker.pick(kind, f.airline, f.category, seed=f.callsign or f.hex)
+        if model is None:
+            return None
+        key = f"live:{f.hex}"
+        plane = Plane(key, self._request(), model[0], model[1], callsign=f.callsign or f.registration, flight=f,
+                      created_t=now, said=self._said.setdefault(key, set()))
+        if at_hold:
+            end = held[0].end  # (the end nearer that holding point: the one it's waiting for)
+            lat, lon = geo.frame.to_latlon(*held[0].xy)
+            hdg = (end.heading_true + 90) % 360  # (facing in towards the runway as near as anything says)
+            loc = Local(lat, lon, geo.airport.elev_ft, hdg, 0.0, 0.0, True, started=now, runway=(icao, end.ident),
+                        owned=True, stage="hold_short", stage_t=now, push_to=(lat, lon))
+        else:
+            end = self._departure_end(plane, geo)
+            with self._round_users_route(geo, graph):
+                route = graph.departure_route(f.lat, f.lon, end) if end is not None else None
+            nodes = [n for n in route.nodes if n in graph.positions] if route is not None else []
+            if end is None or len(nodes) < 2:
+                return None
+            lat, lon, hdg = f.lat, f.lon, f.track
+            points = [(lat, lon)] + [geo.frame.to_latlon(*graph.positions[n]) for n in nodes[1:]]
+            loc = Local(lat, lon, geo.airport.elev_ft, hdg, 0.0, 0.0, True, started=now, runway=(icao, end.ident),
+                        owned=True, stage="taxi", stage_t=now, push_to=(lat, lon))
+            loc.follow = Follower(points, gs_kt=min(f.gs_kt, 20.0), exit_index=-1, last_hdg=hdg,
+                                  wheelbase_m=self._wheelbase(plane))
+        plane.mode, plane.local, plane.left_stand, plane.runway = "taxi_out", loc, True, (icao, end.ident)
+        plane.said |= {"clearance", "pushback", "taxi_out"}  # (the real one had those long before: not asked again)
+        self._add(plane)
+        plane.sent = (lat, lon, geo.airport.elev_ft, hdg, 0.0, 0.0, 0.0, now)
+        self._did(f"{plane.callsign or 'A departure'} {'holding short of' if at_hold else 'taxiing out to'} {end.ident}"
+                  f", as the real one is")
+        return [SpawnAiAircraft(request_id=plane.request_id, kind="parked", title=plane.title, livery=plane.livery,
+                                tail=(f.registration or f.callsign)[:9], lat=lat, lon=lon, alt_ft=geo.airport.elev_ft,
+                                heading=hdg, on_ground=True)]
 
     def _feed_fresh(self, now: float) -> bool:
         """The sources answering, and other flights heard just now: one gone quiet is out of their sight, not the
@@ -1027,13 +1427,15 @@ class TrafficManager:
         return max(BLEND_MIN_S, min(BLEND_MAX_S, 1.5 * err / (CATCH_UP * speed)))
 
     @staticmethod
-    def _frozen(plane: Plane, f: Flight, now: float) -> bool:
-        """Its reports have it flying (in the air, at speed) and in the same place for ``FROZEN_AIR_S``."""
+    def _frozen(plane: Plane, f: Flight, reported: float) -> bool:
+        """Its reports have it flying (in the air, at speed) and in the same place for ``FROZEN_AIR_S``, by the time of
+        its latest report (``reported``: a stale record re-sent counts), not the clock's: no report at all (the feed
+        busy) is never a frozen one."""
         if f.on_ground or f.gs_kt < 50 or plane.reported_at is None \
                 or haversine_nm(plane.reported_at[0], plane.reported_at[1], f.lat, f.lon) * M_PER_NM > 5:
-            plane.reported_at, plane.reported_moved_t = (f.lat, f.lon), now
+            plane.reported_at, plane.reported_moved_t = (f.lat, f.lon), reported
             return False
-        return now - plane.reported_moved_t > FROZEN_AIR_S
+        return reported - plane.reported_moved_t > FROZEN_AIR_S
 
     def _send(self, plane: Plane, track: AiTrack, now: float) -> AiTrack:
         plane.sent = (track.lat, track.lon, track.alt_ft, track.hdg, track.gs_kt, track.vs_fpm, track.turn_dps, now)
@@ -1105,17 +1507,37 @@ class TrafficManager:
             low = agl < 10_000
             state = (gear, (on_runway and gs > 30) or (not on_ground and low), on_ground and gs > 3, True,
                      on_runway or not on_ground, True, self._night())
+        out: list[Any] = []
+        if not parked and plane.object_id is not None and (code := self._squawk_for(plane)) != plane.squawk_sent:
+            # Its transponder code once it's moving, as the sim's own traffic has one (0 at the gate, then its own): the
+            # real flight's where the feed has it. Other add-ons (TCAS, a traffic display) see it by it.
+            plane.squawk_sent = code
+            out.append(SetAiVar(object_id=plane.object_id, name="TRANSPONDER CODE:1", unit="Bco16", value=float(int(code, 16))))
         if state == plane.lights or plane.object_id is None:
-            return []
+            return out
         was = plane.lights
         plane.lights = state
         gear, landing, taxi, beacon, strobe, nav, logo = state
-        out: list[Any] = [AiLights(object_id=plane.object_id, gear_down=gear, landing=landing, taxi=taxi, beacon=beacon,
+        out += [AiLights(object_id=plane.object_id, gear_down=gear, landing=landing, taxi=taxi, beacon=beacon,
                                    strobe=strobe, nav=nav, logo=logo, engines=beacon)]
         if not was or was[0] != gear:
             # The gear handle too: the key event alone left arrivals landing with their wheels up.
             out.append(SetAiVar(object_id=plane.object_id, name="GEAR HANDLE POSITION", unit="Bool", value=float(gear)))
         return out
+
+    def _squawk_for(self, plane: Plane) -> str:
+        """Its transponder code: the real flight's (the feed's), else one of its own that stays the same, 1200 (7000
+        outside the US) for one flying under its registration."""
+        real = self.flights.get(plane.key[5:]) if plane.live else None
+        code = (real.squawk if real is not None else "") or ""
+        if len(code) == 4 and all(c in "01234567" for c in code) and code not in ("0000", "7500", "7600", "7700"):
+            return code
+        cs = plane.callsign or plane.key
+        if cs and not (len(cs) >= 4 and cs[:3].isalpha() and cs[3].isdigit()):
+            return "1200" if cs.upper().startswith("N") else "7000"
+        n = zlib.crc32(f"squawk{cs}".encode())
+        digits = [1 + n % 6] + [(n >> (3 * i + 4)) % 8 for i in range(3)]  # (never 0xxx nor 7xxx)
+        return "".join(str(d) for d in digits)
 
     # --- airports ----------------------------------------------------------------------------------------------
 
@@ -1136,40 +1558,6 @@ class TrafficManager:
         icao = self._near_airport(lat, lon)
         geo = self._geo(icao) if icao else None
         return geo is not None and geo.runway_at(lat, lon, 10.0) is not None
-
-    def _stood_by_sim(self, plane: Plane, lat: float, lon: float) -> None:
-        """An airliner the sim's ATC parked (at a jetway): the stand it's on becomes its spot. One the sim put where
-        another of LocalTC's is, on a gate kept for the user or by the user, or nowhere near a stand: taken away and
-        placed by LocalTC on its own spot, without a jetway."""
-        plane.located = True
-        airport = self.airports.get(plane.spot[0]) if plane.spot else None
-        if airport is None or not airport.parking:
-            return
-        here = min(range(len(airport.parking)),
-                   key=lambda i: haversine_nm(lat, lon, airport.parking[i].lat, airport.parking[i].lon))
-        stand = airport.parking[here]
-        others = [p for p in self.planes.values() if p is not plane and p.spot == (plane.spot[0], here)]
-        near_user = self.own is not None and haversine_nm(lat, lon, self.own.lat, self.own.lon) * M_PER_NM < CLEAR_OF_USER_M
-        if haversine_nm(lat, lon, stand.lat, stand.lon) * M_PER_NM > max(stand.radius_m, 25) \
-                or any(p.object_id is not None for p in others) or near_user or self._reserved_at(stand.lat, stand.lon):
-            log.info("Traffic: the sim parked %s at %s, where it can't stay: placed by LocalTC instead, without a jetway",
-                     plane.title, stand.name)
-            self._jetway_undo.append(plane)
-            return
-        for other in others:  # one still to be made there: it takes this one's spot instead
-            other.spot = plane.spot
-        plane.spot = (plane.spot[0], here)
-
-    def _jetway_undone(self) -> list[Any]:
-        """The ones the sim's ATC parked where they can't stay: taken away, made again on their own spots."""
-        out: list[Any] = []
-        for plane in self._jetway_undo:
-            if plane.object_id is not None:
-                out.append(RemoveAiAircraft(object_id=plane.object_id))
-                self.by_object.pop(plane.object_id, None)
-            plane.object_id, plane.jetway, plane.jetway_tried, plane.request_id = None, False, True, 0
-        self._jetway_undo.clear()
-        return out
 
     def _spot_latlon(self, spot: tuple[str, int]) -> tuple[float, float]:
         p = self.airports[spot[0]].parking[spot[1]]
@@ -1246,10 +1634,53 @@ class TrafficManager:
         taken = {p.spot for p in self.planes.values() if p.live and p.spot is not None}
         return None if (icao, best[1]) in taken else (icao, best[1])
 
+    def _pops_in(self, lat: float, lon: float, now: float) -> bool:
+        """Too near the user on the ground to be made now without being seen to appear: an A321 was made on the stand
+        beside the one the user had just pushed back from, 41 m away. (The first lot, when the traffic comes on, is
+        made wherever it is.) It's made later, once the user has gone on."""
+        own = self.own
+        if own is None or not own.on_ground or self._first_t is None or now - self._first_t <= FIRST_LOT_S:
+            return False
+        return haversine_nm(lat, lon, own.lat, own.lon) * M_PER_NM < IN_VIEW_M
+
     def _reserved_at(self, lat: float, lon: float) -> bool:
         if self._own_stand is not None and haversine_nm(lat, lon, *self._own_stand) * M_PER_NM < RESERVED_M:
             return True  # (planes were put on the user's gate as the pushback left it)
-        return any(haversine_nm(lat, lon, a, b) * M_PER_NM < RESERVED_M for a, b in self.atc.reserved())
+        # The gate ATC gave: as far round it as ATC looks for an aircraft on it (its radius), or ours beside it counts
+        return any(haversine_nm(lat, lon, a, b) * M_PER_NM < max(RESERVED_M, self._stand_radius(a, b) + 5)
+                   for a, b in self.atc.reserved())
+
+    def _stand_radius(self, lat: float, lon: float) -> float:
+        """The radius of the parking spot at ``lat, lon`` (the gate ATC gave), 0 when there's none there."""
+        key = (round(lat, 6), round(lon, 6))
+        if key not in self._radius_at:
+            self._radius_at[key] = self._find_radius(lat, lon)
+        return self._radius_at[key]
+
+    def _find_radius(self, lat: float, lon: float) -> float:
+        icao = self._near_airport(lat, lon, 3.0)
+        airport = self.airports.get(icao) if icao else None
+        if airport is None:
+            return 0.0
+        spot = min(airport.parking, key=lambda p: (p.lat - lat) ** 2 + (p.lon - lon) ** 2, default=None)
+        if spot is None or haversine_nm(lat, lon, spot.lat, spot.lon) * M_PER_NM > 5:
+            return 0.0
+        return spot.radius_m
+
+    def _spot_wanted_now(self, spot: tuple[str, int]) -> bool:
+        """A planned parking spot that's become the user's: the gate ATC gave them, or on their taxi route in."""
+        lat, lon = self._spot_latlon(spot)
+        if self._reserved_at(lat, lon):
+            return True
+        route = self.atc.user_taxi()
+        if route is None or route[0] != spot[0]:
+            return False
+        return any(haversine_nm(lat, lon, a, b) * M_PER_NM < USER_ROUTE_CLEAR_M for a, b in route[1])
+
+    def planned_spots(self, icao: str) -> set[int]:
+        """The parking spots at ``icao`` LocalTC has an aircraft on, or about to make one on: ATC gives the user none
+        of them (one given free was filled by LocalTC a minute later, "gate no longer available")."""
+        return {p.spot[1] for p in self.planes.values() if p.spot is not None and p.spot[0] == icao}
 
     def _clear_reserved(self) -> list[Any]:
         """The gate ATC gave the user (and where the user stands) kept clear: anything of LocalTC's there goes."""
@@ -1292,13 +1723,22 @@ class TrafficManager:
         own = self.own
         if own is None or not own.on_ground:
             return ""
-        near = min(((haversine_nm(own.lat, own.lon, a.lat, a.lon), icao) for icao, a in self.airports.items()),
-                   default=None)
+        # One with runways: the sim's nearest "airport" to a stand at Paris was VOLC3, a point with none, and Paris's
+        # departures were replayed there, so nobody pushed back at Paris.
+        near = min(((haversine_nm(own.lat, own.lon, a.lat, a.lon), icao) for icao, a in self.airports.items()
+                    if a.runways), default=None)
         return near[1] if near is not None and near[0] <= PARKED_AROUND_NM else ""
 
     def _parked_airports(self) -> list[str]:
-        """The airport the user is on the ground at, slowed down, if it has gates: none while flying."""
+        """The airport the user is on the ground at, slowed down, if it has gates; flying, the destination once it's
+        within ``PRELOAD_NM`` (its gates filled long before it's in sight: they were made one every 3 s through the
+        taxi in, at the terminal ahead, onto the gate ATC had just given)."""
         own = self.own
+        dest = self.atc.destination()
+        if not own.on_ground and dest and (a := self.airports.get(dest)) is not None \
+                and any(p.kind.startswith(("gate", "ramp")) for p in a.parking) \
+                and haversine_nm(own.lat, own.lon, a.lat, a.lon) <= PRELOAD_NM:
+            return [dest]
         if not own.on_ground or own.gs_kt > PARKED_SLOW_KT:
             return []
         near = sorted((haversine_nm(own.lat, own.lon, a.lat, a.lon), icao) for icao, a in self.airports.items()
@@ -1308,10 +1748,13 @@ class TrafficManager:
     def _parked(self, now: float) -> list[Any]:
         out: list[Any] = []
         here = self._parked_airports()
-        # An airport left behind: its parked aircraft go.
+        # An airport left behind: its parked aircraft go (flying, once it's a few miles behind: still there at 6,000 ft
+        # thirty miles out, "by now static aircraft at the airport don't make much sense"; the real ones stay longer).
         for icao in list(self.parked_at):
             a = self.airports.get(icao)
-            if a is None or (icao not in here and haversine_nm(self.own.lat, self.own.lon, a.lat, a.lon) > PARKED_LEAVE_NM):
+            away = haversine_nm(self.own.lat, self.own.lon, a.lat, a.lon) if a is not None else math.inf
+            if a is None or (icao not in here and (away > PARKED_LEAVE_NM
+                                                   or (not self.own.on_ground and away > PARKED_LEAVE_FLYING_NM))):
                 self.parked_at.discard(icao)
                 for plane in [p for p in self.planes.values() if not p.live and p.spot and p.spot[0] == icao]:
                     out += self._remove(plane)
@@ -1323,12 +1766,13 @@ class TrafficManager:
                 self.parked_at.add(icao)
                 self._plan_parked(icao, now)
             for plane in mine:
-                if plane.jetway and plane.object_id is None and plane.request_id in self.by_request \
-                        and now - plane.asked_t > JETWAY_WAIT_S:
-                    self.by_request.pop(plane.request_id, None)  # the sim had no stand for it: placed by LocalTC
-                    plane.jetway, plane.located, plane.jetway_tried = False, True, True
+                if plane.object_id is None and plane.request_id not in self.by_request \
+                        and self._spot_wanted_now(plane.spot):
+                    # The gate ATC has given the user since it was planned, or on the user's way in: not made there
+                    del self.planes[plane.key]
+                    continue
                 if plane.object_id is None and plane.request_id not in self.by_request and made < PARKED_PER_TICK \
-                        and now >= self._parked_next:
+                        and now >= self._parked_next and not self._pops_in(*self._spot_latlon(plane.spot), now):
                     made += 1
                     self._parked_next = now + PARKED_EVERY_S
                     out += self._create_parked(plane, airport, now)
@@ -1342,8 +1786,20 @@ class TrafficManager:
         hour = int(self._local_hour(airport.lon))
         rng = random.Random(zlib.crc32(f"{icao}:{hour}:{self.seed}".encode()))
         airlines = self._airlines_at(icao)
-        self._gates_here = sum(1 for p in airport.parking if p.kind.startswith("gate"))
+        gate_like = self._gate_like(icao)
+        self._gates_here = len(gate_like)
+        served = any(f.airline and haversine_nm(f.lat, f.lon, airport.lat, airport.lon) < 8 for f in self.flights.values())
+        if served and any(r.length_m >= RUNWAY_SHORT_M for r in airport.runways):
+            # Airliners come and go here (the live ones), on a runway they need: never a small field's ramps of Cessnas,
+            # however few spots the scenery calls gates
+            self._gates_here = max(self._gates_here, REGIONAL_GATES)
         self._ga_standing = Counter()
+        radii = geo.stand_radii if (geo := self._geo(icao)) is not None else ()
+        ga_spots = sum(1 for i, p in enumerate(airport.parking) if p.kind.startswith("ramp_ga") and i not in gate_like
+                       and not (self._gates_here >= REGIONAL_GATES
+                                and (radii[i] if i < len(radii) else p.radius_m) >= REMOTE_STAND_M))
+        filled = ga_spots if self.s.parked_fill == "fixed" else ga_spots * min(1.0, share)
+        self._ga_cap = max(GA_SAME_MODEL, math.ceil(filled * GA_SAME_SHARE))
         taken = [self._spot_latlon(p.spot) for p in self.planes.values() if p.spot is not None and p.spot[0] == icao]
         free: dict[bool, list[int]] = {False: [], True: []}  # at a gate or not: the spots nobody's at
         for i, p in enumerate(airport.parking):
@@ -1355,7 +1811,7 @@ class TrafficManager:
                 continue
             if self._reserved_at(p.lat, p.lon):
                 continue
-            free[p.kind.startswith("gate")].append(i)
+            free[i in gate_like].append(i)
         made: list[str] = []
         for at_gate, fill, most in ((False, self.s.parked_fill if self.s.parked else "none", self.s.max_parked),
                                     (True, self.s.gates, self.s.max_gates)):
@@ -1372,7 +1828,7 @@ class TrafficManager:
                 wanted = int(round(len(spots) * share))
             have = sum(1 for p in self.planes.values() if not p.live and p.spot is not None
                        and p.spot[0] in self.airports and len(self.airports[p.spot[0]].parking) > p.spot[1]
-                       and self.airports[p.spot[0]].parking[p.spot[1]].kind.startswith("gate") == at_gate)
+                       and (p.spot[1] in self._gate_like(p.spot[0])) == at_gate)
             count = min(wanted, most - have)
             # Nearest the user first (what's seen from the gate), and drawn with a few models over and over.
             if self.own is not None:
@@ -1380,9 +1836,14 @@ class TrafficManager:
                                                       airport.parking[i].lon))
             used: dict[tuple[str, str], list[tuple[str, str]]] = {}  # (size, airline) -> the models drawn with
             n = 0
+            radii = geo.stand_radii if (geo := self._geo(icao)) is not None else ()
             for i in spots[:max(0, count)]:
                 spot = airport.parking[i]
-                model = self._parked_model(spot.kind, spot.radius_m, airlines, rng, used)
+                radius = radii[i] if i < len(radii) else spot.radius_m
+                kind = "gate_medium" if radius > spot.radius_m and radius >= MEDIUM_STAND_M else spot.kind
+                if at_gate and not kind.startswith("gate"):  # (a gate the scenery typed as a GA ramp: by its size)
+                    kind = "gate_heavy" if radius >= 30 else "gate_medium" if radius >= MEDIUM_STAND_M else "gate_small"
+                model = self._parked_model(kind, radius, airlines, rng, used, seed=f"{icao}{i}")
                 if model is None:
                     continue
                 plane = Plane(f"parked:{icao}:{i}", 0, model[0], model[1], spot=(icao, i), mode="parked", created_t=now)
@@ -1392,6 +1853,26 @@ class TrafficManager:
         what = "night" if self._night() else "day"
         if made:
             self._did(f"Aircraft parked at {icao}: {', '.join(made)} ({round(share * 100)}% busy this {what})")
+
+    def _gate_like(self, icao: str) -> frozenset[int]:
+        """The spots at ``icao`` that are airliners' gates: the ones the scenery calls gates, and the "GA ramps" it named
+        a gate or put among them (Kennedy's Gate 31, 32 and 33 are RAMP_GA_LARGE: a TBM stood at a jetway)."""
+        cached = self._gate_spots.get(icao)
+        if cached is not None:
+            return cached
+        airport = self.airports.get(icao)
+        if airport is None:
+            return frozenset()
+        gates = [p for p in airport.parking if p.kind.startswith("gate")]
+        out = set()
+        for i, p in enumerate(airport.parking):
+            if p.kind.startswith("gate"):
+                out.add(i)
+            elif p.kind.startswith("ramp_ga") and (p.name.upper().startswith("GATE") or any(
+                    haversine_nm(p.lat, p.lon, g.lat, g.lon) * M_PER_NM < NEAR_GATES_M for g in gates)):
+                out.add(i)
+        self._gate_spots[icao] = frozenset(out)
+        return self._gate_spots[icao]
 
     def _airlines_at(self, icao: str) -> Counter:
         """The airlines whose aircraft stand at ``icao``'s gates (airlines.py): the live flights to and from it (their
@@ -1410,7 +1891,8 @@ class TrafficManager:
         return airline_data.weights(icao, flown, near)
 
     def _parked_model(self, kind: str, radius_m: float, airlines: Counter, rng: random.Random,
-                      used: dict[tuple[str, str], list[tuple[str, str]]] | None = None) -> tuple[str, str] | None:
+                      used: dict[tuple[str, str], list[tuple[str, str]]] | None = None,
+                      seed: str = "") -> tuple[str, str] | None:
         """A model for a parking spot of that kind and size: an airline's that flies here (by its share), one of the
         models already drawn there when the airport has its few (``PARKED_MODELS``)."""
         used = {} if used is None else used
@@ -1421,33 +1903,43 @@ class TrafficManager:
             # What stands on a GA ramp there: business jets at a hub (no Cessnas at Heathrow), turboprops and jets
             # at a mid-size airport, light aircraft only at a small field. None installed of those: left empty, never
             # a light aircraft in their place.
+            # Each spot its own type and livery (``seed``), no one model more than ``_ga_cap`` of them, a few models
+            # in all (memory); none fits: the spot's left empty.
             types = BIZJET_TYPES if gates >= HUB_GATES else TURBOPROP_TYPES if gates >= REGIONAL_GATES else GA_TYPES
-            model = self._reuse(used, ("ramp_ga", ""), rng, lambda: next(
-                (m for t in rng.sample(types, k=len(types)) if (m := self.picker.pick(t)) is not None
-                 and (types is GA_TYPES or not _light(m[0]))), None))
-            if model is None or self._ga_standing[model] >= GA_SAME_MODEL:
-                return None
-            self._ga_standing[model] += 1
-            return model
+            cap = getattr(self, "_ga_cap", GA_SAME_MODEL)
+            drawn = set(self._ga_standing)
+            for t in rng.sample(types, k=len(types)):
+                if radius_m > 0 and not fits_stand(radius_m, wingspan_m(t)):
+                    continue  # (a Global on a Cessna's tie-down)
+                m = self.picker.pick(t, seed=f"{seed}{t}{rng.random()}")
+                if m is None or (types is not GA_TYPES and _light(m[0])) or self._ga_standing[m] >= cap:
+                    continue
+                if m not in drawn and len(drawn) >= GA_MODELS:
+                    continue
+                self._ga_standing[m] += 1
+                return m
+            return None
         if kind.startswith("ramp_cargo"):
             def cargo() -> tuple[str, str] | None:  # a cargo airline's colours, else any airline's: never unpainted
                 for t in rng.sample(CARGO_TYPES, k=len(CARGO_TYPES)):
                     for airline in rng.sample(CARGO_AIRLINES, k=3):
-                        if (m := self.picker.pick(t, airline)) is not None and _liveried(m):
+                        if (m := self.picker.pick(t, airline, seed=str(rng.random()))) is not None and _liveried(m):
                             return m
                 return next((m for t in CARGO_TYPES if (m := self.picker.painted(t, rng)) is not None), None)
             return self._reuse(used, ("ramp_cargo", ""), rng, cargo)
-        size = "heavy" if "heavy" in kind or radius_m >= 30 else "small" if "small" in kind or radius_m < 18 else "medium"
+        small = "small" in kind or radius_m < MEDIUM_STAND_M
+        size = "heavy" if "heavy" in kind or radius_m >= 30 else "small" if small else "medium"
         names = list(airlines)
         weights = [airlines[n] for n in names]
         airline = rng.choices(names, weights)[0] if names else ""
 
         def pick() -> tuple[str, str] | None:
+            drawn = used.get((size, airline), [])  # (another of its fleet before one of these again: Avianca's four)
             for name in [airline] + [n for n in rng.choices(names, weights, k=3) if n != airline] if names else [""]:
-                for kind_code in rng.sample(TYPES_BY_SIZE[size], k=len(TYPES_BY_SIZE[size])):
-                    model = self.picker.pick(kind_code, name)
-                    if model is not None and _liveried(model):
-                        return model
+                found = [m for kind_code in rng.sample(TYPES_BY_SIZE[size], k=len(TYPES_BY_SIZE[size]))
+                         if (m := self.picker.pick(kind_code, name, seed=str(rng.random()))) is not None and _liveried(m)]
+                if found:
+                    return next((m for m in found if m not in drawn), found[0])
             # None of the airlines here installed in that size: another airline's colours, never a white one.
             return next((m for t in rng.sample(TYPES_BY_SIZE[size], k=len(TYPES_BY_SIZE[size]))
                          if (m := self.picker.painted(t, rng)) is not None), None)
@@ -1474,12 +1966,9 @@ class TrafficManager:
         plane.request_id = self._request()
         self.by_request[plane.request_id] = plane
         p = airport.parking[plane.spot[1]]
-        # At a gate, the sim's own ATC parks it (its jetway docks): on a stand the sim picks, found from where it is.
-        jetway = self.s.ai_jetways and p.kind.startswith("gate") and not plane.jetway_tried
-        plane.jetway, plane.located, plane.asked_t = jetway, not jetway, now
-        return [SpawnAiAircraft(request_id=plane.request_id, kind="parked_atc" if jetway else "parked", title=plane.title,
+        return [SpawnAiAircraft(request_id=plane.request_id, kind="parked", title=plane.title,
                                 livery=plane.livery, lat=p.lat, lon=p.lon, alt_ft=airport.elev_ft, heading=p.heading_true,
-                                on_ground=True, airport=airport.icao if jetway else "")]
+                                on_ground=True)]
 
     # --- ATC ---------------------------------------------------------------------------------------------------
 
@@ -1518,6 +2007,12 @@ class TrafficManager:
                 # goes round (JetBlue sent around 4 miles out as the user rolled, cleared with it 5.4 out).
                 rolling = self.own is not None and self.own.on_ground and self.own.gs_kt >= ROLLING_USER_KT
                 close = ROLLING_FINAL_NM if rolling else CLEARED_FINAL_NM if kind == "takeoff" else SHORT_FINAL_NM
+                if kind == "on" and self.own is not None and self.own.on_ground and self.own.gs_kt >= TURNING_OFF_KT:
+                    # Landed and taxiing off it: turning off (well off the runway's heading) it's clear in moments, and
+                    # straight ahead slowing not long after. Haneda's A321 went round from four miles with the user
+                    # almost off ("more leniency, I was almost vacated").
+                    off = abs(((self.own.hdg_true - end.heading_true) + 540) % 360 - 180)
+                    close = min(close, TURNING_OFF_FINAL_NM if 25.0 <= off <= 155.0 else ROLLOUT_FINAL_NM)
                 final = geo.final_approach(lat, lon, hdg, max_distance_nm=close)
                 if final is not None and final.end.runway is runway and alt - geo.airport.elev_ft < SHORT_FINAL_AGL \
                         and kind in ("takeoff", "on"):
@@ -1615,8 +2110,16 @@ class TrafficManager:
                 lat, lon = plane.local.lat, plane.local.lon
                 away = haversine_nm(lat, lon, own.lat, own.lon) * M_PER_NM
                 behind = self._closing(lat, lon, plane.local.hdg, own) is None
-                if away > GIVE_WAY_CLEAR_M or (behind and away > GIVE_WAY_M) or now - plane.give_way_t > GIVE_WAY_MAX_S \
-                        or not own.on_ground:
+                in_way = own.on_ground and not behind and away < GIVE_WAY_M
+                if now - plane.give_way_t > GIVE_WAY_MAX_S and in_way:
+                    # Waited its longest and the user's still right in its way: never driven through them (Kennedy:
+                    # one went on through the user's aircraft), and only taken away where they can't see it go.
+                    if self._out_of_view(lat, lon):
+                        self._did(f"{plane.callsign or 'An aircraft'} waited for you too long: taken away out of sight")
+                        out += self._remove(plane)
+                    continue
+                if away > GIVE_WAY_CLEAR_M or (behind and away > GIVE_WAY_M) or not own.on_ground \
+                        or (now - plane.give_way_t > GIVE_WAY_MAX_S and not in_way):
                     plane.mode, plane.local, plane.gave_way_t = "live", None, now
                     out += self._track(plane, now)
                 continue
@@ -1702,8 +2205,9 @@ class TrafficManager:
         on_line = (runway.center[0] + u[0] * along, runway.center[1] + u[1] * along)
         lat, lon = geo.frame.to_latlon(*on_line)
         plane.mode = "departing"
+        climb = 10000 if self.replays.by_key(plane.key) is not None else 5000  # (a replay with no track goes on up)
         plane.local = Local(lat, lon, geo.airport.elev_ft, end.heading_true, 0.0, 0.0, True,
-                            target_alt=geo.airport.elev_ft + 5000, target_kt=250.0, accel=2.5, rotate_kt=150.0,
+                            target_alt=geo.airport.elev_ft + climb, target_kt=250.0, accel=2.5, rotate_kt=150.0,
                             started=now, roll_after=now + ROLL_AFTER_CALL_S)
         self._did(f"{plane.callsign} cleared for takeoff {end.ident} after you")
         out = [self._send(plane, AiTrack(object_id=plane.object_id, lat=lat, lon=lon, alt_ft=geo.airport.elev_ft,
@@ -1740,6 +2244,7 @@ class TrafficManager:
                       target_kt=FINAL_LIGHT_KT if loc.light else FINAL_KT, started=now, runway=(geo.icao, end.ident),
                       owned=True, light=loc.light, tries=loc.tries, pitch=loc.pitch)
         again.path = self._approach_path(geo, end, loc.lat, loc.lon, loc.hdg, loc.light)
+        self._slot(plane, again, geo, end)
         plane.mode, plane.local = "approach", again
         self._did(f"{plane.callsign or 'An arrival'} round for another approach, runway {end.ident}")
         return []
@@ -1751,6 +2256,8 @@ class TrafficManager:
         lat, lon, alt, hdg = shown[:4] if shown is not None else self._where(plane, now)
         icao = self._near_airport(lat, lon, FINAL_NM + 3)
         geo = self._geo(icao) if icao else None
+        if geo is not None and not self._could_be_landing(plane, geo, lat, lon, alt):
+            return []
         if geo is not None and (ident := self._atc_landing(plane, geo, lat, lon, now)) is not None:
             return self._approach(plane, geo, ident, now)  # the runway ATC gives it, not the one it was lined up on
         final = geo.final_approach(lat, lon, hdg, max_distance_nm=FINAL_NM) if geo is not None else None
@@ -1762,6 +2269,20 @@ class TrafficManager:
         self._did(f"{plane.callsign or 'An arrival'} out of the receivers' sight on final {final.end.ident}: "
                   "LocalTC lands it")
         return []
+
+    def _could_be_landing(self, plane: Plane, geo: AirportGeometry, lat: float, lon: float, alt: float) -> bool:
+        """Gone quiet near ``geo`` the way a flight landing there does: low enough to be coming down to it, not
+        climbing away, and not bound somewhere else by its route. An Avianca 787 at FL390 over St Maarten, on its way
+        to Europe, went quiet while adsb.lol was busy: it was flown down in circles and landed there."""
+        a = geo.airport
+        miles = haversine_nm(lat, lon, a.lat, a.lon)
+        if alt - a.elev_ft > max(QUIET_LANDING_AGL, miles * GLIDE_FT_NM * 1.5 + QUIET_LANDING_AGL):
+            return False
+        f = plane.flight
+        if f is not None and f.vs_fpm > 300:
+            return False
+        route = self.routes(plane.callsign) if plane.callsign else None
+        return route is None or not route.destination or route.destination == geo.icao
 
     # --- arrivals, LocalTC's -----------------------------------------------------------------------------------
 
@@ -1812,6 +2333,13 @@ class TrafficManager:
                 continue  # too far, or too high to be coming down to it (on its way down to the next one along)
             if not light and max(r.length_m for r in a.runways) < RUNWAY_SHORT_M:
                 continue  # the strip beside the hub
+            if light and sum(1 for p in a.parking if p.kind.startswith("gate")) >= HUB_GATES \
+                    and not ((geo := self._geo(icao)) is not None
+                             and geo.final_approach(f.lat, f.lon, f.track, max_distance_nm=LIGHT_HUB_FINAL_NM) is not None):
+                # A light aircraft with no route, descending near a hub: going to the field beside it (Flying Cloud, St
+                # Paul by Minneapolis), not to the airliners' runways, unless it's lined up on one of them. They were
+                # all flown in to MSP, slow, and the pilot held short for them one after another.
+                continue
             toward = abs(((bearing_deg(f.lat, f.lon, a.lat, a.lon) - f.track + 540) % 360) - 180) < 90
             if light:
                 if not (d <= 6.0 and agl < 2500 and f.vs_fpm < -300):
@@ -1849,18 +2377,53 @@ class TrafficManager:
                     False, target_kt=FINAL_LIGHT_KT if light else FINAL_KT, started=now, runway=(geo.icao, end.ident),
                     owned=True, light=light, tries=tries)
         loc.path = self._approach_path(geo, end, lat, lon, hdg, light)
+        stretched = self._slot(plane, loc, geo, end)
         plane.mode, plane.local = "approach", loc
         self._did(f"{plane.callsign or 'An arrival'} flown in by LocalTC to {geo.icao} runway {end.ident}"
-                  f"{'' if not loc.path else ' by a downwind' if len(loc.path) > 1 else ' by a base'}")
+                  f"{'' if not loc.path else ' by a downwind' if len(loc.path) > 1 else ' by a base'}"
+                  f"{f', stretched {stretched:.0f} nm behind the one ahead' if stretched else ''}")
         return []
 
+    def _slot(self, plane: Plane, loc: Local, geo: AirportGeometry, end) -> float:
+        """Its place in the line for ``end``'s runway: behind every one LocalTC is already flying there, its way to
+        the final stretched (a longer downwind, a wider base) until it gets there ``SEQUENCE_NM`` behind the last of
+        them. Each had been flown its own shortest way and turned round in front of the final for the one already on
+        it: at Heathrow a dozen "go-arounds" an hour. The miles added, 0 when it already fits."""
+        ahead = []
+        for other in self.planes.values():
+            there = other.local
+            if other is plane or there is None or there.on_ground or there.runway is None or there.runway[0] != geo.icao                     or other.mode not in ("approach", "landing"):
+                continue
+            theirs = geo.end(there.runway[1])
+            if theirs is not None and theirs.runway is end.runway:
+                ahead.append(self._togo_nm(geo, theirs, there))
+        if not ahead:
+            return 0.0
+        need = max(ahead) + (SEQUENCE_LIGHT_NM if loc.light else SEQUENCE_NM)
+        togo = self._togo_nm(geo, end, loc)
+        if togo >= need:
+            return 0.0
+        join = JOIN_LIGHT_NM if loc.light else JOIN_NM
+        base = join + (1.5 if loc.light else 3.0)
+        while base < STRETCH_MAX_NM:
+            base += 1.0
+            loc.path = self._approach_path(geo, end, loc.lat, loc.lon, loc.hdg, loc.light, base_at=base)
+            longer = self._togo_nm(geo, end, loc)
+            if longer >= need:
+                return longer - togo
+        return self._togo_nm(geo, end, loc) - togo  # as far as it goes: the turn round in front of the final for the rest
+
     @staticmethod
-    def _approach_path(geo: AirportGeometry, end, lat: float, lon: float, hdg: float, light: bool) -> list[tuple[float, float]]:
+    def _approach_path(geo: AirportGeometry, end, lat: float, lon: float, hdg: float, light: bool,
+                       base_at: float | None = None) -> list[tuple[float, float]]:
         """The points to fly through to join ``end``'s final: none in front of it (a straight in, joined at 45
-        degrees), a base turn out to the side of it, or a downwind first from beside or beyond the airport."""
+        degrees), a base turn out to the side of it, or a downwind first from beside or beyond the airport.
+        ``base_at``: the base turned this far out, to be spaced behind the ones ahead (``_slot``): a straight in is
+        then taken out to the side and back."""
         join = JOIN_LIGHT_NM if light else JOIN_NM
         wide = DOWNWIND_LIGHT_NM if light else DOWNWIND_NM
-        base_at = join + (1.5 if light else 3.0)
+        stretched = base_at is not None
+        base_at = base_at if base_at is not None else join + (1.5 if light else 3.0)
         u = unit(end.heading_true)
         right = (u[1], -u[0])
         xy = geo.xy(lat, lon)
@@ -1874,9 +2437,9 @@ class TrafficManager:
             return geo.frame.to_latlon(end.threshold[0] - u[0] * along * M_PER_NM + right[0] * across * M_PER_NM,
                                        end.threshold[1] - u[1] * along * M_PER_NM + right[1] * across * M_PER_NM)
 
-        if before >= join and abs(lateral) <= before - join:
+        if before >= join and abs(lateral) <= before - join and not stretched:
             return []
-        if before >= base_at:
+        if before >= base_at or (stretched and before >= join):
             return [at(base_at, side * wide)]
         points = []
         if before < 0 or abs(lateral) < wide * 0.7:
@@ -2020,6 +2583,64 @@ class TrafficManager:
         lat, lon = geo.frame.to_latlon(*theirs.threshold)
         return haversine_nm(own.lat, own.lon, lat, lon) <= HEAD_ON_NM
 
+    def _runway_in_use_at(self, geo: AirportGeometry, lat: float, lon: float, plane: Plane) -> bool:
+        """``lat, lon`` is on a runway (one ``plane`` isn't on already) that's in use by LocalTC's own: a departure lined up
+        or rolling on it, an arrival rolling out on it or within ``IN_USE_ARRIVAL_NM`` of it. Minneapolis had its taxiing
+        traffic run across runways in front of departures, and into each other on the other side."""
+        loc = plane.local
+        runway = geo.runway_at(lat, lon, 10.0)
+        if runway is None or (loc is not None and runway.contains(geo.xy(loc.lat, loc.lon), 10.0)):
+            return False
+        for p in self.planes.values():
+            there = p.local
+            if p is plane or there is None or p.object_id is None or there.runway is None or there.runway[0] != geo.icao:
+                continue
+            theirs = geo.end(there.runway[1])
+            if theirs is None or theirs.runway is not runway:
+                continue
+            if p.mode == "departing" and there.on_ground:
+                return True
+            if p.mode == "taxi_out" and there.stage == "line_up":
+                return True
+            if p.mode in ("approach", "landing") and not (p.mode == "approach" and there.path):
+                if there.on_ground:
+                    if there.follow is None or there.follow.index <= there.follow.exit_index:
+                        return True
+                elif self._togo_nm(geo, theirs, there) <= IN_USE_ARRIVAL_NM:
+                    return True
+        return False
+
+    def _runway_crossed(self, geo: AirportGeometry, end, plane: Plane) -> bool:
+        """One of LocalTC's taxiing across ``end``'s runway (on it, not lined up on it), or right at its edge about to:
+        a departure isn't cleared with it there. (Minneapolis cleared one for takeoff with another crossing downfield.)"""
+        for p in self.planes.values():
+            there = p.local
+            if p is plane or there is None or p.object_id is None or not there.on_ground or there.follow is None:
+                continue
+            if p.mode == "taxi_out" and there.stage in ("line_up", "push", "start"):
+                continue
+            if p.mode == "landing" and there.follow.index <= there.follow.exit_index:
+                continue  # rolling out on it: _arrival_close's
+            xy = geo.xy(there.lat, there.lon)
+            if end.runway.contains(xy, 5.0):
+                return True
+            ahead = advance(there.lat, there.lon, there.hdg, 40.0 / 0.5144, 0.0, 1.0)
+            if there.gs_kt > 1.0 and end.runway.contains(geo.xy(*ahead[:2]), 5.0):
+                return True
+        return False
+
+    def _runway_blocked(self, plane: Plane, geo: AirportGeometry, end) -> bool:
+        """Another of LocalTC's lined up on ``end``'s runway and not yet rolling, or one crossing it: an arrival isn't
+        cleared to land until it's moving off (it was, then sent around at a mile: "cleared to land, then turning off
+        as if told to go around")."""
+        for p in self.planes.values():
+            there = p.local
+            if p is plane or there is None or p.object_id is None or not there.on_ground:
+                continue
+            if p.mode == "taxi_out" and there.stage == "line_up" and end.runway.contains(geo.xy(there.lat, there.lon), 5.0):
+                return True
+        return self._runway_crossed(geo, end, plane)
+
     def _runway_taken(self, plane: Plane, geo: AirportGeometry, end) -> bool:
         """Another of LocalTC's on ``end``'s runway: lined up, rolling, or not off it yet after landing."""
         for p in self.planes.values():
@@ -2161,7 +2782,8 @@ class TrafficManager:
                 end = geo.end(loc.runway[1]) if geo is not None else None
                 if end is not None and not loc.on_ground:
                     togo = self._togo_nm(geo, end, loc)
-                    if togo <= FINAL_CALL_NM and not (togo <= LAND_CALL_CLEAR_NM and self._runway_taken(plane, geo, end)):
+                    if togo <= FINAL_CALL_NM and not (togo <= LAND_CALL_CLEAR_NM and self._runway_taken(plane, geo, end)) \
+                            and not self._runway_blocked(plane, geo, end):
                         # Not cleared to land onto a runway still taken that close in: Calgary cleared an A330 on a mile
                         # final and sent it around eight seconds later ("decide one"). It's cleared once it's free.
                         out += self._try_call(plane, "land", geo.icao, end.ident, now)
@@ -2172,8 +2794,11 @@ class TrafficManager:
                 if loc.follow is not None:
                     loc.started = now  # its taxi in timed from here (a long way round to its final took its time)
             owned = loc.owned and plane.mode in ("approach", "landing")
-            ttl = APPROACH_TTL_S if owned else REJOIN_TTL_S if loc.rejoin else LOCAL_TTL_S
-            far = self.s.radius_nm * LEAVE if owned or loc.rejoin or loc.runway is not None else min(15.0, self.s.radius_nm)
+            # A replayed departure with no real track to join: flown out until it's gone from the area, as a live one
+            # is (not taken away 15 nm out)
+            replayed = plane.mode == "departing" and self.replays.by_key(plane.key) is not None
+            ttl = APPROACH_TTL_S if owned else REJOIN_TTL_S if loc.rejoin or replayed else LOCAL_TTL_S
+            far = self.s.radius_nm * LEAVE if owned or loc.rejoin or replayed or loc.runway is not None                 else min(15.0, self.s.radius_nm)
             if now - loc.started > ttl or self._dist_nm(loc.lat, loc.lon) > far:
                 out += self._remove(plane)
                 continue
@@ -2312,10 +2937,14 @@ class TrafficManager:
         """The real one's pushing back: LocalTC's is pushed off its stand onto the taxiway, starts, and taxies its
         own route to the runway."""
         icao, index = plane.spot
-        geo, graph = self._geo(icao), self._graph(icao)
+        geo, graph = self._geo(icao), self._graph(icao, self._span(plane))  # (its wings: no lane too narrow for them)
         end = self._departure_end(plane, geo) if geo is not None else None
         stand = geo.airport.parking[index] if geo is not None else None
-        route = graph.departure_route(stand.lat, stand.lon, end) if graph is not None and end is not None else None
+        if graph is not None and end is not None:
+            with self._round_users_route(geo, graph):
+                route = graph.departure_route(stand.lat, stand.lon, end)
+        else:
+            route = None
         nodes = [n for n in route.nodes if n in graph.positions] if route is not None else []
         if len(nodes) < 2:
             plane.push_due, plane.stood_t = False, 0.0
@@ -2332,7 +2961,7 @@ class TrafficManager:
             return []
         loc = Local(stand.lat, stand.lon, geo.airport.elev_ft, stand.heading_true, 0.0, 0.0, True, started=now,
                     runway=(icao, end.ident), owned=True, stage="push", stage_t=now, push_to=push_to)
-        loc.follow = Follower(points, gs_kt=0.0, exit_index=-1)
+        loc.follow = Follower(points, gs_kt=0.0, exit_index=-1, wheelbase_m=self._wheelbase(plane))
         plane.mode, plane.local, plane.spot, plane.left_stand, plane.push_due = "taxi_out", loc, None, True, False
         plane.runway = (icao, end.ident)
         self._did(f"{plane.callsign or 'A departure'} pushing back, out to {end.ident}")
@@ -2342,19 +2971,27 @@ class TrafficManager:
         """A second of its taxi out: the push, the start, the taxi (giving way to the user, never onto the user's
         runway), waiting at the hold short until the real one has gone, then the takeoff (``_release``)."""
         loc = plane.local
-        if now - loc.started > TAXI_TTL_S:
-            return self._remove(plane)
+        if now - loc.started > TAXI_TTL_S and self._out_of_view(loc.lat, loc.lon):
+            return self._remove(plane)  # (taking its time, waiting for the user: in sight it carries on)
         icao, ident = loc.runway
         geo = self._geo(icao)
         if geo is None:
             return self._remove(plane)
         out: list[Any] = []
         gs = 0.0
-        if loc.stage == "push":
+        if loc.clear_path:
+            gs = self._clearing(plane, loc, now)  # pushed back clear of a standoff
+        elif loc.stage == "stand_wait":
+            # Pulled into a stand to let another by: out again once it's past (pushed back, its own way on)
+            if now - loc.stage_t >= STAND_WAIT_S and not self._in_standoff(plane) and self._other_gone(loc):
+                return out + self._start_taxi_out(plane, now)
+        elif loc.stage == "push":
             out += self._try_call(plane, "pushback", icao, "", now)
             ahead = haversine_nm(loc.lat, loc.lon, *loc.push_to) * M_PER_NM
             if ahead < 1.0:
                 loc.stage, loc.stage_t = "start", now
+            elif self._push_blocked(plane, loc):
+                pass  # the user behind it (or ATC holding it for them): it waits, its tail never into them
             else:
                 back = bearing_deg(loc.lat, loc.lon, *loc.push_to)
                 step = min(ahead, PUSH_KT * 0.5144)
@@ -2367,9 +3004,7 @@ class TrafficManager:
             said = self._try_call(plane, "taxi_out", icao, ident, now, lat=loc.push_to[0], lon=loc.push_to[1])
             out += said
             loc.go_t = max(loc.go_t, self._heard_by(said))
-            own = self.own
             ahead = advance(loc.lat, loc.lon, loc.hdg, 40.0 / 0.5144, 0.0, 1.0)
-            limit = None  # slowed to stop, not stopped dead
             crossing = self._crossing_ahead(geo, plane, ahead[:2])
             if crossing and crossing not in loc.crossed:
                 said = self._try_call(plane, "cross", icao, crossing, now)
@@ -2379,26 +3014,43 @@ class TrafficManager:
                     loc.crossed += (crossing,)
                     plane.said.discard("cross")  # (the next runway on its way gets its own)
                     plane.call_due.pop("cross", None)
+            limits: list[float] = []
             if now < loc.go_t or self._call_waits(plane, "taxi_out", now) or (crossing and crossing not in loc.crossed):
-                limit = 0.0  # its clearance first, heard on the frequency, then it moves (Air Canada moved off before
-                # its "ready to taxi", lined up before its takeoff clearance and crossed a runway untold)
-            elif own.on_ground and self._user_in_way(loc, own, now):
-                limit = 0.0  # the user ahead: it waits
-            elif self._users_runway_at(geo, *ahead[:2], now):
-                limit = 0.0  # not across the runway the user has
-            elif (gap := self._queued(plane, now)) is not None:
-                limit = math.sqrt(2 * QUEUE_DECEL_MS2 * max(gap - QUEUE_GAP_M, 0.0)) / 0.5144  # in line behind it
-            loc.lat, loc.lon, loc.hdg, gs = loc.follow.step(loc.lat, loc.lon, limit_kt=limit)
-            if loc.follow.done:
+                limits.append(0.0)  # its clearance first, heard on the frequency, then it moves (Air Canada moved off
+                # before its "ready to taxi", lined up before its takeoff clearance and crossed a runway untold)
+            if (yields := self._yields_kt(plane, loc, now)) is not None:
+                limits.append(yields)  # ATC's: the user first (stopped short of them, or in line behind them)
+            out += self._hold_call(plane, icao, now)
+            if self._users_runway_at(geo, *ahead[:2], now):
+                limits.append(0.0)  # not across the runway the user has
+            if self._runway_in_use_at(geo, *ahead[:2], plane):
+                limits.append(0.0)  # nor across one a departure is rolling on or an arrival about to land on
+            if (gap := self._queued(plane, now)) is not None:
+                limits.append(math.sqrt(2 * QUEUE_DECEL_MS2 * max(gap - QUEUE_GAP_M, 0.0)) / 0.5144)  # in line behind it
+            if (guard := self._guard_kt(plane, loc)) is not None:
+                limits.append(guard)  # never into the user, whatever else
+            if (safe := self._safety_kt(plane, loc)) is not None:
+                limits.append(safe)  # nor into anyone else
+            limit = min(limits) if limits else None
+            if self._waited_out(plane, loc, now):
+                return self._remove(plane)
+            loc.lat, loc.lon, loc.hdg, gs = loc.follow.step(loc.lat, loc.lon, limit_kt=limit, hdg=loc.hdg)
+            if loc.follow.done and loc.pull_in:
+                loc.stage, loc.stage_t = "stand_wait", now  # (on the stand it pulled into)
+            elif loc.follow.done:
                 loc.stage, loc.stage_t = "hold_short", now
         elif loc.stage == "hold_short":
             real = self.flights.get(plane.key[5:]) if plane.live else None
             rolling = real is None or now - real.t > LOST_S or not real.on_ground or (
                 real.gs_kt >= 30 and geo.runway_at(real.lat, real.lon, 10.0) is not None)
+            if (d := self.replays.by_key(plane.key)) is not None and d.track and now < d.track[0].t + REPLAY_S:
+                rolling = False  # a replayed one waits for its real one's roll too, as a live one does
             end = geo.end(ident)
             busy = end is not None and (self._users_runway_at(geo, *geo.frame.to_latlon(*end.threshold), now)
                                         or self._arrival_close(geo, end)  # (one of LocalTC's coming in to it)
-                                        or self._user_head_on(geo, end, self.own))
+                                        or self._runway_crossed(geo, end, plane)  # (one crossing it downfield)
+                                        or self._user_head_on(geo, end, self.own)
+                                        or self._user_first_at(geo, end, plane, now))  # (the user waiting there first)
             waited = now - loc.stage_t >= HOLD_SHORT_MAX_S
             ready = (rolling or waited) and not busy and now - self._released_t >= self._wake_gap(plane, TAKEOFF_GAP_S)
             if ready and "takeoff" not in plane.said and self._calls_on(plane):
@@ -2421,13 +3073,15 @@ class TrafficManager:
             user = self._user_runway
             limit = 0.0 if user is not None and user[2] == "landing" and self._users_runway_at(geo, loc.lat, loc.lon, now) \
                 else None
-            loc.lat, loc.lon, loc.hdg, gs = loc.follow.step(loc.lat, loc.lon, limit_kt=limit)
+            loc.lat, loc.lon, loc.hdg, gs = loc.follow.step(loc.lat, loc.lon, limit_kt=limit, hdg=loc.hdg)
             if loc.follow.done:
                 return self._release(plane, now)
         loc.alt_ft = geo.airport.elev_ft
-        turning = loc.follow.turn_dps if loc.follow is not None and loc.stage in ("taxi", "line_up") else 0.0
+        steering = loc.follow is not None and loc.stage in ("taxi", "line_up")
+        turning = loc.follow.turn_dps if steering else 0.0
         out.append(self._send(plane, AiTrack(object_id=plane.object_id, lat=loc.lat, lon=loc.lon, alt_ft=loc.alt_ft,
-                                             hdg=loc.hdg, gs_kt=gs, turn_dps=turning, on_ground=True, blend_s=1.5), now))
+                                             hdg=loc.hdg, gs_kt=gs, turn_dps=turning, on_ground=True, blend_s=1.5,
+                                             steer_deg=loc.follow.steer_deg if steering else 0.0), now))
         return out + self._lights(plane, on_ground=True, gs=abs(gs) if loc.stage != "push" else 0.0, agl=0.0,
                                   lat=loc.lat, lon=loc.lon)
 
@@ -2451,25 +3105,670 @@ class TrafficManager:
         foot = (end.runway.center[0] + u[0] * along, end.runway.center[1] + u[1] * along)
         turn_in = geo.frame.to_latlon(foot[0] + way[0] * LINE_UP_IN_M, foot[1] + way[1] * LINE_UP_IN_M)
         lined = geo.frame.to_latlon(foot[0] + way[0] * (LINE_UP_IN_M + LINE_UP_ON_M), foot[1] + way[1] * (LINE_UP_IN_M + LINE_UP_ON_M))
-        loc.follow = Follower(rounded([(loc.lat, loc.lon), turn_in, lined], TURN_RADIUS_M), gs_kt=0.0, exit_index=-1, last_hdg=loc.hdg)
+        loc.follow = Follower(rounded([(loc.lat, loc.lon), turn_in, lined], TURN_RADIUS_M), gs_kt=0.0, exit_index=-1,
+                              last_hdg=loc.hdg, wheelbase_m=self._wheelbase(plane))
         loc.stage, loc.stage_t = "line_up", now
         return True
 
-    def _user_in_way(self, loc: Local, own: OwnshipState, now: float) -> bool:
-        """Taxiing out, the user in its way: moving towards it, or standing on (or beside) the next stretch of its
-        route. A user parked at a stand beside its way isn't: a Horizon jet pointed at the user's gate stood there for
-        25 minutes holding everyone up behind it. Never more than ``GIVE_WAY_MAX_S`` for one standing still."""
-        if own.gs_kt >= 2:
-            closest = self._closing(loc.lat, loc.lon, loc.hdg, own, max(loc.follow.gs_kt, 8.0))
-            waits = closest is not None and closest < GIVE_WAY_M
+    # --- the user and LocalTC's on the ground: ATC's decision (ground_priority.py), and a last guard ---------------
+
+    def _span(self, plane: Plane) -> float:
+        kind = self._kind(plane)
+        return (wingspan_m(kind) if kind else 0.0) or 36.0
+
+    def _kind(self, plane: Plane) -> str:
+        f = plane.flight
+        kind = (f.type or self.types(f.hex)) if f is not None else ""
+        if not kind and (model := parse_model(plane.title, plane.livery)) is not None:
+            kind = model.type
+        return kind
+
+    def _mover(self, plane: Plane) -> Mover | None:
+        """One of LocalTC's moving (or about to) on the ground, as the rules see it; None for the rest."""
+        loc = plane.local
+        if plane.object_id is None or loc is None or not loc.on_ground:
+            return None
+        out_bound = plane.mode == "taxi_out" and loc.stage in ("push", "start", "taxi", "hold_short", "clearing",
+                                                                 "stand_wait")
+        in_bound = plane.mode == "landing" and loc.follow is not None and loc.follow.index > loc.follow.exit_index
+        if not (out_bound or in_bound):
+            return None
+        if loc.clear_path:
+            path: tuple[tuple[float, float], ...] = tuple(loc.clear_path)
+            hdg = bearing_deg(loc.lat, loc.lon, *loc.clear_path[0])
+        elif loc.stage == "push" and loc.push_to is not None:
+            path = (loc.push_to,)
+            hdg = bearing_deg(loc.lat, loc.lon, *loc.push_to)
+        elif loc.follow is not None and loc.stage not in ("hold_short", "start", "stand_wait"):
+            path = tuple(loc.follow.points[loc.follow.index:])
+            hdg = loc.hdg
         else:
-            waits = self._route_passes(loc, own.lat, own.lon) and (
-                loc.user_wait_t is None or now - loc.user_wait_t < GIVE_WAY_MAX_S)
-        if not waits:
-            loc.user_wait_t = None if own.gs_kt >= 2 or not self._route_passes(loc, own.lat, own.lon) else loc.user_wait_t
-        elif loc.user_wait_t is None:
-            loc.user_wait_t = now
-        return waits
+            path, hdg = (), loc.hdg
+        gs = loc.follow.gs_kt if loc.follow is not None and loc.stage in ("taxi", "") else abs(loc.gs_kt)
+        geo = self._geo(loc.runway[0]) if loc.runway is not None else None
+        return Mover(plane.object_id, plane.callsign, self._kind(plane), loc.lat, loc.lon, hdg, gs, path,
+                     span_m=self._span(plane), holding=loc.stage in ("hold_short", "start", "stand_wait"),
+                     no_way_round=loc.no_way_round, departing=plane.mode == "taxi_out",
+                     into_m=self._into_m(loc, geo) if geo is not None else 0.0, resolving=loc.resolving)
+
+    def _movers(self, now: float) -> list[Mover]:
+        """LocalTC's aircraft moving (or about to) on the ground near the user, as ATC is told of them."""
+        own = self.own
+        if own is None or not own.on_ground:
+            return []
+        out = []
+        for plane in self.planes.values():
+            m = self._mover(plane)
+            if m is not None and haversine_nm(m.lat, m.lon, own.lat, own.lon) * M_PER_NM <= NEAR_GROUND_M:
+                out.append(m)
+        return out
+
+    # --- LocalTC's own against each other: one waits, never both (ground_priority.between) --------------------------
+
+    # --- standoffs: found, and got out of in a bounded time ----------------------------------------------------------
+
+    @staticmethod
+    def _speed(loc: Local) -> float:
+        return loc.follow.gs_kt if loc.follow is not None and loc.stage in ("taxi", "") else abs(loc.gs_kt)
+
+    @staticmethod
+    def _facing(a: tuple[float, float, float], b: tuple[float, float, float]) -> bool:
+        """Two (lat, lon, heading) nose to nose: headed about opposite ways, each ahead of the other's nose."""
+        if haversine_nm(a[0], a[1], b[0], b[1]) * M_PER_NM > STANDOFF_M:
+            return False
+        if abs((a[2] - b[2] + 540) % 360 - 180) < 180 - STANDOFF_FACING_DEG:
+            return False
+        ab = abs((bearing_deg(a[0], a[1], b[0], b[1]) - a[2] + 540) % 360 - 180)
+        ba = abs((bearing_deg(b[0], b[1], a[0], a[1]) - b[2] + 540) % 360 - 180)
+        return ab <= STANDOFF_FACING_DEG and ba <= STANDOFF_FACING_DEG
+
+    def _standoffs(self, now: float) -> list[Any]:
+        """Two nose to nose and both stopped (LocalTC's, or one of them and the user), a ring of three or more each
+        waiting for the next, or one stood behind something that never moves: found after a few seconds, and the one
+        that gives way (never the user) set getting out of it (``_resolve``), a step at a time."""
+        out: list[Any] = []
+        own = self.own
+        stopped = {}
+        for plane in self.planes.values():
+            loc = plane.local
+            if self._mover(plane) is None or loc.stage in ("hold_short", "start", "stand_wait") or loc.clear_path:
+                continue
+            if self._speed(loc) < 2:
+                loc.stopped_t = loc.stopped_t if loc.stopped_t is not None else now
+                stopped[plane.key] = plane
+            else:
+                loc.stopped_t = None
+        found: dict[tuple[str, ...], str] = {}  # the standoff: the one to get out of it
+        keys = sorted(stopped)
+        for k, a in enumerate(keys):
+            pa = stopped[a]
+            la = pa.local
+            for b in keys[k + 1:]:
+                pb = stopped[b]
+                lb = pb.local
+                if self._facing((la.lat, la.lon, la.hdg), (lb.lat, lb.lon, lb.hdg)):
+                    ma, mb = self._mover(pa), self._mover(pb)
+                    # (the one already waiting for the other, if one is: never the one that was told to go on)
+                    waiting = self._pair_loser.get(tuple(sorted((pa.object_id, pb.object_id))))
+                    found[(a, b)] = (a if waiting == pa.object_id else b) if waiting is not None \
+                        else (b if goes_first(ma, mb) else a)
+            if own is not None and own.on_ground and own.gs_kt < 2 \
+                    and self._facing((la.lat, la.lon, la.hdg), (own.lat, own.lon, own.hdg_true)):
+                found[(a, "user")] = a  # (never the user: theirs is always the way forward)
+        # A ring: each waiting for the next, back round to the first.
+        for start in keys:
+            ring, at = [start], stopped[start].local.waiting_for
+            while at in stopped and at not in ring and len(ring) < 8:
+                ring.append(at)
+                at = stopped[at].local.waiting_for
+            if at == start and len(ring) >= 2:
+                movers = [self._mover(stopped[x]) for x in ring]
+                loser = min(range(len(ring)), key=functools.cmp_to_key(
+                    lambda i, j: -1 if goes_first(movers[j], movers[i]) else 1))
+                found[tuple(sorted(ring))] = ring[loser]
+        # Stood behind something that never moves (a parked one sticking out, the sim's own stopped on the way).
+        # (Behind one waiting its turn at the holding point, longer than any turn takes: Punta Cana's 787 queued
+        # minutes behind the A330, which is right; ten minutes is something stuck.)
+        for key, plane in stopped.items():
+            who = plane.local.waiting_for
+            if not who or who in stopped or who == "user":
+                continue
+            ahead = self.planes.get(who)
+            moving_one = ahead is not None and self._mover(ahead) is not None
+            if not moving_one or now - (plane.local.stopped_t or now) >= QUEUE_WAITING_STUCK_S:
+                found[(key, who)] = key
+        for pair, loser in found.items():
+            first = self._standoff_t.setdefault(pair, now)
+            plane = self.planes.get(loser)
+            if plane is None or plane.local is None or now - first < STANDOFF_SEEN_S:
+                continue
+            if plane.local.resolve_step == 0:
+                other = next((x for x in pair if x != loser), "")
+                self._did(f"{plane.callsign or 'An aircraft'} nose to nose with "
+                          f"{'you' if other == 'user' else (self.planes[other].callsign if other in self.planes else 'another')}"
+                          f": it gives way")
+                plane.local.resolve_from = other
+                out += self._next_step(plane, plane.local, now)
+        self._standoff_t = {k: v for k, v in self._standoff_t.items() if k in found}
+        for plane in list(self.planes.values()):
+            loc = plane.local
+            if loc is not None and loc.resolve_step > 0 and plane.key in self.planes:
+                out += self._resolve(plane, loc, now)
+        return out
+
+    def _other_gone(self, loc: Local) -> bool:
+        """The one it gave way to is well clear (or gone)."""
+        _, at = self._other_way(loc)
+        return at is None or haversine_nm(loc.lat, loc.lon, *at) * M_PER_NM > STANDOFF_M
+
+    def _in_standoff(self, plane: Plane) -> bool:
+        return any(plane.key in pair for pair in self._standoff_t)
+
+    def _resolve(self, plane: Plane, loc: Local, now: float) -> list[Any]:
+        """Getting out of a standoff: each step given ``standoff_s``; still in it after that, the next. Out of it (and
+        done moving aside), back to its way."""
+        busy = bool(loc.clear_path) or loc.stage == "stand_wait" or (loc.pull_in and loc.follow is not None
+                                                                       and not loc.follow.done)
+        if not self._in_standoff(plane) and not busy and now - loc.resolve_t >= STANDOFF_SEEN_S:
+            loc.resolve_step, loc.resolving, loc.resolve_from = 0, "", ""
+            return []
+        if now - loc.resolve_t < self.s.standoff_s or (busy and self._speed(loc) >= 1):
+            return []
+        if busy and not self._in_standoff(plane):
+            return []  # (on its way into the stand, or its push: carrying on, nobody waiting on it)
+        return self._next_step(plane, loc, now)
+
+    def _next_step(self, plane: Plane, loc: Local, now: float) -> list[Any]:
+        """The next way out of a standoff that works: round another way, into a free stand, pushed back clear, and at
+        the last taken away (seen or not: nobody waits for good)."""
+        while loc.resolve_step < 4:
+            loc.resolve_step += 1
+            loc.resolve_t = now
+            if loc.resolve_step == 1 and self._go_round(plane, loc, now):
+                loc.resolving = "reroute"
+                return []
+            if loc.resolve_step == 2 and self._pull_in(plane, loc):
+                loc.resolving = "stand"
+                return []
+            if loc.resolve_step == 3 and self._push_clear(plane, loc):
+                loc.resolving = "push"
+                return []
+        self._did(f"{plane.callsign or 'An aircraft'} couldn't get out of the way: taken away")
+        return self._remove(plane)
+
+    def _other_way(self, loc: Local) -> tuple[list[tuple[float, float]], tuple[float, float] | None]:
+        """Where the one it's giving way to is and is going (lat, lon), and where it is."""
+        who = loc.resolve_from
+        own = self.own
+        if who == "user" and own is not None:
+            got = self.atc.user_taxi()
+            way = list(got[1][:40]) if got is not None else []
+            return [(own.lat, own.lon)] + way, (own.lat, own.lon)
+        other = self.planes.get(who)
+        there = other.local if other is not None else None
+        if there is None:
+            if other is not None and other.spot is not None:
+                at = self._spot_latlon(other.spot)
+                return [at], at
+            return [], None
+        way = list(there.follow.points[there.follow.index:there.follow.index + 40]) if there.follow is not None else []
+        return [(there.lat, there.lon)] + way, (there.lat, there.lon)
+
+    def _go_round(self, plane: Plane, loc: Local, now: float) -> bool:
+        """Another way to where it's going, keeping clear of the other and its way."""
+        if loc.resolve_from == "user" and self.own is not None:
+            return self._round_user(plane, loc, self.own, now, force=True)
+        avoid, at = self._other_way(loc)
+        if at is None or loc.follow is None:
+            return False
+        geo = self._loc_geo(plane)
+        graph = self._graph(geo.icao, self._span(plane)) if geo is not None else None
+        start = graph.nearest_node(loc.lat, loc.lon) if graph is not None else None
+        if start is None:
+            return False
+        with graph.avoiding([geo.xy(*p) for p in avoid], (self._span(plane) + 36.0) / 2 + 15):
+            if loc.follow.spot is not None:
+                route = graph.route(start, {("parking", loc.follow.spot)}, heading=loc.hdg)
+            else:
+                end = geo.end(plane.runway[1]) if plane.runway else None
+                route = graph.departure_route(loc.lat, loc.lon, end) if end is not None else None
+        if route is None:
+            return False
+        points = [(loc.lat, loc.lon)] + [geo.frame.to_latlon(*graph.positions[n]) for n in route.nodes if n in graph.positions]
+        if len(points) < 2:
+            return False
+        old = loc.follow
+        loc.follow = Follower(points, gs_kt=0.0, exit_index=0, spot=old.spot, index=1, last_hdg=loc.hdg,
+                              wheelbase_m=old.wheelbase_m)
+        if self._route_passes(loc, *at, within_m=(self._span(plane) + 36.0) / 2 + 5):
+            loc.follow = old
+            return False
+        self._did(f"{plane.callsign or 'An aircraft'} taking another way round")
+        return True
+
+    def _pull_in(self, plane: Plane, loc: Local) -> bool:
+        """Into a free stand close by, off the other's way: its stand, taxiing in; taxiing out, in there until the
+        other's past, then pushed back and out again."""
+        avoid, at = self._other_way(loc)
+        geo = self._loc_geo(plane)
+        if geo is None or loc.follow is None:
+            return False
+        span = self._span(plane)
+        graph = self._graph(geo.icao, span)
+        start = graph.nearest_node(loc.lat, loc.lon) if graph is not None else None
+        if start is None:
+            return False
+        taken = self._taken(geo.icao)
+        radii = geo.stand_radii
+        clear = (span + 36.0) / 2 + 10
+        goals = set()
+        for i, p in enumerate(geo.airport.parking):
+            if not p.kind.startswith(("gate", "ramp")) or haversine_nm(loc.lat, loc.lon, p.lat, p.lon) * M_PER_NM > STAND_NEAR_M:
+                continue
+            if not fits_stand(radii[i] if i < len(radii) else p.radius_m, span) or self._reserved_at(p.lat, p.lon):
+                continue
+            if any(haversine_nm(p.lat, p.lon, a, b) * M_PER_NM < max(p.radius_m, 15.0) for a, b in taken):
+                continue
+            if any(haversine_nm(p.lat, p.lon, a, b) * M_PER_NM < clear for a, b in avoid):
+                continue
+            goals.add(("parking", i))
+        if not goals:
+            return False
+        with graph.avoiding([geo.xy(*p) for p in avoid], clear):
+            route = graph.route(start, goals, heading=loc.hdg)
+        if route is None or not route.nodes or route.nodes[-1][0] != "parking":
+            return False
+        spot = route.nodes[-1][1]
+        points = [(loc.lat, loc.lon)] + [geo.frame.to_latlon(*graph.positions[n]) for n in route.nodes if n in graph.positions]
+        old = loc.follow
+        loc.follow = Follower(points, gs_kt=0.0, exit_index=0, spot=spot, index=1, last_hdg=loc.hdg,
+                              wheelbase_m=old.wheelbase_m)
+        if at is not None and self._route_passes(loc, *at, within_m=clear - 5):
+            loc.follow = old
+            return False
+        plane.spot = (geo.icao, spot)  # (kept for it: nobody else is put there meanwhile)
+        loc.pull_in = plane.mode == "taxi_out"
+        self._did(f"{plane.callsign or 'An aircraft'} pulling into {geo.airport.parking[spot].name.title()} to let "
+                  f"{'you' if loc.resolve_from == 'user' else 'the other'} by")
+        return True
+
+    def _push_clear(self, plane: Plane, loc: Local) -> bool:
+        """Pushed back the way it came, until it's off the other's way (or as far as it can go)."""
+        if loc.follow is None:
+            return False
+        avoid, at = self._other_way(loc)
+        trail = list(reversed(loc.follow.points[:loc.follow.index]))
+        span = self._span(plane)
+        clear = (span + 36.0) / 2 + 10
+        path, gone, here = [], 0.0, (loc.lat, loc.lon)
+        for point in trail:
+            gone += haversine_nm(*here, *point) * M_PER_NM
+            path.append(point)
+            here = point
+            if gone >= 40 and all(haversine_nm(*point, a, b) * M_PER_NM > clear for a, b in avoid):
+                break
+            if gone >= CLEAR_PUSH_M:
+                break
+        if gone < 25:
+            return False
+        loc.clear_path = path
+        self._did(f"{plane.callsign or 'An aircraft'} pushed back {round(gone)} m, clear of "
+                  f"{'you' if loc.resolve_from == 'user' else 'the other'}")
+        return True
+
+    def _clearing(self, plane: Plane, loc: Local, now: float) -> float:
+        """A second of its push back clear (``_push_clear``); done, another way on from there. Its speed (backwards)."""
+        target = loc.clear_path[0]
+        ahead = haversine_nm(loc.lat, loc.lon, *target) * M_PER_NM
+        if ahead < 1.5:
+            loc.clear_path.pop(0)
+            if not loc.clear_path:
+                loc.clear_path = None
+                self._replan(plane, loc, now)
+                return 0.0
+            target = loc.clear_path[0]
+        back = bearing_deg(loc.lat, loc.lon, *target)
+        step = min(haversine_nm(loc.lat, loc.lon, *target) * M_PER_NM, PUSH_KT * 0.5144)
+        loc.lat, loc.lon, _ = advance(loc.lat, loc.lon, back, step / 0.5144, 0.0, 1.0)
+        loc.hdg = (back + 180) % 360  # nose the other way
+        return -PUSH_KT
+
+    def _replan(self, plane: Plane, loc: Local, now: float) -> None:
+        """Pushed back clear: its way on from here (to its stand, or its runway), round the other where there's a way."""
+        old = loc.follow
+        geo = self._loc_geo(plane)
+        if geo is None or old is None:
+            return
+        avoid, _ = self._other_way(loc)
+        graph = self._graph(geo.icao, self._span(plane))
+        start = graph.nearest_node(loc.lat, loc.lon) if graph is not None else None
+        if start is None:
+            return
+        with graph.avoiding([geo.xy(*p) for p in avoid], (self._span(plane) + 36.0) / 2 + 15):
+            if old.spot is not None:
+                route = graph.route(start, {("parking", old.spot)}, heading=loc.hdg)
+            else:
+                end = geo.end(plane.runway[1]) if plane.runway else None
+                route = graph.departure_route(loc.lat, loc.lon, end) if end is not None else None
+        if route is None:
+            return
+        points = [(loc.lat, loc.lon)] + [geo.frame.to_latlon(*graph.positions[n]) for n in route.nodes if n in graph.positions]
+        if len(points) >= 2:
+            loc.follow = Follower(points, gs_kt=0.0, exit_index=0, spot=old.spot, index=1, last_hdg=loc.hdg,
+                                  wheelbase_m=old.wheelbase_m)
+
+    def _loc_geo(self, plane: Plane) -> AirportGeometry | None:
+        loc = plane.local
+        icao = loc.runway[0] if loc is not None and loc.runway else plane.spot[0] if plane.spot else None
+        return self._geo(icao) if icao else None
+
+    def _junctions(self, icao: str) -> list[tuple[float, float]]:
+        """Where three or more taxiways meet at ``icao`` (x, y): where one waits for a stretch to clear."""
+        if icao not in self._junction_xy:
+            graph = self._graph(icao)
+            out = []
+            if graph is not None:
+                for node, edges in graph.edges.items():
+                    if node[0] == "point" and len({e.to for e in edges}) >= 3 and node in graph.positions:
+                        out.append(graph.positions[node])
+            self._junction_xy[icao] = out
+        return self._junction_xy[icao]
+
+    def _near_junction(self, geo: AirportGeometry, xy: tuple[float, float]) -> bool:
+        return any(abs(xy[0] - j[0]) < JUNCTION_M and abs(xy[1] - j[1]) < JUNCTION_M and math.dist(xy, j) < JUNCTION_M
+                   for j in self._junctions(geo.icao))
+
+    def _into_m(self, loc: Local, geo: AirportGeometry) -> float:
+        """How far it's come since the last junction behind it (along the way it came): into the stretch it's on."""
+        follow = loc.follow
+        if follow is None:
+            return 0.0
+        here, gone = geo.xy(loc.lat, loc.lon), 0.0
+        for point in reversed(follow.points[:follow.index]):
+            xy = geo.xy(*point)
+            gone += math.dist(here, xy)
+            if self._near_junction(geo, xy) or gone > 400:
+                return gone
+            here = xy
+        return gone
+
+    def _junction_stop(self, loc: Local, geo: AirportGeometry, stop_m: float) -> float:
+        """Waiting for a stretch ahead to clear: short of the last junction before ``stop_m`` along its way (out of the
+        crossing, not in the stretch), else at ``stop_m``."""
+        follow = loc.follow
+        if follow is None:
+            return stop_m
+        here, gone, best = geo.xy(loc.lat, loc.lon), 0.0, None
+        for point in follow.points[follow.index:]:
+            xy = geo.xy(*point)
+            gone += math.dist(here, xy)
+            if gone > stop_m + 1:
+                break
+            if self._near_junction(geo, xy):
+                best = gone
+            here = xy
+        return max(0.0, best - JUNCTION_SHORT_M) if best is not None else stop_m
+
+    def _decide_traffic(self, now: float) -> None:
+        """Between each two of LocalTC's own near each other on the ground, which one waits and where (in line behind,
+        or short of the junction before a stretch the other is coming down): never both, never neither, and the same
+        one while they're still in each other's way."""
+        movers = {p.object_id: (p, m) for p in self.planes.values() if (m := self._mover(p)) is not None}
+        out: dict[int, tuple[float, str, str]] = {}
+        pairs: dict[tuple[int, int], int] = {}
+        ids = sorted(movers)
+        for k, a_id in enumerate(ids):
+            pa, a = movers[a_id]
+            for b_id in ids[k + 1:]:
+                pb, b = movers[b_id]
+                if abs(a.lat - b.lat) > 0.005 or abs(a.lon - b.lon) > 0.007:
+                    continue
+                got = between(a, b, gap_m=self.s.gap_m)
+                if got is None:
+                    continue
+                loser, kind, why, stop = got
+                key = (a_id, b_id)
+                prev = self._pair_loser.get(key)
+                if prev is not None and prev != loser and kind == "gives_way":
+                    # (Who waits stays as it was decided, where it was stopping: the two "further into" each moment
+                    # would swap it back and forth)
+                    loser, stop = prev, self._traffic_yield.get(prev, (0.0,))[0]
+                pairs[key] = loser
+                plane = pa if loser == a_id else pb
+                other = pb if loser == a_id else pa
+                if kind == "gives_way" and plane.local is not None and self._loc_geo(plane) is not None:
+                    stop = self._junction_stop(plane.local, self._loc_geo(plane), stop)
+                if loser not in out or stop < out[loser][0]:
+                    out[loser] = (stop, other.key, why)
+        self._pair_loser = pairs
+        self._traffic_yield = out
+
+    def _decide_ground(self, now: float) -> None:
+        """Who gives way between the user and each of LocalTC's near them this second: ATC's word (it tells the
+        pilot), or the same rules here with no ATC."""
+        movers = self._movers(now)
+        own = self.own
+        if not movers or own is None:
+            self._decisions = {}
+            if self.atc.ground_priority is not None:
+                self.atc.ground_priority([], now)
+            return
+        if self.atc.ground_priority is not None:
+            self._decisions = self.atc.ground_priority(movers, now)
+            return
+        got = self.atc.user_taxi()
+        path = tuple(got[1][1:]) if got is not None and len(got[1]) >= 2 else ()
+        pilot = Pilot(own.lat, own.lon, own.hdg_true, own.gs_kt, path, span_m=self.atc.user_span() or 36.0)
+        self._decisions = self._arbiter.update(pilot, movers, now)
+
+    def _yields_kt(self, plane: Plane, loc: Local, now: float) -> float | None:
+        """The most it may be doing, ATC having it wait for the user (stopping short of them, or in line behind), or
+        another of LocalTC's going first: None when it goes on. Told to find another way round the user, it does so at
+        once, and goes on along that."""
+        other = self._traffic_yield.get(plane.object_id) if plane.object_id is not None else None
+        theirs = stop_speed_kt(other[0], QUEUE_DECEL_MS2) if other is not None else None
+        d = self._decisions.get(plane.object_id) if plane.object_id is not None else None
+        if d is None or d.kind not in ("traffic_gives_way", "traffic_follows"):
+            loc.yielded_t = None
+            loc.waiting_for = other[1] if other is not None and (theirs or 0.0) < 2 else ""
+            return theirs
+        loc.waiting_for = "user"
+        if loc.yielded_t is None:
+            loc.yielded_t = now
+        # The time it waits for the user isn't its taxi's: it has a while yet once they've gone (it was taken away
+        # the moment the user took off from in front of it, its 20 minutes up)
+        loc.started = max(loc.started, now - TAXI_TTL_S + YIELD_TTL_LEFT_S)
+        if d.replan and self.own is not None and self._round_user(plane, loc, self.own, now, force=True):
+            return theirs  # another way round, clear of them: on along it (decided again next second)
+        geo = self._loc_geo(plane)
+        stop = d.stop_m if d.stop_m is None or geo is None or d.reason == "line" else self._junction_stop(loc, geo, d.stop_m)
+        mine = stop_speed_kt(stop, QUEUE_DECEL_MS2)
+        return min(x for x in (mine, theirs) if x is not None) if mine is not None or theirs is not None else None
+
+    def _hold_call(self, plane: Plane, icao: str, now: float) -> list[Any]:
+        """Ground holding it for the user crossing ahead of it, on the frequency ("hold position, traffic crossing
+        ahead"): once each time it's held."""
+        d = self._decisions.get(plane.object_id) if plane.object_id is not None else None
+        if d is None or d.kind != "traffic_gives_way" or d.reason != "crossing":
+            plane.said.discard("give_way")
+            plane.call_due.pop("give_way", None)
+            return []
+        if not icao or "give_way" in plane.said or not self._calls_on(plane):
+            return []
+        return self._try_call(plane, "give_way", icao, "", now)
+
+    def _guard_kt(self, plane: Plane, loc: Local) -> float | None:
+        """Whatever else it's told: never closer to the user ahead of it than its half span and theirs and a margin,
+        braked down to stop there. Kennedy: one drove on through the user's aircraft once its wait ran out."""
+        own = self.own
+        if own is None or not own.on_ground:
+            return None
+        d = haversine_nm(loc.lat, loc.lon, own.lat, own.lon) * M_PER_NM
+        need = (self._span(plane) + (self.atc.user_span() or 36.0)) / 2 + GUARD_MARGIN_M
+        speed = loc.follow.gs_kt if loc.follow is not None else 0.0
+        if d > need + self._braking_m(speed) + GUARD_LOOK_M:
+            return None
+        off = abs((bearing_deg(loc.lat, loc.lon, own.lat, own.lon) - loc.hdg + 540) % 360 - 180)
+        if off > GUARD_CONE_DEG and d > need * 0.6:
+            return None  # beside or behind it (its wing tip clear, well short of its body): not in its way
+        return math.sqrt(2 * QUEUE_DECEL_MS2 * max(d - need, 0.0)) / 0.5144
+
+    def _obstacles(self, plane: Plane) -> list[tuple[float, float, float, float, float, str]]:
+        """Every other aircraft on the ground near it: (lat, lon, span, heading, speed, who) — LocalTC's own (moving,
+        or on their stands) and the sim's."""
+        loc = plane.local
+        out = []
+        for other in self.planes.values():
+            if other is plane or other.object_id is None:
+                continue
+            there = other.local
+            if there is not None and there.on_ground:
+                gs = there.follow.gs_kt if there.follow is not None and there.stage in ("taxi", "") else abs(there.gs_kt)
+                lat, lon, hdg = there.lat, there.lon, there.hdg
+            elif other.spot is not None:
+                (lat, lon), hdg, gs = self._spot_latlon(other.spot), 0.0, 0.0
+            elif other.sent is not None and other.mode in ("parked", "give_way", "hold"):
+                lat, lon, hdg, gs = other.sent[0], other.sent[1], other.sent[3], 0.0
+            else:
+                continue
+            if abs(lat - loc.lat) < 0.003 and abs(lon - loc.lon) < 0.004:
+                out.append((lat, lon, self._span(other), hdg, gs, other.key))
+        for lat, lon, hdg, gs in self._native_ground:
+            if abs(lat - loc.lat) < 0.003 and abs(lon - loc.lon) < 0.004:
+                out.append((lat, lon, 36.0, hdg, gs, "sim"))
+        return out
+
+    def _safety_kt(self, plane: Plane, loc: Local) -> float | None:
+        """The last safety net: never into any other aircraft on its way, LocalTC's or the sim's (its wing tips and
+        theirs a margin apart, a second ahead as both move); braked down to stop short. None: nothing in its way."""
+        if loc.follow is None:
+            return None
+        mine = self._span(plane)
+        speed = loc.follow.gs_kt
+        best, who = None, ""
+        for lat, lon, span, hdg, gs, key in self._obstacles(plane):
+            d = haversine_nm(loc.lat, loc.lon, lat, lon) * M_PER_NM
+            need = (mine + span) / 2 * SAFETY_SHARE + SAFETY_MARGIN_M
+            if d > need + self._braking_m(speed) + SAFETY_LOOK_M:
+                continue
+            off = abs((bearing_deg(loc.lat, loc.lon, lat, lon) - loc.hdg + 540) % 360 - 180)
+            if off > 90 and d > need * 0.5:
+                continue  # behind it
+            if not self._route_passes(loc, lat, lon, ahead_m=d + need, within_m=need) and d > need:
+                continue  # beside its way, not on it
+            a1 = advance(loc.lat, loc.lon, loc.hdg, speed, 0.0, SAFETY_LOOK_S)
+            b1 = advance(lat, lon, hdg, gs, 0.0, SAFETY_LOOK_S)
+            d1 = haversine_nm(a1[0], a1[1], b1[0], b1[1]) * M_PER_NM
+            limit = 0.0 if min(d, d1) <= need else math.sqrt(2 * QUEUE_DECEL_MS2 * (d - need)) / 0.5144
+            if best is None or limit < best:
+                best, who = limit, key
+        if best is not None and best < 2:
+            loc.waiting_for = loc.waiting_for or who
+        return best
+
+    @staticmethod
+    def _braking_m(speed_kt: float) -> float:
+        """How far it takes to stop from that speed, braking as it does in a line."""
+        return (speed_kt * 0.5144) ** 2 / (2 * QUEUE_DECEL_MS2)
+
+    def _push_blocked(self, plane: Plane, loc: Local) -> bool:
+        """Pushing back: the user behind it (its tail going their way), or ATC holding it for them."""
+        d = self._decisions.get(plane.object_id) if plane.object_id is not None else None
+        if d is not None and d.kind in ("traffic_gives_way", "traffic_follows") and (d.stop_m or 0.0) < 5:
+            return True
+        own = self.own
+        if own is None or not own.on_ground or loc.push_to is None:
+            return False
+        dist = haversine_nm(loc.lat, loc.lon, own.lat, own.lon) * M_PER_NM
+        need = (self._span(plane) + (self.atc.user_span() or 36.0)) / 2 + GUARD_MARGIN_M
+        back = bearing_deg(loc.lat, loc.lon, *loc.push_to)
+        off = abs((bearing_deg(loc.lat, loc.lon, own.lat, own.lon) - back + 540) % 360 - 180)
+        return dist < need + 15 and off < GUARD_CONE_DEG
+
+    def _out_of_view(self, lat: float, lon: float) -> bool:
+        """Where the user can't see it go: far off, or well behind them."""
+        own = self.own
+        if own is None or not own.on_ground:
+            return True
+        d = haversine_nm(lat, lon, own.lat, own.lon) * M_PER_NM
+        off = abs((bearing_deg(own.lat, own.lon, lat, lon) - own.hdg_true + 540) % 360 - 180)
+        return d > IN_VIEW_M or (off > BEHIND_DEG and d > 150.0)
+
+    def _waited_out(self, plane: Plane, loc: Local, now: float) -> bool:
+        """Waited for the user a very long while (they've stopped on its way for good): taken away, but only where
+        they can't see it go. In sight it waits on; never driven through them."""
+        if loc.yielded_t is None or now - loc.yielded_t < YIELD_LONGEST_S or not self._out_of_view(loc.lat, loc.lon):
+            return False
+        self._did(f"{plane.callsign or 'An aircraft'} waited for you a long while: taken away out of sight")
+        return True
+
+    def _user_first_at(self, geo: AirportGeometry, end, plane: Plane, now: float) -> bool:
+        """The user waiting at a holding point of this runway too, there before it: it goes after them (tower's
+        sequence, the user in the line), for ``USER_FIRST_MAX_S`` at most (the user not ready, a long while)."""
+        own = self.own
+        want = self.atc.user_departure()
+        key = (geo.icao, end.ident)
+        if own is None or not own.on_ground or want is None or want != key or geo.runway_at(own.lat, own.lon, 5.0) is not None:
+            self._user_holding.pop(key, None)
+            return False
+        xy = geo.xy(own.lat, own.lon)
+        if end.runway.distance_to(xy) > USER_AT_HOLD_M or own.gs_kt > 5:
+            if own.gs_kt > 5:
+                self._user_holding.pop(key, None)
+            return False
+        since = self._user_holding.setdefault(key, now)
+        if plane.local is not None and since > plane.local.stage_t:
+            return False  # it was there first: it goes first
+        return now - since < USER_FIRST_MAX_S
+
+    def _round_user(self, plane: Plane, loc: Local, own: OwnshipState, now: float, force: bool = False) -> bool:
+        """Stood ``REROUTE_AFTER_S`` waiting for the user standing on its way: another way to its stand (or runway) that
+        keeps clear of the user, taken if there is one. Las Vegas: a Korean 777 taxiing in stood nose to nose with the
+        user just pushed back, 200 m apart, for three minutes, each waiting for the other. True when it's going round."""
+        # (The user moving too, along their own route towards it: it goes round as well. An arrival stood nose to nose
+        # with the user taxiing out at Madrid, and the user went another way round it.)
+        # ``force``: ATC's decision, at once (head on) or every half minute (the user standing on its way).
+        if loc.follow is None or loc.stage in ("hold_short", "start", "push"):
+            return False
+        if not force and (loc.user_wait_t is None or now - loc.user_wait_t < REROUTE_AFTER_S):
+            return False
+        if not force and loc.rerouted_t is not None and now - loc.rerouted_t < REROUTE_AFTER_S:
+            return False
+        loc.rerouted_t = now  # (tried once a while, found or not)
+        icao = plane.spot[0] if loc.follow.spot is not None and plane.spot else plane.runway[0] if plane.runway else None
+        geo, graph = (self._geo(icao), self._graph(icao, self._span(plane))) if icao else (None, None)
+        if geo is None or graph is None:
+            return False
+        start = graph.nearest_node(loc.lat, loc.lon)
+        if start is None:
+            return False
+        users = self.atc.user_taxi()
+        keep_clear = [geo.xy(own.lat, own.lon)]
+        if users is not None and users[0] == geo.icao:
+            keep_clear += [geo.xy(lat, lon) for lat, lon in users[1][:40]]  # (the way the user's coming)
+        with graph.avoiding(keep_clear, USER_SPAN_M * 1.5):
+            if loc.follow.spot is not None:
+                route = graph.route(start, {("parking", loc.follow.spot)}, heading=loc.hdg)
+            else:
+                end = geo.end(plane.runway[1]) if plane.runway else None
+                route = graph.departure_route(loc.lat, loc.lon, end) if end is not None else None
+        if route is None:
+            loc.no_way_round = True
+            return False
+        points = [(loc.lat, loc.lon)] + [geo.frame.to_latlon(*graph.positions[n]) for n in route.nodes if n in graph.positions]
+        if len(points) < 2:
+            loc.no_way_round = True
+            return False
+        old = loc.follow
+        loc.follow = Follower(points, gs_kt=0.0, exit_index=0, spot=old.spot, index=1, last_hdg=loc.hdg,
+                              wheelbase_m=old.wheelbase_m)
+        if self._route_passes(loc, own.lat, own.lon):
+            loc.follow = old  # no way round that misses the user: it waits on
+            loc.no_way_round = True
+            return False
+        loc.user_wait_t, loc.no_way_round = None, False
+        self._did(f"{plane.callsign or 'An aircraft'} taxiing round you, another way")
+        return True
 
     @staticmethod
     def _route_passes(loc: Local, lat: float, lon: float, ahead_m: float = 150.0, within_m: float = 0.0) -> bool:
@@ -2550,19 +3849,27 @@ class TrafficManager:
             self._calls_t[icao] = now
         return out
 
-    def _graph(self, icao: str) -> TaxiGraph | None:
+    def _graph(self, icao: str, span_m: float = 0.0) -> TaxiGraph | None:
+        """The airport's taxiways for an aircraft of that span (taxiways too narrow for its wings kept to where there's
+        no other way: ``TaxiGraph``'s wingspan); 0: any."""
         geo = self._geo(icao)
         if geo is None:
             return None
         closed, pieces = self.atc.closed(icao)
-        if icao not in self._graphs or self._graphs[icao][0] != (closed, pieces):
+        size = next((b for b in SPAN_BUCKETS if span_m <= b), SPAN_BUCKETS[-1]) if span_m > 0 else 0.0
+        key = f"{icao}:{size:g}" if size else icao
+        if key not in self._graphs or self._graphs[key][0] != (closed, pieces):
             # Around the taxiways the airport's ATIS has closed, as ATC routes the user
-            self._graphs[icao] = ((closed, pieces), TaxiGraph(geo, closed=closed, closed_paths=pieces))
-        return self._graphs[icao][1]
+            graph = TaxiGraph(geo, closed=closed, closed_paths=pieces, wingspan_m=size)
+            graph.change_penalty_m = 0.0  # the traffic goes the shortest way
+            self._graphs[key] = ((closed, pieces), graph)
+        return self._graphs[key][1]
 
-    def _taken(self, icao: str) -> list[tuple[float, float]]:
-        """Where aircraft stand at ``icao``: LocalTC's on their stands, the live ones standing, the user's gate."""
-        out = [self._spot_latlon(p.spot) for p in self.planes.values() if p.spot is not None and p.spot[0] == icao]
+    def _taken(self, icao: str, filler: bool = True) -> list[tuple[float, float]]:
+        """Where aircraft stand at ``icao``: LocalTC's on their stands (``filler`` False: not the ones it parked to
+        fill the gates), the live ones standing, the user's gate."""
+        out = [self._spot_latlon(p.spot) for p in self.planes.values() if p.spot is not None and p.spot[0] == icao
+               and (filler or not p.key.startswith("parked:"))]
         out += [(f.lat, f.lon) for f in self.flights.values() if f.on_ground and f.gs_kt < 3]
         out += list(self.atc.reserved()) + list(self.native_spots)
         if self.own is not None and self.own.on_ground:
@@ -2580,17 +3887,44 @@ class TrafficManager:
         out += [(f.lat, f.lon) for f in self.flights.values() if f.on_ground and f.gs_kt < 3 and f.airline == airline]
         return out
 
+    def _wheelbase(self, plane: Plane) -> float:
+        """Nose wheel to main gear, from its wingspan (about two fifths of it), for its steering on the ground."""
+        f = plane.flight
+        kind = (f.type or self.types(f.hex)) if f is not None else ""
+        if not kind and (model := parse_model(plane.title, plane.livery)) is not None:
+            kind = model.type
+        span = wingspan_m(kind) if kind else 0.0
+        return max(8.0, min(32.0, 0.4 * span)) if span > 0 else WHEELBASE_M
+
+    @contextlib.contextmanager
+    def _round_users_route(self, geo: AirportGeometry | None, graph):
+        """Routes planned meanwhile go round the user's cleared taxi route still ahead of them where there's another
+        way (crossing it is fine: that's a crossing, not two aircraft nose to nose on one taxiway)."""
+        got = self.atc.user_taxi() if geo is not None and graph is not None else None
+        if got is None or got[0] != geo.icao or len(got[1]) < 2:
+            yield graph
+            return
+        xy = [geo.xy(lat, lon) for lat, lon in got[1]]
+        points = [xy[0]]
+        for a, b in zip(xy, xy[1:]):
+            n = max(1, int(math.dist(a, b) // USER_PATH_STEP_M))
+            points += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(1, n + 1)]
+        with graph.avoiding(points, USER_PATH_M, penalty_m=USER_PATH_PENALTY_M):
+            yield graph
+
     def _way_in(self, plane: Plane, geo: AirportGeometry, loc: Local) -> Follower | None:
         """Rolled out with no word from the real one: the way off the runway and in to a free stand its wings fit."""
-        graph = self._graph(geo.icao)
+        graph = self._graph(geo.icao, self._span(plane))
         f = plane.flight
         span = wingspan_m(f.type or self.types(f.hex)) if f is not None else 0.0
         airline = f.airline if f is not None else ""
         spot = free_stand(geo, self._taken(geo.icao), span, self._airline_near(airline, geo.icao),
-                          seed=f"{plane.callsign}{geo.icao}")
+                          seed=f"{plane.callsign}{geo.icao}", ga=_ga_flight(airline, self._kind(plane)),
+                          gate_like=self._gate_like(geo.icao))
         if graph is None or spot is None:
             return None
-        got = taxi_in_path(geo, graph, loc.lat, loc.lon, loc.hdg, spot)
+        with self._round_users_route(geo, graph):
+            got = taxi_in_path(geo, graph, loc.lat, loc.lon, loc.hdg, spot)
         if got is None:
             return None
         points, exit_index = got
@@ -2598,12 +3932,19 @@ class TrafficManager:
         plane.spot = (geo.icao, spot)  # kept for it: nobody else is put there meanwhile
         # On to the exit from the first: the first is where it was a moment ago, and it's rolled on since. Going back for it swung
         # the nose round and drove it sideways across the grass at 110 knots, on every arrival that was taken over.
-        return Follower(points, gs_kt=loc.gs_kt, exit_index=exit_index, spot=spot, index=1, last_hdg=loc.hdg)
+        return Follower(points, gs_kt=loc.gs_kt, exit_index=exit_index, spot=spot, index=1, last_hdg=loc.hdg,
+                        wheelbase_m=self._wheelbase(plane))
 
     def _taxi_in(self, plane: Plane, loc: Local, now: float) -> list[Any]:
         """A second along the way in; on the stand, parked there (and staying, as an arrival does)."""
-        if now - loc.started > TAXI_TTL_S:
+        if now - loc.started > TAXI_TTL_S and self._out_of_view(loc.lat, loc.lon):
             return self._remove(plane)
+        if loc.clear_path:  # pushed back clear of a standoff
+            gs = self._clearing(plane, loc, now)
+            loc.alt_ft = self._elev(loc.lat, loc.lon)
+            return [self._send(plane, AiTrack(object_id=plane.object_id, lat=loc.lat, lon=loc.lon, alt_ft=loc.alt_ft,
+                                              hdg=loc.hdg, gs_kt=gs, on_ground=True, blend_s=1.5), now)] \
+                + self._lights(plane, on_ground=True, gs=0.0, agl=0.0, lat=loc.lat, lon=loc.lon)
         follow = loc.follow
         if loc.runway is not None and follow.index > follow.exit_index:
             out_call = self._try_call(plane, "taxi_in", loc.runway[0], "", now, lat=loc.lat, lon=loc.lon)
@@ -2612,20 +3953,29 @@ class TrafficManager:
             out_call = self._try_call(plane, "vacate", loc.runway[0], loc.runway[1], now)
         else:
             out_call = []
-        own = self.own
-        limit = None
+        limits: list[float] = []
         geo = self._geo(loc.runway[0]) if loc.runway is not None else None
-        if own.on_ground and follow.index > follow.exit_index and self._user_in_way(loc, own, now):
-            # The user in its way: coming towards it, or standing on the next of its route (for GIVE_WAY_MAX_S at
-            # most). Not a user stopped off to one side: at San Juan a JetBlue stood nose to nose with the user just
-            # pushed, 135 m away, waiting as long as the user stood there (projected along its heading, not its way in).
-            limit = 0.0
-        elif geo is not None and follow.index > follow.exit_index:
+        if follow.index > follow.exit_index:
+            # Off its runway: ATC's word on the user (it stops short of them, or follows them in; another way round
+            # found at once where they're head on). At San Juan a JetBlue stood nose to nose with the user just pushed.
+            if (yields := self._yields_kt(plane, loc, now)) is not None:
+                limits.append(yields)
+            out_call = out_call + self._hold_call(plane, geo.icao if geo is not None else "", now)
+            if (guard := self._guard_kt(plane, loc)) is not None:
+                limits.append(guard)
+            if (safe := self._safety_kt(plane, loc)) is not None:
+                limits.append(safe)
+            if self._waited_out(plane, loc, now):
+                return self._remove(plane)
+        if geo is not None and follow.index > follow.exit_index:
             # Off its own runway, its way in crossing the one the user has (cleared for takeoff, lined up, landing):
             # held short of it. United's taxi in crossed O'Hare's 27L in front of a departure cleared for takeoff.
             ahead = advance(loc.lat, loc.lon, loc.hdg, 40.0 / 0.5144, 0.0, 1.0)
             if self._users_runway_at(geo, *ahead[:2], now) and not self._users_runway_at(geo, loc.lat, loc.lon, now):
-                limit = 0.0
+                limits.append(0.0)
+            elif self._runway_in_use_at(geo, *ahead[:2], plane):
+                limits.append(0.0)  # nor across one in use: a departure rolling on it, an arrival about to land
+        limit = min(limits) if limits else None
         loc.lat, loc.lon, loc.hdg, loc.gs_kt = follow.step(loc.lat, loc.lon, limit_kt=limit)
         loc.on_ground, loc.vs_fpm = True, 0.0
         loc.alt_ft = self._elev(loc.lat, loc.lon)
@@ -2640,7 +3990,7 @@ class TrafficManager:
             return out_call + self._track(plane, now, blend_s=6.0)
         out = out_call + [self._send(plane, AiTrack(object_id=plane.object_id, lat=loc.lat, lon=loc.lon, alt_ft=loc.alt_ft,
                                                     hdg=loc.hdg, gs_kt=loc.gs_kt, turn_dps=follow.turn_dps, on_ground=True,
-                                                    blend_s=1.5), now)]
+                                                    blend_s=1.5, steer_deg=follow.steer_deg), now)]
         return out + self._lights(plane, on_ground=True, gs=loc.gs_kt, agl=0.0, lat=loc.lat, lon=loc.lon)
 
     def _on_spot(self, plane: Plane) -> bool:

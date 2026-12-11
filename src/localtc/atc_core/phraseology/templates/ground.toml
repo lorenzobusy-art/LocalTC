@@ -1,11 +1,11 @@
 [[template]]
 id = "ground.taxi_out"
 controller = "ground"
+# The FAA's words, always the runway first (7110.65 3-7-2): "runway 22R, taxi via ..." ("taxi to runway 22R" isn't said
+# in the US). Canada's ways are its dialect's (dialect/ca.toml), ICAO's "holding point" the ICAO layer's.
 text = [
     "{callsign}, runway {runway}, taxi via {taxi_route}.",
-    "{callsign}, taxi to runway {runway} via {taxi_route}.",
-    "{callsign}, taxi runway {runway} via {taxi_route}.",
-    "{callsign}, taxi via {taxi_route}, runway {runway}.",
+    "{callsign}, runway {runway}, taxi via {taxi_route}, have a good flight.",
 ]
 readback = { required = ["runway"], optional = ["taxi_route"] }
 pilot_readback = "Runway {runway}, taxi via {taxi_route}, {callsign_short}."
@@ -16,8 +16,6 @@ id = "ground.taxi_out_at"
 controller = "ground"
 text = [
     "{callsign}, runway {runway} at {hold_point}, taxi via {taxi_route}.",
-    "{callsign}, taxi to runway {runway} at {hold_point} via {taxi_route}.",
-    "{callsign}, taxi via {taxi_route}, runway {runway} at {hold_point}.",
 ]
 readback = { required = ["runway"], optional = ["taxi_route"] }
 pilot_readback = "Runway {runway} at {hold_point}, taxi via {taxi_route}, {callsign_short}."
@@ -27,8 +25,6 @@ id = "ground.taxi_out_hold_short"
 controller = "ground"
 text = [
     "{callsign}, runway {runway}, taxi via {taxi_route}, hold short runway {hold_short}.",
-    "{callsign}, taxi to runway {runway} via {taxi_route}, hold short of runway {hold_short}.",
-    "{callsign}, taxi runway {runway} via {taxi_route}, hold short runway {hold_short}.",
     "{callsign}, runway {runway}, taxi via {taxi_route}, hold short of runway {hold_short}.",
 ]
 readback = { required = ["runway", "hold_short"], optional = ["taxi_route"] }
@@ -200,6 +196,54 @@ id = "ground.follow"
 controller = "ground"
 text = ["{callsign}, give way to the {message}, then follow it.", "{callsign}, follow the {message}."]
 
+# LocalTC's own traffic on the ground (ground_priority.py): the one ground held this aircraft for is past.
+[[template]]
+id = "ground.continue_taxi"
+controller = "ground"
+text = ["{callsign}, continue taxi.", "{callsign}, traffic's passed, continue taxi."]
+
+# ... one coming the other way, told to hold for this aircraft (it pulls off or waits): on you go.
+[[template]]
+id = "ground.traffic_holding"
+controller = "ground"
+text = ["{callsign}, continue taxi, the {message} is holding position for you.",
+        "{callsign}, the {message} is holding for you, continue taxi."]
+
+# Gone round the traffic, off the route given: a new one from where the aircraft is, never "you're off the route".
+[[template]]
+id = "ground.taxi_amended"
+controller = "ground"
+text = ["{callsign}, amended routing, taxi via {taxi_route}.", "{callsign}, new route, taxi via {taxi_route}."]
+# (Read back, not checked word by word: a route said with a callsign of letters after it runs on into them)
+pilot_readback = "Taxi via {taxi_route}, {callsign_short}."
+
+# Nose to nose with one of LocalTC's own: it gets out of the way (ground_priority.py, traffic/manager.py ``_standoffs``),
+# and the pilot is told what it's doing and what to do meanwhile; "continue taxi" once it's done.
+[[template]]
+id = "ground.traffic_pulling_in"
+controller = "ground"
+text = ["{callsign}, hold position, the {message} is pulling into a stand to let you by, then continue taxi.",
+        "{callsign}, hold position for the {message} pulling into a stand, then continue taxi."]
+
+[[template]]
+id = "ground.traffic_pushing_back"
+controller = "ground"
+text = ["{callsign}, hold position, the {message} is being pushed back clear of you, then continue taxi.",
+        "{callsign}, hold position, the {message} will be pushed back out of your way, then continue taxi."]
+
+[[template]]
+id = "ground.traffic_rerouting"
+controller = "ground"
+text = ["{callsign}, continue taxi, the {message} is taking another way round.",
+        "{callsign}, the {message} will go round another way, continue taxi."]
+
+# Ground holding one of LocalTC's own for this aircraft crossing ahead of it (heard on the frequency).
+[[template]]
+id = "ground.traffic_give_way"
+controller = "ground"
+text = ["{callsign}, hold position, traffic crossing ahead.", "{callsign}, hold position, give way to the traffic crossing ahead."]
+pilot_readback = "Holding position, {callsign_short}."
+
 # --- runway crossings with landing traffic (atc_core/conditions.py) --------------------------------------------
 
 # ICAO: across behind the landing traffic, read back with the condition.
@@ -237,6 +281,32 @@ pilot_readback = "Holding the push, {callsign_short}."
 [[template]]
 id = "ground.push_hold_queue"
 controller = "ground"
-text = ["{callsign}, expect about a {minutes} delay at the gate, {message}, I'll call you for push.",
-        "{callsign}, hold at the gate, {message}, about {minutes}, I'll call you back."]
+text = ["{callsign}, expect about a {minutes} minute delay at the gate, {message}, I'll call you for push.",
+        "{callsign}, hold at the gate, {message}, about {minutes} minutes, I'll call you back."]
 pilot_readback = "Holding at the gate, {callsign_short}."
+
+# A de-icing spot the pilot pinned on the EFB's gate map: ground sends the aircraft there first, and to the runway when
+# it asks again.
+[[template]]
+id = "ground.taxi_deice"
+controller = "ground"
+text = [
+    "{callsign}, taxi to the de-icing pad via {taxi_route}, report de-icing complete.",
+    "{callsign}, de-icing pad, taxi via {taxi_route}, advise when de-icing is complete.",
+]
+readback = { optional = ["taxi_route"] }
+pilot_readback = "Taxi to the de-icing pad via {taxi_route}, {callsign_short}."
+
+[[template]]
+id = "ground.taxi_deice_hold_short"
+controller = "ground"
+text = ["{callsign}, taxi to the de-icing pad via {taxi_route}, hold short runway {hold_short}.",
+        "{callsign}, de-icing pad, taxi via {taxi_route}, hold short of runway {hold_short}."]
+readback = { required = ["hold_short"], optional = ["taxi_route"] }
+pilot_readback = "Taxi to the de-icing pad via {taxi_route}, hold short runway {hold_short}, {callsign_short}."
+
+[[template]]
+id = "ground.taxi_deice_direct"
+controller = "ground"
+text = ["{callsign}, taxi to the de-icing pad, report de-icing complete."]
+pilot_readback = "Taxi to the de-icing pad, {callsign_short}."

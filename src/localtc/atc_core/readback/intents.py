@@ -25,11 +25,19 @@ class IntentMatch:
     values: dict[str, Any] = field(default_factory=dict)
 
 
+ATIS_FILLERS = {"in", "and", "an", "is", "the", "uh", "um"}  # "we have information in Delta": speech-to-text's "in"
+
+
 def _atis(tokens: list[Token]) -> str | None:
+    def letter(t: Token) -> bool:
+        return t.kind == "letter" or (t.kind == "word" and len(t.text) == 1)
+
     for phrase in (("information",), ("atis",), ("info",)):
         for i in _find_phrase(tokens, phrase):
-            if i < len(tokens) and (tokens[i].kind == "letter" or (tokens[i].kind == "word" and len(tokens[i].text) == 1)):
+            if i < len(tokens) and letter(tokens[i]):
                 return tokens[i].text.upper()
+            if i + 1 < len(tokens) and tokens[i].text in ATIS_FILLERS and letter(tokens[i + 1]):
+                return tokens[i + 1].text.upper()
     return None
 
 
@@ -39,7 +47,7 @@ def _reported_altitudes(tokens: list[Token]) -> list[int]:
     for i, token in enumerate(tokens):
         if token.kind == "number" and token.text.isdigit() and 500 <= int(token.text) <= 60000 and int(token.text) % 100 == 0:
             found.append(int(token.text))
-        if token.text == "level" and i + 1 < len(tokens) and (num := _number(tokens, i + 1)) and num.isdigit():
+        if token.text in ("level", "fl") and i + 1 < len(tokens) and (num := _number(tokens, i + 1)) and num.isdigit():
             value = int(num) * 100 if int(num) < 1000 else int(num)  # "level 120" is flight level 120
             if value not in found:
                 found.append(value)
@@ -205,9 +213,31 @@ def _deviation(tokens: list[Token]) -> dict[str, Any]:
 DIVERT_WORDS = (("divert",), ("diverting",), ("diversion",), ("nearest",), ("closest",), ("alternate",),
                 ("land", "as", "soon", "as", "possible"))
 RETURN_WORDS = (("return",), ("returning",), ("back", "to"))
+# "Cancel diversion", "we are cancelling our diversion and continuing to our intended destination", "we're not
+# diverting": back to where it was going (each had been another request to divert).
+CANCEL_DIVERSION = (("cancel", "diversion"), ("cancel", "the", "diversion"), ("cancel", "our", "diversion"),
+                    ("canceling", "diversion"), ("canceling", "our", "diversion"), ("cancelling", "diversion"),
+                    ("cancelling", "our", "diversion"), ("cancelling", "the", "diversion"),
+                    ("canceling", "the", "diversion"), ("not", "diverting"), ("no", "longer", "diverting"),
+                    ("don't", "need", "to", "divert"), ("do", "not", "need", "to", "divert"), ("no", "need", "to", "divert"),
+                    ("original", "destination"), ("intended", "destination"), ("originally", "intended"),
+                    ("continuing", "to", "our", "destination"), ("continue", "to", "our", "destination"),
+                    ("resume", "to", "destination"), ("disregard", "the", "diversion"), ("disregard", "diversion"))
 DIVERT_SKIP = FIX_STOP | {"nearest", "closest", "suitable", "airport", "airfield", "field", "aerodrome", "an", "alternate",
                           "vectors", "vector", "divert", "diverting", "diversion", "please", "immediate", "immediately"}
 NOT_A_PLACE = {"final", "runway", "ils", "rnav", "gps", "visual", "localizer", "approach", "heading", "downwind", "base"}
+
+
+def _divert_to_place(tokens: list[Token]) -> str | None:
+    """The place before "airport" in "go to Koltsovo airport" (the words after the last "to" or "at")."""
+    at = next((i for i, t in enumerate(tokens) if t.text in ("airport", "airfield", "aerodrome")), None)
+    if at is None:
+        return None
+    start = max((i for i, t in enumerate(tokens[:at]) if t.text in ("to", "at")), default=None)
+    if start is None:
+        return None
+    words = [t.text for t in tokens[start + 1:at] if t.kind == "word" and t.text not in ("the", "a", "an")]
+    return " ".join(words).title() if words else None
 
 
 def _divert_to(tokens: list[Token]) -> str | None:
@@ -279,6 +309,14 @@ def tail_side(tokens: list[Token]) -> str | None:
 EMERGENCY_WORDS = (("smoke",), ("on", "fire"), ("engine", "fire"), ("cabin", "fire"), ("cockpit", "fire"), ("fire", "in"),
                    ("fire", "on", "board"), ("fire", "warning"), ("engine", "failure"), ("engine", "failed"), ("lost", "an", "engine"),
                    ("immediate", "land"), ("immediate", "landing"), ("land", "immediately"))
+# "Emergency" said of something else, or said not to be one: "emergency equipment not necessary" declared an emergency
+# on a flight that had just cancelled one.
+NOT_AN_EMERGENCY = (("not", "an", "emergency"), ("no", "emergency"), ("not", "emergency"), ("not", "declaring"),
+                    ("negative", "emergency"), ("negative", "on", "an", "emergency"), ("negative", "on", "the", "emergency"),
+                    ("not", "necessary"), ("not", "needed"), ("not", "required"), ("unnecessary",),
+                    ("no", "need"), ("don't", "need"), ("do", "not", "need"), ("won't", "need"), ("cancel",))
+EMERGENCY_COMPOUNDS = (("emergency", "equipment"), ("emergency", "services"), ("emergency", "vehicles"),
+                       ("emergency", "trucks"), ("emergency", "crews"))
 NEED_TIME = (("more", "time"), ("not", "ready"), ("not", "quite", "there"), ("not", "quite", "ready"), ("few", "minutes"),
              ("few", "more", "minutes"), ("a", "minute"), ("a", "moment"), ("give", "us", "a"), ("little", "more", "time"),
              ("bit", "more", "time"), ("need", "a", "minute"), ("standby", "for", "a"))
@@ -304,11 +342,13 @@ def _looking_for_something(tokens: list[Token]) -> bool:
     return False
 
 
+CANCEL_WORDS = (("cancel",), ("cancelling",), ("canceling",), ("cancelled",), ("canceled",), ("terminate",),
+                ("terminating",), ("close",), ("closing",))
 FOLLOWING_WORDS = (("flight", "following"), ("vfr", "advisories"), ("traffic", "advisories"), ("radar", "advisories"),
                    ("flight", "information", "service"), ("basic", "service"), ("traffic", "service"),
                    ("radar", "service"))
 OPTION_WORDS = {("touch", "and", "go"): "touch_and_go", ("touch", "go"): "touch_and_go", ("the", "option"): "option",
-                ("stop", "and", "go"): "option", ("low", "approach"): "option", ("full", "stop"): "full_stop"}
+                ("stop", "and", "go"): "stop_and_go", ("low", "approach"): "low_approach", ("full", "stop"): "full_stop"}
 PATTERN_LEGS = (("midfield",), ("downwind",), ("base",), ("crosswind",), ("upwind",), ("abeam",))
 PATTERN_WORDS = (*PATTERN_LEGS, ("in", "the", "pattern"), ("in", "the", "circuit"))  # "remaining in the pattern" asks
 CLOSED_WORDS = (("closed", "traffic"), ("remain", "in", "the", "pattern"), ("remaining", "in", "the", "pattern"),
@@ -335,7 +375,7 @@ def _vfr_direction(tokens: list[Token]) -> str | None:
 
 
 def _option(tokens: list[Token]) -> str | None:
-    """ "touch_and_go", "option" or "full_stop" when the pilot asks for one."""
+    """ "touch_and_go", "stop_and_go", "low_approach", "option" or "full_stop" when the pilot asks for one."""
     return next((kind for phrase, kind in OPTION_WORDS.items() if _has_any(tokens, phrase)), None)
 
 
@@ -355,15 +395,34 @@ def match_intents(tokens: list[Token]) -> list[IntentMatch]:
     option = _option(tokens)
     direction = _vfr_direction(tokens)
     vfr = {"flight_following": following, "class_b": class_b, "direction": direction}
-    checkin_words = (("climbing",), ("descending",), ("level",), ("with", "you"), ("checking", "in"), ("leaving",),
+    # ("fl": "iberia 657 FL170", typed, was no reading at all and the centre asked for the altitude read back)
+    checkin_words = (("climbing",), ("descending",), ("level",), ("fl",), ("with", "you"), ("checking", "in"), ("leaving",),
                      ("passing",), ("through",), ("out", "of"), ("cruising",), ("on", "climb"), ("on", "descent"),
                      ("in", "climb"), ("in", "descent"), ("on", "way", "up"), ("on", "way", "down"))
     # "climbing 4,500, request a Class Bravo clearance": a check-in asking for Class B, not an IFR clearance
     b_in_flight = bool(class_b) and _has_any(tokens, *checkin_words)
+    # Cancelling: the IFR flight plan ("cancel IFR", "cancelling my IFR flight, proceeding VFR"), the flight plan itself
+    # ("close my flight plan"), or the radar service ("cancel flight following", "terminate radar services", "cancel VFR")
+    cancelling = _has_any(tokens, *CANCEL_WORDS)
+    special_vfr = _has_any(tokens, ("special", "vfr"), ("special", "v", "f", "r"), ("svfr",))
+    if cancelling and _has_any(tokens, ("ifr",), ("i", "f", "r"), ("instrument", "flight")):
+        add("cancel_ifr")
+    elif cancelling and _has_any(tokens, ("flight", "plan")):
+        add("close_flight_plan")
+    elif cancelling and (following or _has_any(tokens, ("vfr",), ("radar",), ("following",), ("advisories",))):
+        add("cancel_following")
+        following = vfr["flight_following"] = None  # (not asking for it)
+    elif special_vfr and _has_any(tokens, *REQUEST_WORDS, ("we'd",), ("like",), ("able",)):
+        # "request Special VFR into the zone", "request Special VFR out of the surface area to the north"
+        leaving = _has_any(tokens, ("out",), ("leave",), ("leaving",), ("depart",), ("departure",), ("departing",))
+        add("request_special_vfr", leaving=True if leaving else None, direction=direction)
 
     # (Not "a passenger feels sick but it's not an emergency".)
-    if _has_any(tokens, ("mayday",), ("pan", "pan")) or _has_any(tokens, ("emergency",), *EMERGENCY_WORDS) \
-            and not _has_any(tokens, ("not", "an", "emergency"), ("no", "emergency"), ("not", "emergency"), ("not", "declaring")):
+    # "Emergency" alone, unless it's the word in "emergency equipment" (asking for the trucks, or saying they aren't needed)
+    declared = _has_any(tokens, ("declare",), ("declaring",), ("declared",)) \
+        or _has_any(tokens, ("emergency",)) and not _has_any(tokens, *EMERGENCY_COMPOUNDS)
+    if _has_any(tokens, ("mayday",), ("pan", "pan")) or (declared or _has_any(tokens, *EMERGENCY_WORDS)) \
+            and not _has_any(tokens, *NOT_AN_EMERGENCY):
         add(EMERGENCY)
     if _has_any(tokens, ("std",), ("qne",), ("on", "standard"), ("standard", "pressure"), ("standard", "altimeter"),
                 ("standard", "setting"), ("set", "standard"), ("to", "standard")) \
@@ -394,6 +453,8 @@ def match_intents(tokens: list[Token]) -> list[IntentMatch]:
         add("request_ifr_clearance", atis=_atis(tokens), **vfr)
     pushing = _has_any(tokens, ("pushback",), ("push", "back"), ("push", "and", "start"), ("push", "start"),
                        ("back", "and", "start"), ("bush", "back"), ("push", "pack"),  # speech-to-text: "request back and start"
+                       ("back", "at", "the", "start"), ("back", "in", "start"), ("back", "and", "startup"),  # "request back at the start"
+                       ("push", "and", "startup"), ("back", "an", "start"),
                        ("request", "push"), ("ready", "for", "push"), ("ready", "to", "push"))
     tail = tail_side(tokens)
     if pushing and _has_any(tokens, *PUSH_READBACK) and not _has_any(tokens, *REQUEST_WORDS):
@@ -426,6 +487,15 @@ def match_intents(tokens: list[Token]) -> list[IntentMatch]:
         # "At the eastern ramp, we'd like to pick up a departure to the west with information Foxtrot": a VFR flight
         # asking ground for its taxi, the way out said instead of "ready to taxi" (it got "unable" at St-Hubert).
         add("ready_to_taxi", atis=_atis(tokens), **vfr)
+    # "Ground, de-icing is finished", "done de-icing, request taxi to runway": the taxi out from the pad (Montreal's
+    # ground answered "copy that" to the first: no word in it it knew).
+    if _has_any(tokens, ("deiced",), ("de", "iced")) or (
+            _has_any(tokens, ("deicing",), ("de", "icing"), ("deice",), ("de", "ice"))
+            and _has_any(tokens, ("complete",), ("completed",), ("finished",), ("done",), ("over",))):
+        if (taxi := next((m for m in matches if m.intent == "ready_to_taxi"), None)) is not None:
+            taxi.values["deiced"] = True
+        else:
+            add("ready_to_taxi", atis=_atis(tokens), deiced=True)
     taxi_asked = _has_any(tokens, ("a", "taxi"), ("request", "taxi"), ("get", "taxi"), ("taxi", "for")) \
         and not _has_any(tokens, ("ready", "for", "departure"), ("ready", "for", "takeoff"))
     # Asking about the departure ("what runway can we expect to depart from?", "we're just asking for the departure
@@ -464,7 +534,11 @@ def match_intents(tokens: list[Token]) -> list[IntentMatch]:
         add("request_deviation", **_deviation(tokens))  # "request 20 degrees right for weather", "can we go 20 left for weather"
     if _has_any(tokens, *BACK_ON_COURSE):
         add("report_back_on_course")
-    if not holding and (_has_any(tokens, ("mile", "final"), ("miles", "final"), ("on", "final"), ("short", "final"),
+    # "For the ILS approach runway 30L, we have information G" to tower: on the approach (it got "copy that").
+    for_approach = _has_any(tokens, ("for", "ils"), ("for", "the", "ils"), ("for", "rnav"), ("for", "the", "rnav"),
+                            ("for", "rnp"), ("for", "the", "approach"), ("on", "the", "ils"), ("on", "ils")) \
+        and not _has_any(tokens, *REQUEST_WORDS, ("expect",), ("expecting",), ("vectors",), ("vector",), *checkin_words)
+    if not holding and (for_approach or _has_any(tokens, ("mile", "final"), ("miles", "final"), ("on", "final"), ("short", "final"),
                                  ("inbound",), ("on", "the", "approach"), ("on", "approach"), ("established",),
                                  ("for", "the", "visual"), ("field", "in", "sight"), ("runway", "in", "sight"))
                         or landing):
@@ -497,7 +571,8 @@ def match_intents(tokens: list[Token]) -> list[IntentMatch]:
             add("request_crossing", runway=crossed[0] if crossed else "")  # "request to cross runway 08R"
     if (turn := _turn(tokens)) is not None:
         add("request_turn", turn=turn)
-    if _has_any(tokens, ("going", "around"), ("go", "around"), ("missed", "approach"), ("executing", "missed")) \
+    if _has_any(tokens, ("going", "around"), ("go", "around"), ("going", "round"), ("go", "round"), ("missed", "approach"),
+                ("executing", "missed")) \
             and not _has_any(tokens, ("another", "go", "around"), ("going", "to", "do"), ("probably",), ("might",),
                              ("if", "we"), ("in", "case"), ("may", "have"),
                              *(("around", word) for word in ("this", "that", "some", *(w[0] for w in WEATHER_WORDS)))):
@@ -513,7 +588,15 @@ def match_intents(tokens: list[Token]) -> list[IntentMatch]:
         approach = "LOC BC"
     returning = _has_any(tokens, *RETURN_WORDS)
     place = _divert_to(tokens) if _has_any(tokens, ("vectors",), ("vector",), *DIVERT_WORDS) else None
-    diverting = not returning and (_has_any(tokens, *DIVERT_WORDS) or (
+    # "We should go to Koltsovo airport", "head to the Yekaterinburg airport": somewhere else to land ("say again")
+    if place is None and _has_any(tokens, ("go", "to"), ("head", "to"), ("land", "at"), ("proceed", "to")) \
+            and _has_any(tokens, ("airport",), ("airfield",), ("aerodrome",)) \
+            and not _has_any(tokens, ("gate",), ("stand",), ("nearest",), ("closest",), ("suitable",)):
+        place = _divert_to_place(tokens)
+    cancelling = _has_any(tokens, *CANCEL_DIVERSION)
+    if cancelling:
+        add("cancel_diversion")
+    diverting = not returning and not cancelling and (_has_any(tokens, *DIVERT_WORDS) or (
         place is not None and not approach and not runways(tokens)))  # "vectors to Yuma": somewhere else to land
     # "Request the STAR", "follow the published arrival", "can we fly the STAR instead of vectors", "resume own
     # navigation": the arrival flown as filed, no more headings. (A pilot vectored far off the arrival couldn't ask.)
@@ -593,6 +676,9 @@ def match_intents(tokens: list[Token]) -> list[IntentMatch]:
     if not matches and _has_any(tokens, ("expect", "runway"), ("expecting", "runway"), ("expect", "a", "runway")) \
             and runways(tokens) and not _has_any(tokens, *REQUEST_WORDS) and not _has_any(tokens, ("can", "we"), ("could", "we")):
         add("acknowledge")  # "expect runway 35L, Itarrow 1128": ATC's "expect runway 35L" said back, nothing to answer
+    if not matches and _has_any(tokens, ("on", "course"), ("back", "on", "course"), ("to", "course"), ("on", "our", "route"),
+                                ("on", "the", "route"), ("rejoining",), ("rejoin",), ("on", "track")):
+        add("acknowledge")  # "I show myself on course", "returning to course": an answer to "say intentions" (a roger)
     if not matches and _has_any(tokens, ("roger",), ("wilco",), ("copy",), ("will", "comply"), ("disregard",), ("thanks",),
                                 ("thank", "you"), ("affirm",), ("affirmative",), ("copy", "that"), ("good", "day"),
                                 ("stand", "by"), ("standby",), ("standing", "by"), ("will", "stand", "by"),
@@ -609,9 +695,10 @@ PROBLEM_WORDS = (("failure",), ("failed",), ("inoperative",), ("malfunction",), 
 
 
 def reports_problem(tokens: list[Token]) -> str | None:
-    """ "equipment" when the pilot asks for the trucks, "problem" for a failure report, else None."""
+    """ "equipment" when the pilot asks for the trucks, "problem" for a failure report, else None. ("Emergency equipment
+    not necessary" is neither: "roger, equipment standing by" was the answer to it.)"""
     if _has_any(tokens, *EQUIPMENT_WORDS):
-        return "equipment"
+        return None if _has_any(tokens, *NOT_AN_EMERGENCY) else "equipment"
     return "problem" if _has_any(tokens, *PROBLEM_WORDS) else None
 
 
@@ -704,7 +791,10 @@ def by_keyword(tokens: list[Token], role: str | None, phase: str | None) -> Inte
         return None
     # Only a short call, or one that asks: "we've burnt a thousand kilos of fuel holding here and traffic ..." is talk,
     # not a request for a hold; "holding at runway 23, waiting to cross" keeps the taxi it's waiting on.
-    if sum(t.kind == "word" for t in tokens) > SHORT_CALL and not _has_any(tokens, ("request",)):
+    # (At the gate, a call saying IFR is the clearance asked for, however long: "Bandar Abbas International to Sanandaj
+    # in the Boeing 707, IFR" got "say again".)
+    ifr_call = phase in ("PARKED", "PUSHBACK") and _has_any(tokens, ("ifr",), ("i", "f", "r"))
+    if sum(t.kind == "word" for t in tokens) > SHORT_CALL and not _has_any(tokens, ("request",)) and not ifr_call:
         return None
     found = [(intent, values) for words, intent, values in KEYWORDS
              if _has_any(tokens, *words) and is_expected(intent, role, phase) and intent not in ALWAYS]
@@ -749,7 +839,27 @@ def requested(tokens: list[Token], role: str | None = None, phase: str | None = 
             guessed = by_keyword(plain, role, phase)
             if guessed is not None:
                 chosen, ambiguous = guessed, False
+    if chosen is None and _call_up(tokens):
+        chosen = IntentMatch("checkin")  # "Krasnoyarsk Tower, AZV3529": calling them (it got "roger", twice)
     return chosen, ambiguous
+
+
+STATION_WORDS = {"tower", "ground", "control", "approach", "departure", "center", "centre", "radar", "clearance",
+                 "delivery", "apron", "director", "radio", "information", "arrival", "terminal"}
+CALL_UP_FILLER = {"this", "is", "hello", "hi", "good", "morning", "afternoon", "evening", "day", "with", "you", "on",
+                  "frequency", "the", "and", "again"}
+
+
+def _call_up(tokens: list[Token]) -> bool:
+    """Only the station's name and the flight's callsign: a call to a controller, waiting to be answered."""
+    words = [t.text for t in tokens if t.kind == "word"]
+    return len(tokens) <= 8 and any(w in STATION_WORDS for w in words) \
+        and any(t.kind in ("number", "letter") for t in tokens) \
+        and sum(1 for w in words if w not in STATION_WORDS and w not in CALL_UP_FILLER) <= 3 \
+        and not any(w in CALL_UP_NOT for w in words)
+
+
+CALL_UP_NOT = {p[0] for p in NOT_ASKED if len(p) == 1} | {"say", "confirm", "request", "requesting", "contact", "monitor"}
 
 
 # "Negative, we don't need vectors", "we don't want to hold", "no need for lower": a request turned down, not made.

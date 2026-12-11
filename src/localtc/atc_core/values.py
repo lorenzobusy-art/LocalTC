@@ -8,6 +8,10 @@ from localtc.atc_core import airlines
 # MSFS 2024 hands out untranslated localization tokens for ATC TYPE and ATC MODEL.
 # "ATCCOM.AC_MODEL A330.0.text", and "ATCCOM.AC_MODEL_A20N.0.text" (the A320neo V2 writes it with an underscore)
 SIM_TOKEN = re.compile(r"ATCCOM\.(?:ATC_NAME|AC_MODEL)[\s_]+(.+?)\.\d+\.(?:text|tts)", re.IGNORECASE)
+# The same token bare, as the sim's own traffic carries it ("AC_MODEL_PRAETOR", "AC_MODEL_B757": read at KMIA, and a
+# Praetor's type went out letter by letter, "alpha charlie mike oscar delta echo lima ...").
+BARE_TOKEN = re.compile(r"^(?:ATCCOM\.)?(?:ATC_NAME|AC_MODEL)[\s_]+([A-Z0-9][A-Z0-9 _-]*?)(?:\.\d+(?:\.(?:text|tts))?)?$",
+                        re.IGNORECASE)
 # Three letters and a number (EXP69, ASA123): an airline-style callsign, said in full every time.
 AIRLINE_STYLE = re.compile(r"[A-Z]{3}\d{1,4}[A-Z]{0,2}")
 
@@ -16,14 +20,39 @@ def clean_sim_name(value: str) -> str:
     """ "ATCCOM.ATC_NAME AIRBUS.0.text" -> "Airbus", "ATCCOM.AC_MODEL A330.0.text" -> "A330"."""
     value = value.strip()
     value = value.removeprefix("$$:")  # "$$:E170": how some add-on liveries carry the type
-    if (match := SIM_TOKEN.search(value)) is not None:
-        word = match.group(1).strip()
-        return word.title() if word.isalpha() else word.upper()
+    if (match := SIM_TOKEN.search(value) or BARE_TOKEN.match(value)) is not None:
+        word = match.group(1).strip().replace("_", " ")
+        return word.title() if word.replace(" ", "").isalpha() else word.upper()
     return "" if ".text" in value or ".tts" in value or value.upper().startswith("ATCCOM") else value
 
 
 # The pilot's words for a callsign: a name with a letter in it, then the flight number ("ita arrow 1128").
 SAID_AS = re.compile(r"(.*?[A-Za-z].*?)\s+(\d{1,4}[A-Za-z]{0,2})")
+# What a pilot calls the type when the sim gives a designator for it ("B55": a Baron, said "Baron 43B", never "B55 43B").
+TYPE_WORDS = {"B55": "Baron", "BE55": "Baron", "B58": "Baron", "BE58": "Baron", "B36": "Bonanza", "BE36": "Bonanza",
+              "BE35": "Bonanza", "BE33": "Bonanza", "BE20": "King Air", "BE9L": "King Air", "B350": "King Air",
+              "C172": "Skyhawk", "C182": "Skylane", "C206": "Stationair", "C208": "Caravan", "C210": "Centurion",
+              "C25A": "Citation", "C25B": "Citation", "C25C": "Citation", "C510": "Citation", "C525": "Citation",
+              "C680": "Citation", "C700": "Citation", "P28A": "Cherokee", "PA28": "Cherokee", "P28R": "Arrow",
+              "PA44": "Seminole", "PA46": "Malibu", "PA34": "Seneca", "SR20": "Cirrus", "SR22": "Cirrus",
+              "S22T": "Cirrus", "SF50": "Cirrus", "TBM7": "TBM", "TBM8": "TBM", "TBM9": "TBM", "PC12": "Pilatus",
+              "PC6T": "Pilatus", "KODI": "Kodiak", "DA40": "Diamond", "DA42": "Diamond", "DA62": "Diamond",
+              "DV20": "Diamond", "M20P": "Mooney", "M20T": "Mooney", "HDJT": "Honda Jet", "E50P": "Phenom",
+              "E55P": "Phenom", "DHC2": "Beaver", "DHC6": "Twin Otter", "BN2P": "Islander", "J3": "Cub", "J3C": "Cub"}
+TYPE_MAKERS = ((r"BE\d\d[A-Z]?", "Beechcraft"), (r"B\d\d", "Beechcraft"), (r"PA\d\d[A-Z]?", "Piper"),
+               (r"P\d\d[A-Z]", "Piper"), (r"SR\d\d", "Cirrus"), (r"DA\d\d", "Diamond"), (r"C\d\d\d?[A-Z]?", "Cessna"))
+
+
+def spoken_type(name: str) -> str:
+    """The type as a pilot says it in a callsign: "Baron" for the sim's "B55", "Cessna" for a C404 it has no word for;
+    a name already ("Cessna", "Skyhawk") as it is; "" for a designator nothing's known of (then "November 43B")."""
+    word = (name or "").strip()
+    code = word.upper().replace("-", "")
+    if code in TYPE_WORDS:
+        return TYPE_WORDS[code]
+    if not re.fullmatch(r"[A-Z]{1,3}\d[0-9A-Z]{0,3}", code):
+        return word  # a name, not a designator
+    return next((maker for pattern, maker in TYPE_MAKERS if re.fullmatch(pattern, code)), "")
 
 
 @dataclass(frozen=True)
@@ -49,6 +78,9 @@ class Callsign:
         name = match.group(1).strip()
         return replace(self, spoken=words, telephony=name.title() if name.islower() else name,
                        flight_number=match.group(2).upper(), abbreviated=False)
+    # "heavy" or "super" after it: another flight's, from the sim's ATC HEAVY or its type ("American 3184 heavy"). Never
+    # the pilot's own (their readback isn't held to it).
+    weight: str = ""
 
     @property
     def is_airline(self) -> bool:
@@ -93,7 +125,7 @@ class Callsign:
             ident=ident,
             telephony=telephony,
             flight_number=flight_number,
-            type_name=clean_sim_name(atc_type),
+            type_name=spoken_type(clean_sim_name(atc_type)),
         )
 
 

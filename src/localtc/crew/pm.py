@@ -40,6 +40,7 @@ from localtc.atc_core import region as regions
 from localtc.atc_core.phraseology import speech
 from localtc.config import PlanPerf
 from localtc.crew import monitor as monitors
+from localtc.crew import checklists as checklist_names
 from localtc.crew import foreign, personalities, speech_acts
 from localtc.crew.actions import PILOT_SIDE, Cockpit, Plan, as_read, plan, safety
 from localtc.crew.answers import Picture, answer, facts
@@ -65,11 +66,13 @@ from localtc.sim_api import (
     SimLifecycle,
     Transcript,
     WatchVars,
+    TurnKnob,
 )
 
 log = logging.getLogger(__name__)
 
-CHECK_S = 3.0  # the sim shows a command within this, or it didn't take
+WHICH_CHECKLIST_S = 30.0  # the words after "Which checklist?" this soon naming one: that one
+CHECK_S = 6.0  # the sim shows a command within this, or it didn't take (an A350's squawk showed after 5 s: "I couldn't set it")
 CONFIRM_S = 10.0  # a question waits this long for its "yes"
 OFFER_S = 15.0  # "send it?" for a radio call said on the intercom
 OWN_HANDS_FAILED = 2  # the copilot's own switches not taking this many times, none ever taking: it can't reach them
@@ -102,6 +105,8 @@ PF_CALLOUT = re.compile(r"^(?:(?:v ?1|vee ?one|v one|v ?r|v ?2|vee ?two|rotate|r
 FUEL_DOUBT = re.compile(r"\bfuel (?:prediction|projection|estimate|calc\w*|calls?|numbers?)s? (?:is|are|was|were|seems?)? ?"
                         r"(?:off|wrong|broken|bogus|not right)|\b(?:stop|enough|no more) (?:with )?(?:the )?fuel (?:calls?|warnings?|"
                         r"predictions?)")
+NOT_DIVERTING = re.compile(r"\b(?:not|no longer|aren't|are not|won't be) divert|\bcancel\w* (?:the |our )?diversion|"
+                           r"\bcontinu\w* (?:on )?to (?:our |the )?(?:original |intended |planned )?destination")
 
 
 # What the captain is about to do, or what's happening, said aloud: "time to start up our engines", "let's get
@@ -170,7 +175,7 @@ class PilotMonitoring:
                  radio_mode=lambda: "off", alternate: str = "", repeat_atc: bool = False,
                  deck: FlightDeck | None = None, voice_sex: str = "", checklists: Any = None,
                  checklist_setting: str = "offer", checklist_mode: str = "challenge", personality: str = "neutral",
-                 language: str = "") -> None:
+                 language: str = "", callouts: bool = True, talks_first: bool = True) -> None:
         self.engine = engine  # the ATC engine, read only: what's been cleared, the stations, the callsign
         self.profiles = profiles if profiles is not None else load_all()
         self.model = model  # crew.model.CrewModel, or None: the grammar and the data answers only
@@ -178,7 +183,7 @@ class PilotMonitoring:
         self.radio_mode = radio_mode
         self._settings = dict(verbosity=verbosity, hands=hands, perf=perf, plan_source=plan_source,
                               alternate=alternate, repeat_atc=repeat_atc, checklist_setting=checklist_setting,
-                              checklist_mode=checklist_mode)
+                              checklist_mode=checklist_mode, callouts=callouts, talks_first=talks_first)
         # Where the checklists come from (crew.checklist_db.Library: the aircraft's own on this PC, else its family's);
         # None: the family's only.
         self.checklists = checklists
@@ -215,6 +220,7 @@ class PilotMonitoring:
                                plan_source=s["plan_source"], radio_mode=self.radio_mode, seed=_seed(self.engine),
                                alternate=s["alternate"], repeat_atc=s["repeat_atc"])
         self.monitor.checklist_setting = s["checklist_setting"]
+        self.monitor.callouts, self.monitor.talks_first = s["callouts"], s["talks_first"]
         self.monitor.personality = self.personality
         self.monitor.checklist_mode = s["checklist_mode"]
         self.monitor.cabin_on_schedule = lambda: getattr(self, "cabin_on_schedule", lambda: False)()
@@ -526,9 +532,22 @@ class PilotMonitoring:
             return [self._say(t, said)]
         if act == "unclear":
             return []  # noise, or speech-to-text going round in circles: nothing to answer
+        if t - self.monitor.which_asked_t <= WHICH_CHECKLIST_S and not reading.commands \
+                and (name := checklist_names.named(text)) is not None and name not in ("pause", "resume", "skip"):
+            # The answer to "Which checklist?": "Before takeoff." (it was "Say again?").
+            self.monitor.which_asked_t = -1e9
+            self._heard_by_model(text)
+            self.monitor.checklist(name, t)
+            return self._now(t)
         if PF_CALLOUT.match(text.lower().strip()) and not reading.commands:
             self._heard_by_model(text)
             return []  # the pilot flying's own call: heard
+        if NOT_DIVERTING.search(text.lower()) and not reading.commands:
+            # "Quiet, we are not diverting" ("Say again?"): understood, and on to the destination
+            st = self.engine.state if self.engine is not None else None
+            where = st.flight.destination if st is not None and st.flight.destination else ""
+            self._heard_by_model(text)
+            return [self._say(t, f"Understood, no diversion. We'll carry on{' to ' + where if where else ''}.")]
         if FUEL_DOUBT.search(text.lower()):
             # "Your fuel prediction is off, the MCDU says we have enough": the copilot's projections stop; the
             # aircraft's own are the ones to go by.
@@ -767,12 +786,24 @@ class PilotMonitoring:
             # A number heard, not typed, that nothing ATC gave backs up: read back before it's set ("Confirm heading
             # 240?"). One that matches the clearance, the code, the handoff or the ATIS is set straight away.
             question = f"Confirm {_said(cmd)}?"
-        elif sure == "medium" and risk != "low":
+        elif sure == "medium" and risk != "low" and not self._called_for(cmd):
             question = f"{_said(cmd).capitalize()}?"
         else:
             return self._do(t, cmd)
         return [self._ask(t, Intent(0, "do", (cmd,), question, t, t + CONFIRM_S, self._context((cmd,)), uid), "confirm"),
                 CrewAction(t=t, action=cmd.action, value=cmd.value, outcome="confirm", detail=question)]
+
+    def _called_for(self, cmd) -> bool:
+        """The call the moment is waiting for, heard all but surely: done, not asked back. "Gear up" just after lift-off,
+        climbing with the gear still down, got "Gear up?"; "gear down" low on the approach with it still up likewise."""
+        own = self.cockpit.own
+        if cmd.action != "gear" or own is None or own.on_ground:
+            return False
+        if cmd.value == "up":
+            return own.gear_down and own.vs_fpm > 300 and own.alt_agl_ft < 3000
+        if cmd.value == "down":
+            return not own.gear_down and own.alt_agl_ft < 3000 and own.vs_fpm < 0
+        return False
 
     def _autobrake_which(self, t: float, uid: str) -> CrewSpeech:
         """ "Turn on the autobrake": the setting asked for. Before takeoff, max (the rejected takeoff setting)."""
@@ -1013,7 +1044,7 @@ class PilotMonitoring:
             if offer.kind == "weather":  # the destination's weather, offered on a long cruise
                 return [self._say(t, answer("what's the weather at the destination?", self.picture)
                                   or "No ATIS for the destination yet.")]
-            if offer.kind in ("step", "divert", "sight"):
+            if offer.kind in ("step", "divert"):
                 return self._ask_atc(t, offer.kind, offer.value)
         intent, self.intent = self.intent, None
         if intent is None:
@@ -1075,8 +1106,6 @@ class PilotMonitoring:
             return [self._say(t, "Asking.")] + self._radio_due(t)
         st = self.engine.state if self.engine is not None else None
         station = st.comms.tuned.station if st is not None and st.comms.tuned is not None else "ATC"
-        if kind == "sight":
-            return [self._say(t, f"Tell {station}, and they'll clear us for the visual.")]
         return [self._say(t, f"Your radios: ask {station}" + (f", \"{words.split(', ', 2)[-1]}\"." if words else "."))]
 
     def _ask_model(self, t: float, text: str, grammar: list[Command] | None = None, uid: str = "") -> list[Any]:
@@ -1203,15 +1232,24 @@ class PilotMonitoring:
         p = w.plan
         out: list[Any] = [CrewAction(t=t, action=p.action, value=p.value, outcome="failed",
                                      detail=f"the sim didn't show it within {p.check_s or CHECK_S:.0f} s")]
-        self._failures[p.action] = self._failures.get(p.action, 0) + 1
         what = p.done.rstrip(".").replace(" set", "")
+        if self.monitor.phase in ("TAKEOFF", "LANDING"):
+            # On the runway: nothing said about it now ("My altitude inputs aren't reaching this aircraft" came on the
+            # landing roll, for the go-around's 3,400 set at the minimums), nor held against the control.
+            return out
+        # A knob that moves in whole steps can't make a value between them (3,500 on a knob in thousands): that's the
+        # knob, not the copilot's inputs failing to reach the aircraft.
+        off_step = any(isinstance(cmd, TurnKnob) and not cmd.learn and cmd.step > 1
+                       and abs(cmd.target / cmd.step - round(cmd.target / cmd.step)) > 1e-6 for cmd in p.writes)
+        if not off_step:
+            self._failures[p.action] = self._failures.get(p.action, 0) + 1
         if w.quiet:
             self._own_failed += 1
         if w.quiet and self._own_failed >= OWN_HANDS_FAILED and not self._own_took and not self.monitor.hands_dead:
             # Its switches never reach this aircraft: calls only from now on, said once.
             self.monitor.hands_dead = True
             out.append(self._say(t, "My switches aren't reaching this aircraft. I'll leave them to you and call.", "alert"))
-        elif self._failures[p.action] >= CONTROL_FAILED and p.action not in self.cockpit.dead and not self.monitor.hands_dead:
+        elif self._failures.get(p.action, 0) >= CONTROL_FAILED and p.action not in self.cockpit.dead and not self.monitor.hands_dead:
             # This one control never moves for the copilot (an A350's autopilot knobs, an A220's): left to the pilot,
             # said once. (Its reading seen to move when the pilot set it, the copilot asked "can you set it?" for every
             # altitude and heading of the flight.)

@@ -121,6 +121,18 @@ id = "ground.taxi_in_no_route"
 text = ["{callsign}, taxi to the apron."]
 
 [[template]]
+id = "tower.takeoff_backtrack"
+text = ["{callsign}, backtrack runway {runway}, cleared for takeoff.",
+        "{callsign}, backtrack and line up runway {runway}, cleared for takeoff."]
+pilot_readback = "Backtrack runway {runway}, cleared for takeoff, {callsign_short}."
+
+[[template]]
+id = "tower.luaw_backtrack"
+text = ["{callsign}, backtrack and line up runway {runway}, wait.",
+        "{callsign}, backtrack runway {runway}, line up and wait."]
+pilot_readback = "Backtrack runway {runway}, line up and wait, {callsign_short}."
+
+[[template]]
 id = "tower.takeoff"
 text = [
     "{callsign}, runway {runway}, cleared for takeoff.",
@@ -142,6 +154,21 @@ pilot_readback = "Going around, climb to {altitude}, {station} {frequency}, {cal
 id = "tower.go_around_traffic"
 text = ["{callsign}, go around, I say again, go around, traffic on the runway, climb to {altitude}."]
 pilot_readback = "Going around, climb to {altitude}, {callsign_short}."
+
+[[template]]
+id = "tower.go_around_climb_contact"
+text = ["{callsign}, traffic on the runway, climb to {altitude}, contact {station} {frequency}."]
+pilot_readback = "Climb to {altitude}, {station} {frequency}, {callsign_short}."
+
+[[template]]
+id = "tower.go_around_now"
+text = ["{callsign}, go around."]
+pilot_readback = "Going around, {callsign_short}."
+
+[[template]]
+id = "tower.go_around_climb"
+text = ["{callsign}, traffic on the runway, climb to {altitude}."]
+pilot_readback = "Climb to {altitude}, {callsign_short}."
 
 [[template]]
 id = "tower.exit_contact_ground"
@@ -212,6 +239,16 @@ id = "center.descend_pd"
 text = ["{callsign}, when ready descend to {altitude}, expect {approach} approach."]
 pilot_readback = "When ready descend to {altitude}, {callsign_short}."
 
+# An area controller says the approach to expect, as the FAA's centres don't (their approach does).
+[[template]]
+id = "center.maintain"
+text = ["{callsign}, maintain {altitude}, expect {approach} approach.",
+        "{callsign}, maintain {altitude} for now, expect {approach} approach."]
+
+[[template]]
+id = "center.descend_cross"
+text = ["{callsign}, cross {fix} at {altitude}, descend at pilot's discretion, expect {approach} approach."]
+
 [[template]]
 id = "center.descend_via"
 text = ["{callsign}, descend via the {procedure} arrival, expect {approach} approach."]
@@ -272,8 +309,18 @@ text = ["{callsign}, turn {turn} heading {heading}, radar vectors to {destinatio
 pilot_readback = "Turn {turn} heading {heading}, descend to {altitude}, vectors to {destination}, {callsign_short}."
 
 [[template]]
+id = "common.divert_quiet"
+text = ["{callsign}, turn {turn} heading {heading}, radar vectors to {destination}, {distance} miles, descend to {altitude} when ready, expect runway {runway}."]
+pilot_readback = "Turn {turn} heading {heading}, descend to {altitude}, vectors to {destination}, {callsign_short}."
+
+[[template]]
 id = "common.divert_level"
 text = ["{callsign}, turn {turn} heading {heading}, radar vectors to {destination}, {distance} miles, maintain {altitude}, expect runway {runway}, emergency services will be standing by."]
+pilot_readback = "Turn {turn} heading {heading}, maintain {altitude}, vectors to {destination}, {callsign_short}."
+
+[[template]]
+id = "common.divert_level_quiet"
+text = ["{callsign}, turn {turn} heading {heading}, radar vectors to {destination}, {distance} miles, maintain {altitude}, expect runway {runway}."]
 pilot_readback = "Turn {turn} heading {heading}, maintain {altitude}, vectors to {destination}, {callsign_short}."
 
 [[template]]
@@ -328,7 +375,13 @@ id = "common.leave_hold"
 text = ["{callsign}, leave the holding pattern, proceed direct {fix}."]
 pilot_readback = "Leaving the hold, direct {fix}, {callsign_short}."
 
+[[template]]
+id = "common.hold_missed"
+text = ["{callsign}, you did not enter the holding pattern, hold cancelled, proceed direct {fix}."]
+pilot_readback = "Hold cancelled, direct {fix}, {callsign_short}."
+
 [fragments]
+backtrack_lead = "backtrack runway {runway}"
 hold_fix = "hold at {fix}"
 hold_short = "hold short of runway {hold_short}"
 
@@ -348,3 +401,19 @@ pilot_readback = "Behind the departing traffic, cleared to land runway {runway},
 id = "approach.advisory"
 text = ["{callsign}, no reported traffic, wind {wind}, frequency change approved."]
 pilot_readback = "Frequency change approved, {callsign_short}."
+
+# CAP 413 3.37: "cancelling my IFR flight" - "IFR flight cancelled at (time)".
+[[template]]
+id = "common.ifr_cancelled"
+text = ["{callsign}, roger, IFR flight cancelled at {time}."]
+pilot_readback = "IFR flight cancelled at {time}, {callsign_short}."
+
+[[template]]
+id = "common.ifr_cancelled_terminated"
+text = ["{callsign}, roger, IFR flight cancelled at {time}, squawk 7000, frequency change approved."]
+pilot_readback = "Squawk 7000, frequency change approved, {callsign_short}."
+
+[[template]]
+id = "common.flight_plan_closed"
+text = ["{callsign}, roger, flight plan closed."]
+pilot_readback = "Thank you, {callsign_short}."

@@ -30,6 +30,18 @@ async function api(path, body) {
 }
 
 let toastTimer;
+// Why an address can't be your own cloud service's ("" when it can): as localtc.llm.cloud.custom_url_problem says it.
+function customUrlProblem(url) {
+  let u;
+  try { u = new URL(url); } catch { return "That's not an address: it starts with https://"; }
+  if (!["http:", "https:"].includes(u.protocol) || !u.hostname) return "That's not an address: it starts with https://";
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const local = host === "localhost" || /\.(local|lan|home\.arpa|localhost)$/.test(host) || !host.includes(".") && !host.includes(":")
+    || /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) || host === "::1" || /^f[cd]/.test(host);
+  if (u.protocol === "http:" && !local) return "Over the internet the address starts with https:// (http:// only on this PC or your network)";
+  return "";
+}
+
 function toast(text, error = false, ms = null) {
   const el = $("#toast");
   el.textContent = text;
@@ -123,7 +135,9 @@ function setState(st) {
   const radioMode = st.copilot_mode === "assist" ? "reads back and changes frequencies" : "works the whole radio";
   $("#sw-copilot").title = st.copilot && st.copilot !== "off" ? `Copilot on: ${radioMode}` : `Copilot off: ${radioMode}`;
   $("#sw-atc").classList.toggle("on", !st.muted);
-  document.querySelectorAll(".devbar").forEach((bar) => { bar.hidden = !st.dev_mode; });
+  document.querySelectorAll(".devbar").forEach((bar) => {
+    bar.hidden = !st.dev_mode || (bar.classList.contains("mapdev") && st.map_mark === false);
+  });
   Online.render();
   if (st.language && st.language !== I18n.lang) I18n.set(st.language);
   Flight.label();
@@ -142,12 +156,12 @@ function setState(st) {
   }
   $("#btn-ptt").classList.toggle("off", !st.voice);
   $("#help-ptt").textContent = pttName(st.ptt);
-  $("#btn-ptt").title = st.voice ? `Hold to talk (or ${pttName(st.ptt)})` : "Voice input is off (Quick Settings > Push-to-talk)";
+  $("#btn-ptt").title = st.voice ? `Hold to talk (or ${pttName(st.ptt)})` : "Voice input is off (Settings > Push-to-talk)";
   $("#btn-ic").classList.toggle("off", !st.voice);
-  $("#btn-ic").title = st.voice ? `Hold to talk to the copilot${st.ptt && st.ptt.intercom ? ` (or ${keyLabel(st.ptt.intercom)})` : ""}` : "Voice input is off (Quick Settings > Push-to-talk)";
+  $("#btn-ic").title = st.voice ? `Hold to talk to the copilot${st.ptt && st.ptt.intercom ? ` (or ${keyLabel(st.ptt.intercom)})` : ""}` : "Voice input is off (Settings > Push-to-talk)";
   $("#btn-cabin").hidden = $("#btn-cab").hidden = !st.cabin;  // (a button of their own: "cabin, ..." on the intercom wasn't to be found)
   $("#btn-cab").classList.toggle("off", !st.voice);
-  $("#btn-cab").title = st.voice ? `Hold to talk to the cabin crew${st.ptt && st.ptt.cabin ? ` (or ${keyLabel(st.ptt.cabin)})` : ""}` : "Voice input is off (Quick Settings > Push-to-talk)";
+  $("#btn-cab").title = st.voice ? `Hold to talk to the cabin crew${st.ptt && st.ptt.cabin ? ` (or ${keyLabel(st.ptt.cabin)})` : ""}` : "Voice input is off (Settings > Push-to-talk)";
   if (!S.flight.callsign) planHeader(st.plan);
   MapView.plan(st.plan);
   MapView.syncRules();
@@ -156,10 +170,7 @@ function setState(st) {
 
 function pttName(p) {
   if (!p) return "Right Ctrl";
-  if (p.mode === "joystick") {
-    const m = /^joystick:(\d+):button:(\d+)$/.exec(p.joystick || "");
-    return m ? `button ${m[2]} on controller ${m[1]}` : p.joystick;  // (not "joystick:0:button:0")
-  }
+  if (p.mode === "joystick") return joyLabel(p.joystick);
   if (p.mode === "enter") return "the headset button";
   return keyLabel(p.key);
 }
@@ -282,7 +293,7 @@ function addLine(l) {
     default:
       body = `<span class="body">${l.kind === "phase" ? "&mdash; " : ""}${esc(l.text)}</span>`;
   }
-  // A play button where the audio was kept: everyone who spoke (Quick Settings → ATC voice → Play buttons).
+  // A play button where the audio was kept: everyone who spoke (Settings → ATC voice → Play buttons).
   const play = l.audio ? `<button class="play" data-audio="${esc(l.audio)}" data-kind="${esc(l.kind)}" title="Play it again" aria-label="Play">&#9654;</button>` : "";
   row.innerHTML = `<span class="t">${clock(l.t)}</span><div>${play}${body}</div>`;
   log.appendChild(row);
@@ -293,7 +304,7 @@ function addLine(l) {
   if (l.kind === "alert") { S.alerts.push(l); updateAlerts(); }
   // The model running out of time changes what ATC said: always shown, with where to give it longer.
   if (l.kind === "alert" && l.code === "llm_rejected") toast(l.text, false, 8000);  // (dev mode only: above)
-  if (l.kind === "alert" && l.code === "llm_timeout") toast(`${l.text}. Give it longer in Quick Settings → Language models → ATC.`, true, 12000);
+  if (l.kind === "alert" && l.code === "llm_timeout") toast(`${l.text}. ATC waits longer for it as it learns how quick it is on this PC.`, true, 12000);
 }
 
 // Each airline in its own colour (its livery's, where known), each of its flights a shade of it.
@@ -327,7 +338,7 @@ $("#log").addEventListener("click", async (e) => {
   if (playing && playing.btn === btn) { playing = null; return; }
   btn.classList.add("on");
   try {
-    // On the radio's own speakers or headset (Quick Settings → Voice), as it was heard: the browser's default
+    // On the radio's own speakers or headset (Settings → Voice), as it was heard: the browser's default
     // device was the speakers, with the radio in the headset.
     const { seconds } = await api("clip/play", { id: btn.dataset.audio, kind: btn.dataset.kind || "" });
     const timer = setTimeout(() => { btn.classList.remove("on"); if (playing && playing.btn === btn) playing = null; },
@@ -829,21 +840,18 @@ function showTab(name) {
   if (name === "settings") Settings.load();
   if (name === "map") MapView.show();
   if (name === "efb") Efb.show();
-  if (name === "lookup") Lookup.show();
   if (name === "logbook") Logbook.load().then(() => (Logbook.player ? Logbook.player.fit() : Logbook.map?.fit()));
   else Logbook.player?.pause();
 }
 $$(".tab").forEach((t) => (t.onclick = () => showTab(t.dataset.tab)));
-// The gear: Settings, the things that aren't about flying (the account, appearance, updates, support, the sim
-// connection, developer mode). Quick Settings (the tab) keeps what changes how a flight goes.
-$("#btn-settings").onclick = () => {
-  const dlg = $("#dlg-settings");
-  if (!dlg.open) dlg.showModal();
+// The gear: the Settings tab, at its App section (the account, appearance, updates, support and developer mode are
+// sections of it now, beside what changes how a flight goes).
+function openSettings(section) {
+  Settings.section = section;
   Settings.sharingAsked = false;  // Live Flights' choices asked again: they may have changed on the dashboard
-  Settings.load();  // fresh each time it opens (the account, the update state)
-};
-$("#dlg-settings-close").onclick = () => $("#dlg-settings").close();
-$("#dlg-settings").addEventListener("click", (e) => { if (e.target === $("#dlg-settings")) $("#dlg-settings").close(); });
+  showTab("settings");  // (loaded fresh: the account, the update state)
+}
+
 $("#btn-alerts").onclick = () => $("#dlg-alerts").showModal();
 // Getting Started: a section at a time, the last one read opened again next time.
 function guideShow(name) {
@@ -913,7 +921,7 @@ $("#dlg-account").addEventListener("close", () => {
   if (S.state) S.state.account_prompt = false;
   api("account/prompt", {}).catch(() => {});
   if (!yes) return;
-  $("#btn-settings").click();
+  openSettings("account");
   const find = (tries = 20) => {
     const card = $("#s-account-card");
     if (card) { card.scrollIntoView({ block: "start", behavior: "smooth" }); $("#a-email")?.focus(); }
@@ -940,7 +948,6 @@ const Mixer = {
   GROUPS: [
     ["You", [
       ["mixer", "mic_gain", "Microphone gain", "How loud your microphone reaches speech-to-text. Test it: you'll hear yourself as ATC does.", 3],
-      ["mixer", "sidetone", "Hear yourself on the radio", "Your voice in your headset while you hold the key, as in a real aircraft. Headsets only: with speakers the microphone hears it.", 1],
     ]],
     ["Master", [["tts", "volume", "Everything", "", 1]]],
     ["Radio", [
@@ -1017,7 +1024,7 @@ const Mixer = {
     try {
       const r = await api("voice/mic_test", { seconds: 4 });
       note.innerHTML = {
-        silent: `<b class="bad">Nothing heard</b> from ${esc(r.microphone)}. Check it's the microphone you talk into (Quick Settings &gt; Push-to-talk) and that it isn't muted.`,
+        silent: `<b class="bad">Nothing heard</b> from ${esc(r.microphone)}. Check it's the microphone you talk into (Settings &gt; Push-to-talk) and that it isn't muted.`,
         quiet: `<b class="warn">Quiet</b> (${esc(r.microphone)}): raise the gain, or speak closer to the microphone.`,
         loud: `<b class="warn">Too loud</b>, it clips (${esc(r.microphone)}): lower the gain a little.`,
         good: `<b class="ok">Good level</b> (${esc(r.microphone)}). That's how ATC hears you.`,
@@ -1042,8 +1049,8 @@ const Language = {
         The copilot talks with me in my language</label>
         <span class="hint">What it says to you and what it hears on the intercom. Its callouts, checklists and radio calls stay
           in aviation English, as ATC does. It needs speech recognition that knows the language and a voice that speaks
-          it: downloaded once, by itself (the voices of your language: Quick Settings &rarr; Models).</span></div>
-      <p class="muted small">Call ATC in your language and they answer in it (Quick Settings, ATC, ATC's language).</p>`;
+          it: downloaded once, by itself (the voices of your language: Settings &rarr; Models).</span></div>
+      <p class="muted small">Call ATC in your language and they answer in it.</p>`;
   },
   wire(id, after) {
     $$("[data-lang]").forEach((b) => (b.onclick = async () => {
@@ -1074,7 +1081,7 @@ const Language = {
     const dlg = $("#dlg-language");
     const draw = () => {
       $("#language-body").innerHTML = `<p>LocalTC now comes in your language. Which would you like? You can change it any time
-        in Settings (the gear).</p>${this.picker("l")}<div class="row welcome-go"><button class="btn primary" value="ok">Done</button></div>`;
+        in Settings.</p>${this.picker("l")}<div class="row welcome-go"><button class="btn primary" value="ok">Done</button></div>`;
       this.wire("l", draw);
     };
     // Open at once (the next popup due waits for it: opened a moment later, "what's new" came up underneath it).
@@ -1169,7 +1176,7 @@ const VoiceUpdate = {
     $("#dlg-voices").showModal();
   },
 };
-// Install: downloaded now (Quick Settings > Voices shows them coming). Later, or closed: asked again at the next start.
+// Install: downloaded now (Settings > Voices shows them coming). Later, or closed: asked again at the next start.
 $("#dlg-voices").addEventListener("close", () => {
   const choice = $("#dlg-voices").returnValue === "install" ? "install" : "later";
   if (S.state) S.state.voice_update = null;
@@ -1261,8 +1268,8 @@ function componentsPart(m, only = COMPONENT_KINDS) {
 
 const Setup = {
   STEPS: [
-    ["language", "Welcome"], ["computer", "Your computer"], ["talk", "Talking to ATC"],
-    ["hear", "Hearing"], ["copilot", "Your copilot"], ["people", "Who flies with you"], ["cabin", "Cabin crew"], ["atc", "ATC"],
+    ["language", "Welcome"], ["account", "Your account"], ["computer", "Your computer"], ["talk", "Talking to ATC"],
+    ["hear", "Hearing"], ["copilot", "Your copilot"], ["people", "Who flies with you"], ["cabin", "Cabin crew"],
     ["flight", "Your flights"], ["traffic", "Traffic"], ["done", "Ready"],
   ],
   step: 0,
@@ -1307,12 +1314,55 @@ const Setup = {
   language() {
     return `<div class="whero"><img src="/static/logo.svg" alt="" width="64" height="64">
       <h2>Welcome to LocalTC</h2>
-      <p>ATC and a first officer for MSFS 2020 and 2024, running on this computer. A couple of minutes here sets up what's worth
+      <p>ATC and a first officer for MSFS 2020 and 2024 and X-Plane 12, running on this computer. A couple of minutes here sets up what's worth
         choosing before your first flight. First, your language:</p></div>
       ${Language.picker("w")}
-      <p class="muted small">Everything here saves as you go, and all of it can be changed later in Quick Settings and the gear.</p>`;
+      <p class="muted small">Everything here saves as you go, and all of it can be changed later in Settings.</p>`;
   },
   wire_language() { Language.wire("w", () => this.render()); },
+
+  /** A LocalTC account, or skip it: an email and the code sent to it (no password), as in Settings > Account. */
+  account() {
+    const a = S.account;
+    if (a && a.signed_in) {
+      return `<p>Signed in as <b>${esc(a.email || "")}</b>. Your logbook is copied to localtc.tech, the companion app
+        shows your flights, and you can share them on the Live Flights map.</p>
+        <p class="muted small">Everything about it is in Settings &rarr; Account.</p>`;
+    }
+    return `<p>A free LocalTC account copies your logbook to <a href="https://localtc.tech" target="_blank" rel="noopener">localtc.tech</a>,
+        shows your flights in the companion app on your phone, and lets you share a flight on the public Live Flights map.
+        LocalTC works fully without one, and your logbook stays on this computer either way.</p>
+      <div class="row"><label>Email<input id="w-email" type="email" autocomplete="email" spellcheck="false" value="${esc(this.pendingEmail || "")}"></label>
+        <div><button class="btn small primary" id="w-email-go">${this.pendingEmail ? "Send a new code" : "Email me a code"}</button></div></div>
+      <div class="row" id="w-code-row" ${this.pendingEmail ? "" : "hidden"}><label>6-digit code from the email
+        <input id="w-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456"></label>
+        <div><button class="btn small primary" id="w-code-go">Sign in</button></div></div>
+      <p class="small muted">No password: each sign-in is a code sent to your email. The first one creates the account,
+        which means agreeing to the <a href="https://localtc.tech/terms#account" target="_blank" rel="noopener">terms</a>
+        and <a href="https://localtc.tech/privacy#account" target="_blank" rel="noopener">privacy policy</a> (16 or over).
+        Not now? Skip it: you can make one any time in Settings &rarr; Account.</p>
+      <p class="small muted" id="w-account-msg"></p>`;
+  },
+  wire_account() {
+    if (!S.account && !this.accountAsked) {  // (asked once: the setup may come before Settings has fetched it)
+      this.accountAsked = true;
+      api("account").then((a) => { S.account = a; if (this.steps()[this.step]?.[0] === "account") this.render(); }).catch(() => {});
+    }
+    const signedIn = !!(S.account && S.account.signed_in);
+    $("#setup-next").textContent = signedIn ? "Next" : "Skip";
+    if (signedIn) return;
+    const msg = (t, err) => { $("#w-account-msg").textContent = t; $("#w-account-msg").className = `small ${err ? "error" : "muted"}`; };
+    $("#w-email-go").onclick = () => {
+      const email = $("#w-email").value.trim();
+      api("account/start", { email }).then((v) => { this.pendingEmail = email; this.render(); $("#w-code")?.focus(); msg(v.message); })
+        .catch((e) => msg(e.message, true));
+    };
+    const finish = () => api("account/finish", { email: this.pendingEmail, code: $("#w-code").value })
+      .then((v) => { this.pendingEmail = null; S.account = v; this.render(); toast("Signed in"); })
+      .catch((e) => msg(e.message, true));
+    $("#w-code-go").onclick = finish;
+    $("#w-code").onkeydown = (e) => { if (e.key === "Enter") finish(); };
+  },
 
   /** Optional, at the end of "Your computer": a model in the cloud, with the pilot's own free Mistral key. */
   cloud() {
@@ -1338,7 +1388,7 @@ const Setup = {
       ${talking ? `<div class="wbox warnbox"><b>${esc(I18n.t("Recommended for talking with the copilot in your language"))}</b>
         <p class="small">${esc(I18n.t("The model on this PC understands and speaks your language only roughly: the copilot's commands and short answers work, but its conversation is better in English. Mistral speaks your language well."))}</p></div>` : ""}
       <p class="muted small">No key? Press <b>Next</b>: everything works offline with the model on this PC, just more strictly.
-        You can add one any time in Quick Settings &rarr; Language models.</p>`;
+        You can add one any time in Settings &rarr; Language models.</p>`;
   },
   wire_cloud() {
     $("#w-mistral-save").onclick = async () => {
@@ -1355,32 +1405,21 @@ const Setup = {
 
   computer() {
     const m = S.models, hw = m.hardware, st = S.settings.settings;
-    const cur = m.catalog.profiles.find((p) => p.llm === st.llm.model && (p.whisper === st.voice.model ||
-      (st.voice.model === "auto" && p.whisper === m.whisper_model)) && p.voice === st.tts.voice);
     const missing = m.status.filter((s) => !s.installed);
     const gpu = hw.gpu ? `${esc(hw.gpu)} (${hw.gpu_vram_gb} GB)` : "no NVIDIA graphics card";
     return `<p>LocalTC understands you with speech recognition and a language model, and speaks with voices, all on this
-      computer beside the sim. Pick how much of the computer they may use.</p>
+      computer beside the sim. It picks them for this computer and downloads them by itself (Settings, Models changes them).</p>
       <div class="hw">This computer: ${hw.cpu_cores} CPU threads, ${hw.ram_gb} GB RAM, ${gpu}.</div>
-      <div class="profiles">${m.catalog.profiles.map((p) => `<button type="button" class="profile ${cur?.id === p.id ? "current" : ""}" data-wprofile="${p.id}">
-        <b>${esc(p.label)}</b>${p.id === m.recommended ? '<span class="rec">recommended</span>' : ""}<div class="small muted">${esc(p.description)}</div></button>`).join("")}</div>
       <div class="wbox">${missing.length
         ? `<b>${missing.length === 1 ? "1 download still to do" : `${missing.length} downloads still to do`}</b>: once, and flights then work offline.
            ${missing.some((s) => s.kind === "llm") && !m.ollama.running ? '<span class="muted small">The language model comes with Ollama, its engine, installed first.</span>' : ""}
            <div class="row"><button type="button" class="btn primary small" id="w-install">Download now</button><span class="muted small" id="w-jobs"></span></div>`
-        : '<span class="ok">&#10003; Everything for this profile is downloaded.</span>'}</div>
+        : '<span class="ok">&#10003; Everything is downloaded.</span>'}</div>
       ${componentsPart(m, ["gpu", "webview2"])}
       ${this.cloud()}`;
   },
   wire_computer() {
     this.wire_cloud();
-    $$("[data-wprofile]").forEach((b) => (b.onclick = async () => {
-      try {
-        await api("models/profile", { profile: b.dataset.wprofile });
-        S.settings = await api("settings"); S.models = await api("models");
-        this.render();
-      } catch (e) { fail(e); }
-    }));
     $$("#setup-body [data-install]").forEach((b) => (b.onclick = () => api("models/install", { kinds: [b.dataset.install] })
       .then(() => { b.disabled = true; b.textContent = "Installing ..."; }).catch(fail)));
     const install = $("#w-install");
@@ -1415,67 +1454,24 @@ const Setup = {
   },
 
   talk() {
-    const v = S.settings.settings.voice, mix = S.settings.settings.mixer;
+    const v = S.settings.settings.voice;
     return `<p>Talk to ATC as on a real radio: hold your push-to-talk, say the call, let go. Typing a call works too.</p>
       <label class="check-row"><input type="checkbox" id="w-voice" ${v.enabled ? "checked" : ""}> Talk to ATC with a microphone</label>
       <div class="row"><label>Microphone<select id="w-mic">${this.devices(S.devices.inputs || [], v.input_device)}</select></label></div>
-      <div class="row"><label>Push-to-talk<select id="w-ptt">
-        <option value="keyboard" ${v.ptt === "keyboard" ? "selected" : ""}>A keyboard key (works while the sim has focus)</option>
-        <option value="joystick" ${v.ptt === "joystick" ? "selected" : ""}>A yoke or joystick button</option>
-        <option value="enter" ${v.ptt === "enter" ? "selected" : ""}>Only the headset button in this window</option></select></label></div>
-      <div class="row" ${v.ptt === "keyboard" ? "" : "hidden"}><span>Transmit key</span><span class="keycap" id="w-key">${esc(keyLabel(v.ptt_key))}</span>
-        <button type="button" class="btn small" id="w-key-set">Change</button><span class="muted small" id="w-key-hint"></span></div>
-      <div class="row" ${v.ptt === "joystick" ? "" : "hidden"}><label>Transmit button<input id="w-joy" value="${esc(v.ptt_joystick)}" placeholder="joystick:0:button:3"></label>
-        ${Settings.joyPicker("wptt")}</div>
-      <div class="row"><span>Intercom key (talk to the copilot)</span><span class="keycap" id="w-ic-key">${esc(keyLabel(v.intercom_key))}</span>
-        <button type="button" class="btn small" id="w-ic-key-set">Change</button><span class="muted small" id="w-ic-key-hint"></span></div>
-      <div class="row"><label>Or an intercom button<input id="w-ic-joy" value="${esc(v.intercom_joystick)}" placeholder="joystick:0:button:4"></label>
-        ${Settings.joyPicker("wic")}</div>
-      <div class="wbox"><b>Check your microphone</b>
-        <div class="row"><label>Gain <input type="range" id="w-gain" min="0" max="3" step="0.05" value="${mix.mic_gain}"></label>
-          <button type="button" class="btn small" id="w-mic-test">&#127908; Test</button></div>
-        <span class="muted small" id="w-mic-note">Press Test and say a call: you'll hear yourself as ATC does, and whether the level is right.</span></div>`;
+      ${Settings.inputBox("radio", "w-key", "Transmit key")}
+      ${Settings.inputBox("intercom", "w-ic-key", "Intercom key (talk to the copilot)")}`;
   },
   wire_talk() {
-    const val = (id) => $(id).value;
     $("#w-voice").onchange = (e) => this.save("voice", "enabled", e.target.checked);
-    $("#w-mic").onchange = () => this.save("voice", "input_device", val("#w-mic"));
-    $("#w-ptt").onchange = async () => { await this.save("voice", "ptt", val("#w-ptt")); this.render(); };
-    $("#w-key-set").onclick = () => Settings.captureKey("ptt_key", "#w-key", "#w-key-hint");
-    $("#w-ic-key-set").onclick = () => Settings.captureKey("intercom_key", "#w-ic-key", "#w-ic-key-hint");
-    $("#w-joy").onchange = () => this.save("voice", "ptt_joystick", val("#w-joy").trim());
-    $("#w-ic-joy").onchange = () => this.save("voice", "intercom_joystick", val("#w-ic-joy").trim());
-    Settings.bindJoy("wptt", "#w-joy", "ptt_joystick");
-    Settings.bindJoy("wic", "#w-ic-joy", "intercom_joystick");
-    $("#w-gain").onchange = () => api("mixer", { settings: { mixer: { mic_gain: Number(val("#w-gain")) } }, save: true })
-      .then(() => (S.settings.settings.mixer.mic_gain = Number(val("#w-gain")))).catch(fail);
-    $("#w-mic-test").onclick = async (e) => {
-      const b = e.target, note = $("#w-mic-note");
-      b.disabled = true;
-      note.textContent = "Listening for 4 seconds ... say a call.";
-      try {
-        const r = await api("voice/mic_test", { seconds: 4 });
-        note.innerHTML = {
-          silent: "<b class=\"bad\">Nothing heard.</b> Pick the microphone you talk into above, and check it isn't muted.",
-          quiet: "<b class=\"warn\">Quiet.</b> Raise the gain a little, or speak closer to the microphone.",
-          loud: "<b class=\"warn\">Too loud: it clips.</b> Lower the gain a little.",
-          good: "<b class=\"ok\">Good level.</b> That's how ATC hears you.",
-        }[r.verdict] || "";
-      } catch (err) { note.textContent = err.message; }
-      b.disabled = false;
-    };
+    $("#w-mic").onchange = () => this.save("voice", "input_device", $("#w-mic").value);
+    Settings.bindInput("radio", "w-key");
+    Settings.bindInput("intercom", "w-ic-key");
   },
 
   hear() {
-    const st = S.settings.settings, t = st.tts, headset = st.mixer.sidetone > 0;
+    const st = S.settings.settings, t = st.tts;
     return `<p>ATC, the other flights and your copilot come through a radio, as in a real aircraft.</p>
       <div class="row"><label>Speakers or headset<select id="w-out">${this.devices(S.devices.outputs || [], t.output_device)}</select></label></div>
-      <div class="wchoice">
-        <button type="button" class="wcard ${headset ? "current" : ""}" data-wear="headset"><b>&#127911; A headset</b>
-          <span class="muted small">You'll hear yourself on the radio while you hold the key, as in a real cockpit.</span></button>
-        <button type="button" class="wcard ${headset ? "" : "current"}" data-wear="speakers"><b>&#128266; Speakers</b>
-          <span class="muted small">No sidetone: the microphone would hear it.</span></button>
-      </div>
       <p class="muted small">The voices are the LocalTC voice library: every controller with the accent of where they are
         (a 340 MB download, with the others). Until it's here, a simpler voice speaks.</p>
       <div class="row"><button type="button" class="btn small" id="w-hear">&#9654; Hear ATC</button>
@@ -1483,12 +1479,6 @@ const Setup = {
   },
   wire_hear() {
     $("#w-out").onchange = () => this.save("tts", "output_device", $("#w-out").value);
-    $$("[data-wear]").forEach((b) => (b.onclick = async () => {
-      const sidetone = b.dataset.wear === "headset" ? 0.4 : 0;
-      await api("mixer", { settings: { mixer: { sidetone } }, save: true }).catch(fail);
-      S.settings.settings.mixer.sidetone = sidetone;
-      this.render();
-    }));
     $("#w-hear").onclick = async (e) => {
       e.target.disabled = true;
       try { await api("voice/preview", { accent: "gb" }); } catch (err) { fail(err); }
@@ -1506,7 +1496,7 @@ const Setup = {
         <button type="button" class="wcard ${on ? "current" : ""}" data-wcrew="on"><b>Fly with a copilot</b>
           <span class="muted small">Callouts, checklists and the intercom; the radio with ATC when you flip the Copilot switch.</span></button>
         <button type="button" class="wcard ${on ? "" : "current"}" data-wcrew="off"><b>Fly alone</b>
-          <span class="muted small">No copilot. You can bring one in any time in Quick Settings.</span></button>
+          <span class="muted small">No copilot. You can bring one in any time in Settings.</span></button>
       </div>
       ${on ? `<label class="check-row"><input type="checkbox" id="w-hands" ${st.crew.hands === "pm" ? "checked" : ""}> Let it work the aircraft's controls</label>
         <span class="hint">Its own side of the cockpit, by itself: the radios in standby, the transponder, the altimeter, the lights, the
@@ -1559,9 +1549,9 @@ const Setup = {
       interphone, and answer when you start with "cabin": "cabin, could I get a coffee?". Do you want them?</p>
       <div class="wchoice">
         <button type="button" class="wcard ${on ? "current" : ""}" data-wcabin="on"><b>Fly with a cabin crew</b>
-          <span class="muted small">On airline flights and in airliners. Change it any time in Quick Settings.</span></button>
+          <span class="muted small">On airline flights and in airliners. Change it any time in Settings.</span></button>
         <button type="button" class="wcard ${on ? "" : "current"}" data-wcabin="off"><b>No cabin crew</b>
-          <span class="muted small">A quiet cabin. You can bring them in any time in Quick Settings.</span></button>
+          <span class="muted small">A quiet cabin. You can bring them in any time in Settings.</span></button>
       </div>
       ${on ? `<p class="small">Who leads the cabin? Their accent follows the airline: on Lufthansa, a German crew. Auto gives them a local name too.</p>
         <div class="wpeople">${[{ id: "auto", name: "A different one each flight", brief: "One of them, chosen for each flight", sample: "" },
@@ -1587,23 +1577,6 @@ const Setup = {
     });
   },
 
-  atc() {
-    const st = S.settings.settings;
-    const phrase = [["auto", "By region: FAA in the US and Canada, ICAO elsewhere"], ["faa", "FAA everywhere"], ["icao", "ICAO everywhere"]];
-    return `<p>How ATC works with you.</p>
-      <div class="row"><label>Phraseology<select id="w-phrase">${phrase.map(([v, l]) =>
-        `<option value="${v}" ${st.atc.phraseology === v ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
-      <label class="check-row"><input type="checkbox" id="w-humanize" ${st.atc.humanize !== false ? "checked" : ""}> Natural speech: controllers and other pilots say "uh" now and then, as people do</label>
-      <label class="check-row"><input type="checkbox" id="w-chatter" ${st.atc.chatter ? "checked" : ""}> Other flights on the frequency</label>
-      <label class="check-row"><input type="checkbox" id="w-personal" ${st.atc.personalities !== false ? "checked" : ""}> Controllers with personalities of their own</label>`;
-  },
-  wire_atc() {
-    $("#w-phrase").onchange = () => this.save("atc", "phraseology", $("#w-phrase").value);
-    $("#w-humanize").onchange = (e) => this.save("atc", "humanize", e.target.checked);
-    $("#w-chatter").onchange = (e) => this.save("atc", "chatter", e.target.checked);
-    $("#w-personal").onchange = (e) => this.save("atc", "personalities", e.target.checked);
-  },
-
   flight() {
     const ui = S.settings.settings.ui;
     return `<p>LocalTC clears you as filed: put in your SimBrief username and <b>New Flight</b> imports your latest plan, with
@@ -1612,10 +1585,15 @@ const Setup = {
       <label class="check-row"><input type="checkbox" id="w-require-plan" ${ui.require_plan !== false ? "checked" : ""}> <span>Require a flight
         plan to start a flight. Off: press <b>Start</b> and fly, and <b>File Plan</b> gives ATC your plan whenever you have it.</span></label>
       <div class="wbox"><b>Each flight</b><ol class="small">
-        <li>Load your aircraft in MSFS 2020 or 2024, at a gate, cold and dark or ready to go.</li>
+        <li>Load your aircraft in MSFS 2020 or 2024 or X-Plane 12, at a gate, cold and dark or ready to go.</li>
         <li><b>New Flight</b> imports your plan; then <b>Start</b>. The light turns green when the sim's connected.</li>
         <li>Tune COM1 and call clearance: "Request IFR to Denver". Read back what ATC gives you, and check in after each handoff.</li>
-      </ol></div>`;
+      </ol></div>
+      <div class="wbox"><b>X-Plane 12</b>
+        <p class="small">Version 12.1.4 or later, with nothing to install: LocalTC talks to X-Plane's own web API and reads its
+          airports, procedures and gates from X-Plane's folder. While it's connected, X-Plane's own ATC can't retune your radios:
+          call on LocalTC's push-to-talk key, not in X-Plane's ATC window. LocalTC's own traffic needs MSFS for now; in X-Plane,
+          ATC sees X-Plane's AI or a traffic plugin's (LiveTraffic, for example).</p></div>`;
   },
   wire_flight() {
     $("#w-simbrief").onchange = () => this.save("ui", "simbrief_user", $("#w-simbrief").value.trim());
@@ -1625,8 +1603,8 @@ const Setup = {
   traffic() {
     const on = !!S.settings.settings.traffic?.enabled;
     return `<p>The other aircraft around you: the sim's own traffic, or LocalTC's.</p>
-      <div class="wbox wwarn"><b class="exp-badge">EXPERIMENTAL</b>
-        <p><b>LocalTC's traffic</b>: the real flights around you, live from free ADS-B sources, flown in the sim with their
+      <div class="wbox wwarn"><b class="exp-badge">EXPERIMENTAL</b> <b class="exp-badge">MSFS ONLY</b>
+        <p><b>LocalTC's traffic</b> (MSFS 2020 and 2024 only): the real flights around you, live from free ADS-B sources, flown in the sim with their
           airline's FSLTL model; the gates filled with the airlines that fly there; and ATC controlling them, holding them
           short or sending them around when you have the runway and stopping them to give way to you on the ground.</p>
         <p><b>It's still in progress:</b> now and then an aircraft stops somewhere odd, turns late or holds the others up.
@@ -1635,8 +1613,11 @@ const Setup = {
           traffic and parked aircraft off) and any traffic add-on (FSLTL's injector, AIG and the like). With both on you'll see
           aircraft twice.</p>
         <label class="check-row"><input type="checkbox" id="w-traffic" ${on ? "checked" : ""}> Turn on LocalTC's traffic</label></div>
+      <p class="muted small"><b>With X-Plane</b> LocalTC adds no aircraft: ATC works with X-Plane's own traffic, or a traffic
+        plugin's (LiveTraffic and the like). It sees them, takes the runways in use from them, spaces you with them and talks
+        to them on the frequency, as it does with MSFS's own traffic.</p>
       <p class="muted small">FSLTL's free models give each aircraft its airline's colours; without them the sim's own models stand
-        in. Turn it on or off any time in Quick Settings &rarr; Traffic.</p>`;
+        in. Turn it on or off any time in Settings &rarr; Traffic.</p>`;
   },
   wire_traffic() {
     $("#w-traffic").onchange = (e) => this.save("traffic", "enabled", e.target.checked);
@@ -1646,7 +1627,7 @@ const Setup = {
     const st = S.settings.settings, v = st.voice;
     const who = (S.settings.personalities || []).find((p) => p.id === (st.crew.personality || "neutral"));
     const copilot = who && who.sex ? who.name : "your copilot";
-    const ptt = v.ptt === "keyboard" ? keyLabel(v.ptt_key) : v.ptt === "joystick" ? "your yoke or joystick button" : "the headset button";
+    const ptt = v.ptt === "joystick" ? "your yoke or joystick button" : v.ptt === "enter" ? "the headset button" : keyLabel(v.ptt_key);
     // One sentence each way, so it's one sentence in every language ("Hold" alone was a holding pattern).
     const ic = st.crew.enabled && v.intercom_key ? keyLabel(v.intercom_key) : "";
     const named = who && who.sex;  // (one with a name, else "your copilot": a sentence of its own, for the grammar)
@@ -1658,9 +1639,9 @@ const Setup = {
     return `<div class="whero"><img src="/static/logo.svg" alt="" width="56" height="56"><h2>You're set</h2><p>${esc(said)}</p></div>
       <ul class="benefits small">
         <li><b>Talk like on a real radio.</b> Hold the key a moment before you speak and until you've finished, say your callsign, and read back what ATC gives you.</li>
-        <li><b>ATC and the copilot aren't perfect.</b> When something goes wrong, send it in (the gear &rarr; Support &amp; feedback): each report makes them better.</li>
+        <li><b>ATC and the copilot aren't perfect.</b> When something goes wrong, send it in (Settings &rarr; Account &rarr; Support &amp; feedback): each report makes them better.</li>
         <li><b>The mixer</b> (the sliders at the top) sets the volume of ATC, the other flights, the copilot and your microphone.</li>
-        <li><b>Quick Settings</b> has all of this and more: the voices, the language models, the copilot's hands, checklists, LocalTC's traffic, the taxi guidance.</li>
+        <li><b>Settings</b> has all of this and more: the voices, the language models, the copilot's hands, checklists, LocalTC's traffic, the taxi guidance.</li>
       </ul>
       <div class="wbox" id="w-live-box">${this.live()}</div>`;
   },
@@ -1669,7 +1650,9 @@ const Setup = {
   live() {
     const a = S.account, sh = (a && a.sharing) || {};
     if (!a || !a.signed_in) {
-      return `<p class="small">With a free account (Settings &rarr; Account), your flight can show on the public Live Flights map, localtc.tech/live.</p>`;
+      return `<label class="check-row disabled" title="Needs a LocalTC account"><input type="checkbox" id="w-live" disabled>
+        <span>Show my flight on the public Live Flights map</span></label>
+      <p class="muted small">Needs a free LocalTC account: sign in on the account page of this guide, or in Settings &rarr; Account.</p>`;
     }
     const on = sh.live_share === "flight" || sh.live_share === "always";
     return `<label class="check-row"><input type="checkbox" id="w-live" ${on ? "checked" : ""} ${sh.live_blocked ? "disabled" : ""}>
@@ -1684,7 +1667,7 @@ const Setup = {
       api("account").then((a) => { S.account = a; this.wire_done(); }).catch(() => {});
     }
     box.innerHTML = this.live();
-    if ($("#w-live")) $("#w-live").onchange = (e) => {
+    if ($("#w-live") && !$("#w-live").disabled) $("#w-live").onchange = (e) => {
       if (e.target.checked) { e.target.checked = false; Settings.liveDialog(); }
       else Settings.stopSharing();
     };
@@ -1856,6 +1839,11 @@ function keyName(e) {
   if (e.keyCode > 0 && e.keyCode < 255) return `vk_${e.keyCode}`;
   return null;
 }
+// A yoke or joystick button as people say it: "Button 4, controller 1" (not "joystick:0:button:3").
+function joyLabel(name) {
+  const m = /^joystick:(\d+):button:(\d+)$/.exec(name || "");
+  return m ? `Button ${Number(m[2]) + 1}, controller ${Number(m[1]) + 1}` : (name || "none");
+}
 function keyLabel(name) {
   const labels = { ctrl_r: "Right Ctrl", ctrl_l: "Left Ctrl", alt_r: "Right Alt", alt_l: "Left Alt", shift_r: "Right Shift",
     shift_l: "Left Shift", caps_lock: "Caps Lock", scroll_lock: "Scroll Lock", page_up: "Page Up", page_down: "Page Down",
@@ -1909,7 +1897,7 @@ const Logbook = {
             <button class="linkbtn" data-del="${esc(f.id)}" title="Delete from this computer">&times;</button></td></tr>`).join("")}
       </tbody></table>` : `<p class="muted pad">No flights yet. Every live flight gets a line here when it ends: airports, times, the landing.</p>`}
       <p class="muted small pad">The logbook is kept on this computer (${t.flights} flight${t.flights === 1 ? "" : "s"}).
-        An optional account in Quick Settings can copy it to localtc.tech.</p>`;
+        An optional account in Settings can copy it to localtc.tech.</p>`;
     $$("[data-del]").forEach((b) => (b.onclick = (e) => {
       e.stopPropagation();
       if (confirm("Delete this flight from the logbook on this computer?")) api("logbook/delete", { id: b.dataset.del }).then((v) => this.render(v)).catch(fail);
@@ -2030,15 +2018,16 @@ $("#wrapped-back").onclick = () => {
   Logbook.map?.fit();
 };
 
-/* ---------- Quick Settings ---------- */
+/* ---------- Settings ---------- */
 
 /** EXPERIMENTAL traffic control's last status, in a line. */
-/** LocalTC's traffic now, in a line or two (Quick Settings). */
+/** LocalTC's traffic now, in a line or two (Settings). */
 function trafficStatus(s) {
   if (!s || s.mode === "off") return "";
   const parts = [`${s.live} real flights`, `${s.parked} parked`];
   if (s.source) parts.push(`positions from ${s.source}`);
   parts.push(s.fsltl ? "FSLTL models" : "the sim's models (FSLTL isn't installed)");
+  if (s.light_models === 0) parts.push("no light aircraft or business jet models installed, so the GA ramps stay empty");
   const recent = (s.recent || []).slice(0, 4);
   return `<br><b>Now:</b> ${esc(parts.join(", "))}.${s.note ? `<br><b style="color:var(--amber)">${esc(s.note)}</b>` : ""}` +
     `${recent.length ? `<br><span class="muted">${recent.map(esc).join("<br>")}</span>` : ""}`;
@@ -2069,24 +2058,6 @@ const Settings = {
       this.render();
     } catch (e) { body.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
   },
-  /** The data service's key, kept in the system's credential store. */
-  async renderDataKeys() {
-    const box = $("#s-data-keys");
-    const r = await api("data/keys").catch(() => null);
-    if (!box || !r) return;
-    box.innerHTML = `<h3>Real-world data</h3>
-      <p class="muted small">A free account of your own. The key is kept in Windows' credential store, never in a file; leave the box empty to keep the key you have.</p>
-      ${r.services.map((s) => `<div class="keyrow"><b>${esc(s.name)}</b> ${s.has_key ? `<span class="tag ok">set</span>` : `<span class="tag">not set</span>`}
-        <div class="small muted">${esc(s.what)} · <a href="${esc(s.signup)}" data-ext>get one</a></div>
-        ${s.fields.map((f) => `<input type="password" data-key="${esc(f)}" placeholder="${esc(f.replace(/_/g, " "))}" autocomplete="off">`).join("")}</div>`).join("")}
-      <div class="row"><button class="btn small primary" id="keys-save">Save keys</button></div>`;
-    Efb.bindExt(box);
-    $("#keys-save").onclick = async () => {
-      const keys = Object.fromEntries($$("[data-key]", box).filter((i) => i.value.trim()).map((i) => [i.dataset.key, i.value.trim()]));
-      try { await api("data/keys", { keys }); toast("Keys saved"); this.renderDataKeys(); } catch (e) { fail(e); }
-    };
-  },
-
   async save(section, key, value) {
     try {
       const r = await api("settings", { settings: { [section]: { [key]: value } } });
@@ -2113,15 +2084,16 @@ const Settings = {
     const c = S.cloud;
     if (!c) return "";
     const on = !!st.cloud?.enabled;
-    const kinds = { none: ["No key", "ok"], free: ["Free key", ""], required: ["Paid key", "muted"] };
+    const kinds = { none: ["No key", "ok"], free: ["Free key", ""], required: ["Paid key", "muted"], optional: ["Your own", ""] };
+    const ready = (p) => (p.custom ? p.set_up : p.key === "none" || p.has_key);
     const live = Object.fromEntries((c.live || []).map((r) => [r.route.split("/")[0], r]));
     const state = (p) => {
       const r = live[p.id];
       if (r?.dead) return `<span class="mstatus missing">${esc(r.dead)}</span>`;
       if (r?.resting_s) return `<span class="mstatus missing">resting ${r.resting_s} s</span>`;
       if (r?.ok) return `<span class="mstatus ok">&#10003; ${r.ok} answers</span>`;
-      if (p.key === "none" || p.has_key) return '<span class="mstatus ok">ready</span>';
-      return '<span class="mstatus muted">needs a key</span>';
+      if (ready(p)) return '<span class="mstatus ok">ready</span>';
+      return p.custom ? '<span class="mstatus muted">needs an address and a model</span>' : '<span class="mstatus muted">needs a key</span>';
     };
     return `<div class="card" id="cloud-card" data-section="models">
         <h3>Cloud language model <span class="rec-badge">Recommended for quality</span></h3>
@@ -2134,22 +2106,35 @@ const Settings = {
         <label class="check-row"><input type="checkbox" id="s-cloud-local" ${st.cloud?.local_fallback ? "checked" : ""}> When every cloud service fails, the model on this PC answers (if Ollama is running)</label>
         ${c.via ? `<p class="small">This flight's last answer came from <b>${esc(c.via)}</b>.</p>` : ""}
         <details class="cloud-services" ${this.cloudOpen?.has("_all") ? "open" : ""} data-cloud-fold="_all">
-          <summary><b>Services</b> <span class="muted small">${c.providers.filter((p) => p.key === "none" || p.has_key).length} of ${c.providers.length} ready</span></summary>
+          <summary><b>Services</b> <span class="muted small">${c.providers.filter(ready).length} of ${c.providers.length} ready</span></summary>
         <div class="cloud-list">${c.providers.map((p) => `<details class="cloud-row" data-provider="${p.id}" data-cloud-fold="${p.id}" ${this.cloudOpen?.has(p.id) ? "open" : ""}>
           <summary class="cloud-name"><b>${esc(p.name)}</b> <span class="cloud-kind ${kinds[p.key][1]}">${kinds[p.key][0]}</span> ${state(p)}</summary>
           <div class="cloud-body">
-            <div class="small muted">${esc(p.note)} ${p.signup && p.key !== "none" ? `<a href="${esc(p.signup)}">Get a key</a>` : ""}</div>
-            <div class="small muted">Models, in order: ${p.models.map(esc).join(", ")}</div>
+            ${p.custom ? this.customCloud(p) : `<div class="small muted">${esc(p.note)} ${p.signup && p.key !== "none" ? `<a href="${esc(p.signup)}">Get a key</a>` : ""}</div>
+            <div class="small muted">Models, in order: ${p.models.map(esc).join(", ")}</div>`}
           <div class="cloud-key">${p.key === "none" ? "" : `<input type="password" autocomplete="off" spellcheck="false"
-              placeholder="${p.has_key ? "Key saved: paste a new one to replace it" : p.id === "cloudflare" ? "ACCOUNT_ID:API_TOKEN" : "Paste your API key"}" data-key="${p.id}">
+              placeholder="${p.has_key ? "Key saved: paste a new one to replace it" : p.id === "cloudflare" ? "ACCOUNT_ID:API_TOKEN" : p.custom ? "Its API key, if it needs one" : "Paste your API key"}" data-key="${p.id}">
             <button class="btn small" data-key-save="${p.id}">Save</button>${p.has_key ? `<button class="btn small" data-key-clear="${p.id}">Remove</button>` : ""}`}
-            <button class="btn small" data-cloud-test="${p.id}" ${p.key === "none" || p.has_key ? "" : "disabled"}>Test</button></div>
+            <button class="btn small" data-cloud-test="${p.id}" ${ready(p) ? "" : "disabled"}>Test</button></div>
           <div class="small cloud-test" id="cloud-test-${p.id}"></div></div></details>`).join("")}</div>
         </details>
         <p class="muted small">Qwen Chat's, Qoder's and OpenCode's own unlimited free use is only for their own apps, so LocalTC
           can't use them. The order and each
           service's models can be changed in the settings file ([cloud] order, models).</p>
       </div>`;
+  },
+  // Your own service speaking the OpenAI chat-completions API: its address, its models and a name (the key below, kept
+  // with the others in the system's credential store).
+  customCloud(p) {
+    return `<div class="small muted">Any service that speaks the OpenAI chat-completions API: OpenAI, OpenRouter, Together,
+        DeepInfra, your company's gateway, or LM Studio, vLLM or llama.cpp's server on this PC or your network. Tried first.</div>
+      <div class="cloud-custom">
+        <label>Address<input type="text" id="cloud-custom-url" spellcheck="false" value="${esc(p.url || "")}" placeholder="https://api.openai.com/v1"></label>
+        <label>Models, first to last<input type="text" id="cloud-custom-models" spellcheck="false" value="${esc(p.models.join(", "))}" placeholder="gpt-4.1-mini, gpt-4.1"></label>
+        <label>Name<input type="text" id="cloud-custom-name" value="${esc(p.label || "")}" placeholder="Your own (OpenAI-compatible)"></label>
+        <button class="btn small" id="cloud-custom-save">Save</button>
+      </div>
+      <div class="small muted">The address up to and including the version (".../v1"). http:// only on this PC or your network.</div>`;
   },
   // Who speaks for ATC and the copilot: the LocalTC voice library (Kokoro on this PC, each region in its accent), with
   // an accent to hear, Piper standing in until it's downloaded; and the voices of the language the copilot talks in.
@@ -2198,32 +2183,71 @@ const Settings = {
         <div class="progress" id="p-voice" hidden><div></div></div>
       </div>`;
   },
-  // A yoke or joystick button found by pressing it: LocalTC reads the controllers from Windows (as during a flight,
-  // whichever window has focus), so Detect then press it. Written as MSFS names it, joystick:<device>:button:<n>.
-  joyPicker(id) {
-    return `<div class="joy-pick">
-      <button class="btn small" id="joy-detect-${id}">Detect</button>
-      <span class="muted small" id="joy-hint-${id}"></span></div>`;
+  // One box per key: clicked, it takes the next keyboard key or yoke/joystick button pressed (LocalTC reads the
+  // controllers from Windows as during a flight). A key replaces the button and a button the key. The radio's key
+  // also says which kind it is (the push-to-talk switch); joystick buttons as MSFS names them, joystick:<device>:button:<n>.
+  INPUTS: { radio: ["ptt_key", "ptt_joystick"], intercom: ["intercom_key", "intercom_joystick"], cabin: ["cabin_key", "cabin_joystick"],
+    readback: ["readback_key", "readback_joystick"], hush: ["hush_key", "hush_joystick"] },
+  inputLabel(role) {
+    const v = S.settings.settings.voice, [key, joy] = this.INPUTS[role];
+    if (role === "radio") return v.ptt === "joystick" ? joyLabel(v.ptt_joystick) : v.ptt === "enter" ? "none" : keyLabel(v.ptt_key);
+    return v[joy] ? joyLabel(v[joy]) : keyLabel(v[key]);
   },
-  bindJoy(id, input, key) {
-    const button = $(`#joy-detect-${id}`), hint = $(`#joy-hint-${id}`);
-    if (!button) return;
-    button.onclick = async (e) => {
+  inputBox(role, id, label) {
+    return `<div class="row"><span>${esc(label)}</span>
+      <button type="button" class="keycap keybind" id="${id}" title="Click, then press a key or a yoke or joystick button">${esc(this.inputLabel(role))}</button>
+      <span class="muted small" id="${id}-hint">Click it, then press a key or a yoke or joystick button.</span></div>`;
+  },
+  bindInput(role, id) {
+    const box = $(`#${id}`), hint = $(`#${id}-hint`);
+    if (!box) return;
+    const [key, joy] = this.INPUTS[role];
+    let listening = null;  // the capture under way: { stop }
+    const done = (text = "Click it, then press a key or a yoke or joystick button.") => {
+      if (!listening) return;
+      document.removeEventListener("keydown", listening.onKey, true);
+      listening = null;
+      box.classList.remove("listening");
+      box.textContent = this.inputLabel(role);
+      hint.textContent = text;
+    };
+    const take = async (changes, text) => {
+      try {
+        await api("settings", { settings: { voice: changes } });
+        Object.assign(S.settings.settings.voice, changes);
+        if (role === "radio") {
+          if (S.state.ptt) Object.assign(S.state.ptt, { mode: changes.ptt, key: changes.ptt_key ?? S.state.ptt.key, joystick: changes.ptt_joystick ?? S.state.ptt.joystick });
+          $("#help-ptt").textContent = this.inputLabel("radio");
+        }
+        if ($("#restart-bar")) $("#restart-bar").hidden = true;
+      } catch (err) { fail(err); }
+      done(text);
+    };
+    box.onclick = async (e) => {
       e.preventDefault();
-      hint.textContent = "Press the button now ...";
-      button.disabled = true;
+      if (listening) { done(); return; }
+      const me = {};
+      me.onKey = (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        if (ev.code === "Escape") { done(); return; }
+        const name = keyName(ev);
+        if (!name) { toast(`${ev.code} can't be a push-to-talk key`, true); return; }
+        take(role === "radio" ? { ptt: "keyboard", ptt_key: name } : { [key]: name, [joy]: "" });
+      };
+      listening = me;
+      box.classList.add("listening");
+      box.textContent = "press a key or button";
+      hint.textContent = "Esc cancels. Pick one the sim doesn't use (Right Ctrl, F13, Scroll Lock, a spare button ...).";
+      document.addEventListener("keydown", me.onKey, true);
       try {
         const r = await api("joystick/detect", {});
-        if (!r.button) {
-          const d = await api("joystick").catch(() => ({ devices: [] }));
-          hint.textContent = d.devices.length ? "Nothing pressed in 15 s: Detect, then press it." : "No controller connected.";
-        } else {
-          $(input).value = r.button;
-          await this.save("voice", key, r.button);
-          hint.textContent = `Got it: button ${r.number + 1} on ${r.device}.`;
-        }
-      } catch (err) { hint.textContent = ""; fail(err); }
-      button.disabled = false;
+        if (listening !== me) return;  // a key came first, or cancelled
+        if (!r.button) { done("Nothing pressed in 15 s: click it, then press a key or button."); return; }
+        take(role === "radio" ? { ptt: "joystick", ptt_joystick: r.button } : { [joy]: r.button, [key]: "" },
+          `Got it: button ${r.number + 1} on ${r.device}.`);
+      } catch (err) {
+        if (listening === me) done();
+      }
     };
   },
   bindCloud() {
@@ -2248,6 +2272,19 @@ const Settings = {
       this.cloudOpen[d.open ? "add" : "delete"](d.dataset.cloudFold);  // stays as it was when the card is drawn again
     }));
     const refresh = (c) => { S.cloud = c; this.render(); };
+    on("#cloud-custom-save", "click", async () => {
+      const url = $("#cloud-custom-url").value.trim(), name = $("#cloud-custom-name").value.trim();
+      const models = $("#cloud-custom-models").value.split(",").map((m) => m.trim()).filter(Boolean);
+      if (url && !models.length) { toast("Give at least one model", true); return; }
+      const problem = url && customUrlProblem(url);
+      if (problem) { toast(problem, true); return; }
+      try {
+        await api("settings", { settings: { cloud: { custom_url: url, custom_models: models, custom_name: name } } });
+        Object.assign(S.settings.settings.cloud, { custom_url: url, custom_models: models, custom_name: name });
+        refresh(await api("cloud"));
+        toast(url ? "Your service saved" : "Your service removed");
+      } catch (e) { fail(e); }
+    });
     $$("[data-key-save]").forEach((b) => (b.onclick = async () => {
       const id = b.dataset.keySave, key = $(`[data-key="${id}"]`).value.trim();
       if (!key) { toast("Paste the key first", true); return; }
@@ -2274,9 +2311,6 @@ const Settings = {
     const llmIds = new Set(cat.llm.map((o) => o.id));
     const extra = (m.ollama.installed || []).filter((n) => !llmIds.has(n) && !llmIds.has(n.replace(/:latest$/, "")));
     const llmCur = st.llm.enabled ? st.llm.model : "__off";
-    const crewNone = st.crew.llm === "off" || st.crew.mode === "off";  // the copilot without a model
-    const profileCur = m.catalog.profiles.find((p) => p.llm === st.llm.model && (p.whisper === st.voice.model || (st.voice.model === "auto" && p.whisper === m.whisper_model)) && p.voice === st.tts.voice);
-    const gpu = hw.gpu ? `${esc(hw.gpu)} (${hw.gpu_vram_gb} GB)` : "no NVIDIA GPU";
     const devOpts = (list, cur) => deviceOptions(list, cur, true);
     const note = (list, id) => esc(list.find((o) => o.id === id)?.note || "");
     const status = (kind) => {
@@ -2287,34 +2321,29 @@ const Settings = {
     };
     const missing = m.status.filter((s) => !s.installed).length;
     const sections = [
-      ["voice", "Voice & radio", "Your microphone and what you hear."],
-      ["atc", "ATC", "How the controllers work."],
-      ["crew", "Crew", "Your copilot, the cabin crew and the ground crew."],
-      ["traffic", "Traffic", "The other aircraft around you."],
+      ["app", "App", "Language, appearance, the simulator, updates and developer mode."],
+      ["account", "Account", "Your LocalTC account, the accounts and keys LocalTC reads from, and support."],
       ["models", "AI & models", "What listens, speaks and thinks, and how much your computer does."],
+      ["atc", "ATC", "How the controllers work."],
+      ["traffic", "Traffic", "The other aircraft around you."],
+      ["crew", "Crew", "Your copilot, the cabin crew and the ground crew."],
+      ["voice", "Voice & radio", "Your microphone and what you hear."],
     ];
-    this.section = this.section || (missing ? "models" : "voice");
+    this.section = this.section || (missing ? "models" : "app");
     $("#settings-body").innerHTML = `
       <div class="setnav">
         <div class="setnav-row">
-          <div class="seg" role="group" aria-label="Quick Settings">${sections.map(([id, name]) => `<button class="btn small" data-section-tab="${id}">${esc(name)}</button>`).join("")}</div>
+          <div class="seg" role="group" aria-label="Settings">${sections.map(([id, name]) => `<button class="btn small" data-section-tab="${id}">${esc(name)}</button>`).join("")}</div>
           <input id="s-find" type="search" placeholder="Find a setting" autocomplete="off" spellcheck="false">
         </div>
         <div class="muted small" id="s-section-about"></div>
       </div>
       <div class="muted pad" id="s-find-none" hidden>Nothing here matches.</div>
       <div class="card" data-section="models">
-        <h3>Performance</h3>
-        <div class="hw">This computer: ${hw.cpu_cores} CPU threads, ${hw.ram_gb} GB RAM, ${gpu}. Recommended: <b>${esc(cat.profiles.find((p) => p.id === m.recommended)?.label || m.recommended)}</b>.</div>
-        <div class="profiles">${cat.profiles.map((p) => `<button class="profile ${profileCur?.id === p.id ? "current" : ""}" data-profile="${p.id}">
-          <b>${esc(p.label)}</b>${p.id === m.recommended ? '<span class="rec">recommended</span>' : ""}<div class="small muted">${esc(p.description)}</div></button>`).join("")}</div>
-        ${componentsPart(m)}
-      </div>
-
-      <div class="card" data-section="models">
         <h3>Models</h3>
         <p class="muted small">Speech recognition and the voices. Bigger models hear better but answer more slowly. All run on
           this computer. The language models are in their own section, below.</p>
+        ${componentsPart(m)}
         <div class="row"><label>Speech recognition (Whisper)
           <select id="s-whisper"><option value="auto" ${st.voice.model === "auto" ? "selected" : ""}>Automatic (${esc(m.whisper_model)})</option>${opt(cat.whisper, st.voice.model)}</select>
           <span class="hint">${note(cat.whisper, st.voice.model === "auto" ? m.whisper_model : st.voice.model)}</span></label>
@@ -2342,60 +2371,22 @@ const Settings = {
           <select id="s-keepalive">${["0", "5m", "30m", "1h", "24h"].map((v) => `<option value="${v}" ${st.llm.keep_alive === v ? "selected" : ""}>${{ "0": "Unload it at once", "5m": "5 minutes", "30m": "30 minutes", "1h": "1 hour", "24h": "All day" }[v]}</option>`).join("")}</select>
           <span class="hint">During a flight it always stays loaded: a model that has to load mid-flight misses the call. <span>${esc(m.ollama.loaded || "")}</span></span></label></div>
         <p class="sub-h">ATC</p>
-        <div class="row llm-timing"><label>Wait for an answer
-          <input id="s-llm-timeout" type="number" min="1" max="60" step="0.5" value="${st.llm.timeout_s}"> s</label>
-          <label>Per call, all tries
-          <input id="s-llm-budget" type="number" min="1" max="120" step="0.5" value="${st.llm.budget_s}"> s</label>
-          <label>Second try when it missed
-          <input id="s-llm-patience" type="number" min="0" max="120" step="1" value="${st.llm.patience_s}"> s</label>
-          <span class="hint">How long ATC waits for the model before answering without it. Longer is more patient with
-            a busy PC (the app shows the controller thinking meanwhile); shorter answers sooner. On the CPU the first two are
-            doubled. The app tells you whenever the model runs out of time. From the next flight.</span></div>
         <label class="check-row"><input type="checkbox" id="s-beyond-facts" ${st.llm.beyond_facts ? "checked" : ""}> Let the model answer beyond the sim's data: its answers may use what it knows itself (a runway length, an airport's layout, what's usual), not only what the sim tells it. They can be wrong. It still never gives an instruction, and a clearance is still checked against the script</label>
 
         <p class="sub-h">Copilot</p>
-        <div class="row"><label>Its language model
-          <select id="s-crew-which">
-            <option value="cloud" ${!crewNone && st.cloud?.copilot !== false ? "selected" : ""}>The cloud model, when it's on (its own connection, never holding up ATC; the whole flight as context)</option>
-            <option value="local" ${!crewNone && st.cloud?.copilot === false ? "selected" : ""}>The model on this PC</option>
-            <option value="none" ${crewNone ? "selected" : ""}>None: the listed commands and common questions only</option></select>
-          <span class="hint">${crewNone ? "" : st.cloud?.enabled ? "The cloud language model is on." : 'The cloud language model is off (<a href="#cloud-card" class="jump">Cloud language model</a>): the copilot uses the model on this PC either way.'}</span></label></div>
-        <div ${crewNone ? "hidden" : ""}>
-        <label class="check-row"><input type="checkbox" id="s-crew-beyond" ${st.crew.beyond_facts ? "checked" : ""}> Let it answer beyond what it knows from the sim and ATC: its answers may use what a first officer would know (how a system works, what's usual). They can be wrong. Commands are still read back and checked</label>
-        <div class="row llm-timing"><label>Wait for an answer
-          <input id="s-crew-timeout" type="number" min="1" max="60" step="0.5" value="${st.crew.timeout_s}"> s</label>
-          <label>At most, on a busy PC
-          <input id="s-crew-patience" type="number" min="1" max="120" step="1" value="${st.crew.patience_s}"> s</label>
-          <span class="hint">How long the copilot waits for the model before "say again?". On the CPU only the first is doubled;
-            with the cloud, at least the cloud's own wait. From the next flight.</span></div>
-        </div>
+        <p class="muted small">The copilot uses the same language model as ATC: the cloud model when it's on (a connection of
+          its own, never holding up ATC), else the one on this PC. Its answers may use what a first officer would know
+          beyond the sim and ATC (how a system works, what's usual); commands are still read back and checked. How long it
+          and ATC wait for the model follows how quick it is on this PC.</p>
       </div>
       ${this.cloudCard(st)}
 
       <div class="card" data-section="voice">
         <h3>Push-to-talk</h3>
         <label class="check-row"><input type="checkbox" id="s-voice-on" ${st.voice.enabled ? "checked" : ""}> Talk to ATC with a microphone</label>
-        <div class="row">
-          <label>Push-to-talk switch<select id="s-ptt">
-            <option value="keyboard" ${st.voice.ptt === "keyboard" ? "selected" : ""}>A keyboard key (works while the sim has focus)</option>
-            <option value="joystick" ${st.voice.ptt === "joystick" ? "selected" : ""}>A yoke or joystick button (works while the sim has focus)</option>
-            <option value="enter" ${st.voice.ptt === "enter" ? "selected" : ""}>Only the headset button in this window</option></select></label>
-        </div>
-        <div class="row" id="ptt-key-row" ${st.voice.ptt === "keyboard" ? "" : "hidden"}>
-          <span>Key</span><span class="keycap" id="s-key">${esc(keyLabel(st.voice.ptt_key))}</span>
-          <button class="btn small" id="s-key-set">Change</button><span class="muted small" id="s-key-hint"></span>
-        </div>
-        <div class="row" id="ptt-joy-row" ${st.voice.ptt === "joystick" ? "" : "hidden"}>
-          <label>Button<input id="s-joy" value="${esc(st.voice.ptt_joystick)}" placeholder="joystick:0:button:3"></label>
-          ${this.joyPicker("ptt")}
-        </div>
-        <div class="row">
-          <span>Readback key</span><span class="keycap" id="s-rb-key">${esc(keyLabel(st.voice.readback_key))}</span>
-          <button class="btn small" id="s-rb-key-set">Change</button><button class="btn small" id="s-rb-key-clear">None</button>
-          <span class="muted small" id="s-rb-key-hint"></span>
-        </div>
-        <div class="row"><label>Or a yoke or joystick button<input id="s-rb-joy" value="${esc(st.voice.readback_joystick)}" placeholder="joystick:0:button:6"></label>
-          ${this.joyPicker("rb")}</div>
+        ${this.inputBox("radio", "s-key", "Transmit key")}
+        ${this.inputBox("readback", "s-rb-key", "Readback key")}
+        <div class="row"><button class="btn small" id="s-rb-key-clear">No readback key</button></div>
         <span class="hint">Pressed, the readback owed goes out on the radio as if typed, as the Readback button on the ATC tab and the Live Map.</span>
         <div class="row"><label>Microphone<select id="s-mic">${devOpts(S.devices.inputs || [], st.voice.input_device)}</select></label></div>
       </div>
@@ -2403,15 +2394,6 @@ const Settings = {
       <div class="card" data-section="voice">
         <h3>ATC voice</h3>
         <div class="row"><label>Speakers or headset<select id="s-out">${devOpts(S.devices.outputs || [], st.tts.output_device)}</select></label></div>
-        <div class="row">
-          <div><button type="button" class="btn small" id="s-open-mixer" title="The volume of ATC, the ATIS, other flights, the copilot and the radio's clicks, and your microphone">Mixer &hellip;</button></div>
-          <label>Speed <input type="range" id="s-rate" min="0.8" max="1.5" step="0.05" value="${st.tts.rate}"></label>
-          <label>Static <input type="range" id="s-static" min="0" max="1" step="0.05" value="${st.tts.static}"></label>
-        </div>
-        <label class="check-row"><input type="checkbox" id="s-effect" ${st.tts.radio_effect ? "checked" : ""}> Radio effect (band-pass, compression, squelch)</label>
-        <label class="check-row"><input type="checkbox" id="s-atis" ${st.tts.atis ? "checked" : ""}> Read the ATIS aloud while it's tuned</label>
-        <label class="check-row"><input type="checkbox" id="s-cpvoice" ${st.tts.copilot ? "checked" : ""}> Speak the copilot's calls too</label>
-        <label class="check-row"><input type="checkbox" id="s-replay" ${st.ui.replay_audio ? "checked" : ""}> Play buttons on the radio log: everyone as you heard them (ATC, the ATIS, the copilot, the cabin crew, the ramp), you as the microphone took it (here, on the phone and on the website's Flight Tracker; the last 80, in memory only)</label>
       </div>
 
       <div class="card" data-section="crew">
@@ -2426,19 +2408,9 @@ const Settings = {
           <label class="toggle" title="Intercom copilot on or off"><input type="checkbox" id="s-crew" ${st.crew.enabled ? "checked" : ""}><span></span></label>
         </div>
         <div id="crew-opts" class="${st.crew.enabled ? "" : "off"}">
-        <div class="row">
-          <span>Intercom key</span><span class="keycap" id="s-ic-key">${esc(keyLabel(st.voice.intercom_key))}</span>
-          <button class="btn small" id="s-ic-key-set">Change</button><span class="muted small" id="s-ic-key-hint"></span>
-        </div>
-        <div class="row"><label>Or a yoke or joystick button<input id="s-ic-joy" value="${esc(st.voice.intercom_joystick)}" placeholder="joystick:0:button:4"></label>
-          ${this.joyPicker("ic")}</div>
-        <div class="row">
-          <span>Copilot quiet key</span><span class="keycap" id="s-hush-key">${esc(keyLabel(st.voice.hush_key))}</span>
-          <button class="btn small" id="s-hush-key-set">Change</button><button class="btn small" id="s-hush-key-clear">None</button>
-          <span class="muted small" id="s-hush-key-hint"></span>
-        </div>
-        <div class="row"><label>Or a yoke or joystick button<input id="s-hush-joy" value="${esc(st.voice.hush_joystick)}" placeholder="joystick:0:button:7"></label>
-          ${this.joyPicker("hush")}</div>
+        ${this.inputBox("intercom", "s-ic-key", "Intercom key")}
+        ${this.inputBox("hush", "s-hush-key", "Copilot quiet key")}
+        <div class="row"><button class="btn small" id="s-hush-key-clear">No quiet key</button></div>
         <span class="hint">Held, the copilot is silent: for talking on VATSIM or IVAO, which it can't hear, over its words.</span>
         ${personalityRow(S.settings.personalities, st.crew.personality)}
         <div class="row" id="crew-voice-row" ${(st.crew.personality || "neutral") === "neutral" ? "" : "hidden"}>
@@ -2450,9 +2422,11 @@ const Settings = {
           <option value="quiet" ${st.crew.verbosity === "quiet" ? "selected" : ""}>Quiet: only what's safety (config, gear, not cleared to land, speed)</option>
           <option value="standard" ${st.crew.verbosity === "standard" ? "selected" : ""}>Standard: callouts, ATC relays and reminders</option>
           <option value="chatty" ${st.crew.verbosity === "chatty" ? "selected" : ""}>Chatty: also status updates and small talk (never below 10,000 ft)</option></select></label></div>
+        <label class="check-row"><input type="checkbox" id="s-crew-first" ${st.crew.talks_first !== false ? "checked" : ""}> Talks to you first: the greeting, reminders, what it heard, offers. Off: it only answers you</label>
+        <label class="check-row"><input type="checkbox" id="s-crew-checklists" ${st.crew.checklists !== "off" ? "checked" : ""}> Checklists: offered when each is due. Off: only when you ask for one</label>
+        <label class="check-row"><input type="checkbox" id="s-crew-callouts" ${st.crew.callouts !== false ? "checked" : ""}> Callouts: "eighty knots", "rotate", "positive rate", "minimums" and the rest</label>
+        <span class="hint">Warnings (gear, flaps, speed, "not cleared to land") are always said.</span>
         <label class="check-row"><input type="checkbox" id="s-crew-hands" ${st.crew.hands === "pm" ? "checked" : ""}> Let it work the aircraft's controls: its own side by itself (the radios in standby, the transponder, the altimeter, lights, gear and flaps after takeoff, the altitude and heading ATC gives). Off: it says what's due and does only what you ask it to</label>
-        <label class="check-row"><input type="checkbox" id="s-crew-checklists" ${st.crew.checklists !== "off" ? "checked" : ""}> Checklists: it offers each one when it's due. Off: never (only when you ask for one); everything else it says stays, the online network's frequencies too</label>
-        <label class="check-row"><input type="checkbox" id="s-crew-repeat" ${st.crew.repeat_atc ? "checked" : ""}> Chatty only: it says the key part of each ATC instruction back to you before your readback ("Descend and maintain 8,000"), unless you read it back first</label>
         <span class="hint">Your side (parking brake, engines, the autopilot, flaps for takeoff and landing) it never touches: it tells you when something's missed. Say "quiet please" or "keep me posted" to change how much it talks mid-flight.</span>
 
         </div>
@@ -2468,12 +2442,7 @@ const Settings = {
           <label class="toggle" title="Cabin crew on or off"><input type="checkbox" id="s-cabin" ${st.cabin.enabled ? "checked" : ""}><span></span></label>
         </div>
         <div id="cabin-opts" class="${st.cabin.enabled ? "" : "off"}">
-        <div class="row">
-          <span>Cabin key</span><span class="keycap" id="s-cab-key">${esc(keyLabel(st.voice.cabin_key))}</span>
-          <button class="btn small" id="s-cab-key-set">Change</button><span class="muted small" id="s-cab-key-hint"></span>
-        </div>
-        <div class="row"><label>Or a yoke or joystick button<input id="s-cab-joy" value="${esc(st.voice.cabin_joystick)}" placeholder="joystick:0:button:5"></label>
-          ${this.joyPicker("cab")}</div>
+        ${this.inputBox("cabin", "s-cab-key", "Cabin key")}
         <div class="row"><label>Who leads the cabin<select id="s-cabin-crew">
           <option value="auto" ${(st.cabin.crew || "auto") === "auto" ? "selected" : ""}>A different one each flight</option>
           ${(S.settings.cabin_crew || []).map((p) =>  // (translate="no": put together here, its manner in the language)
@@ -2484,7 +2453,6 @@ const Settings = {
           .map(([v, t]) => `<option value="${v}" ${(st.cabin.incidents || "off") === v ? "selected" : ""}>${t}</option>`).join("")}</select></label></div>
         <span class="hint" ${this.hasCloud(st) ? "hidden" : ""}>Needs a cloud language model. Without one, they use the script's words.</span>
         <span class="hint">Their name and accent follow the airline: on Lufthansa a German crew, on Air France a French one, each announcing in the airline's languages, then in yours (the copilot's language). To you they always talk in yours.</span>
-        <div class="row"><label>Your name, for the welcome<input id="s-cabin-captain" value="${esc(st.cabin.captain || "")}" placeholder="Reyes" autocomplete="off" spellcheck="false"></label></div>
         <label class="check-row"><input type="checkbox" id="s-cabin-announcements" ${st.cabin.announcements ? "checked" : ""}> Announcements: boarding, the welcome, the seatbelt sign, the descent and the arrival</label>
         <label class="check-row"><input type="checkbox" id="s-cabin-safety" ${st.cabin.safety_demo ? "checked" : ""}> Safety demonstration during the taxi out, with this aircraft's exits</label>
         <label class="check-row"><input type="checkbox" id="s-cabin-service" ${st.cabin.service ? "checked" : ""}> Food and drink: a call to the flight deck first, then the trolley</label>
@@ -2492,8 +2460,6 @@ const Settings = {
         <label class="check-row"><input type="checkbox" id="s-cabin-chime" ${st.cabin.chime ? "checked" : ""}> Cabin chime: before an announcement, and when the seatbelt sign changes</label>
         <label class="check-row"><input type="checkbox" id="s-cabin-music" ${st.cabin.boarding_music ? "checked" : ""}> Boarding music: quietly in the cabin while people get on and off</label>
         <span class="hint" translate="no">Music: "Airport Lounge", "Lobby Time", "Bossa Antigua", "Smooth Lovin", "Easy Lemon", Kevin MacLeod (incompetech.com), licensed under Creative Commons: By Attribution 3.0. Chime: "Airplane Chime Sound Effect" by Sharelk (CC0).</span>
-        <label class="check-row"><input type="checkbox" id="s-cabin-log" ${st.cabin.show_log !== false ? "checked" : ""}> Show their words in the radio log</label>
-        <label class="check-row"><input type="checkbox" id="s-cabin-english" ${st.cabin.english_too ? "checked" : ""}> Announcements in English too: a crew whose language isn't English repeats each one in English</label>
         </div>
       </div>
 
@@ -2502,7 +2468,8 @@ const Settings = {
         <div class="master-row">
           <div><b>Ground crew</b><div class="muted small">The turnaround and the push by voice, with no menus: on the ramp
             frequency, or on the intercom starting with "ramp": "catering, fuel and a GPU please", "what's still outstanding?",
-            "cancel catering", "pushback, nose left". The cabin crew look after boarding and deboarding.</div></div>
+            "cancel catering", "pushback, nose left". The cabin crew look after boarding and deboarding. MSFS only for now:
+            with X-Plane there's no ground crew yet.</div></div>
           <label class="toggle" title="Ground crew on or off"><input type="checkbox" id="s-ground" ${st.ground.enabled ? "checked" : ""}><span></span></label>
         </div>
         <div id="ground-opts" class="${st.ground.enabled ? "" : "off"}">
@@ -2517,17 +2484,13 @@ const Settings = {
         <span class="hint" ${this.hasCloud(st) ? "hidden" : ""}>Needs a cloud language model. Without one, they understand the grammar's phrases only.</span>
         <div class="row"><label>Turnaround schedule<select id="s-turn-mode">${[
           ["off", "Off"], ["advisory", "Times and reminders only"], ["realistic", "Realistic: services keep to their slots"]]
-          .map(([v, t]) => `<option value="${v}" ${(st.turnaround?.mode || "realistic") === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
-          <label>Airline turnaround profile<select id="s-turn-profile">${[
-          ["auto", "From the airline"], ["full_service", "Full service"], ["low_cost", "Low cost"], ["regional", "Regional"], ["cargo", "Cargo"]]
-          .map(([v, t]) => `<option value="${v}" ${(st.turnaround?.profile || "auto") === v ? "selected" : ""}>${t}</option>`).join("")}</select></label></div>
+          .map(([v, t]) => `<option value="${v}" ${(st.turnaround?.mode || "realistic") === v ? "selected" : ""}>${t}</option>`).join("")}</select></label></div>
         <label class="check-row"><input type="checkbox" id="s-ground-clearance" ${st.ground.wait_for_clearance ? "checked" : ""}> Hold the push until ATC has cleared it</label>
         </div>
       </div>
 
       <div class="card" data-section="atc">
         <h3>ATC</h3>
-        <label class="check-row"><input type="checkbox" id="s-unscripted" ${st.atc.unscripted ? "checked" : ""}> Unscripted moments: traffic calls, altitude checks, "how do you read"</label>
         <label class="check-row"><input type="checkbox" id="s-strict" ${st.atc.strict_callsign ? "checked" : ""}> Readbacks must include the callsign</label>
         <label class="check-row"><input type="checkbox" id="s-fpln-rwy" ${st.atc.enforce_fpln_runways ? "checked" : ""}> Enforce FPLN runway assignments: ATC gives the flight plan's departure and arrival runways. Off: the runways in use, from the ATIS</label>
         <label class="check-row"><input type="checkbox" id="s-real-gates" ${st.atc.real_gates !== false ? "checked" : ""}> Real gate names: gates as the airport numbers them (E9, not the scenery's 88), and international flights to international gates. Downloaded from OpenStreetMap and kept; off: the scenery's names</label>
@@ -2541,37 +2504,23 @@ const Settings = {
             where it's from and how old it is. Takes effect on the next flight.</span></label></div>
         <label class="check-row"><input type="checkbox" id="s-online" ${st.atc.online_integration ? "checked" : ""}> VATSIM/IVAO controller integration: on the ATC tab you choose Only LocalTC, VATSIM hybrid or IVAO hybrid for each flight. With a network, its controllers on your route are looked up each minute, the copilot tells you when one covers your airspace and the frequency to set on COM1, and LocalTC's ATC stays quiet while you're on theirs. Where nobody covers you, LocalTC's ATC takes over again. The choice can be changed in flight too, and applies at once</label>
         <div class="hint small muted">On VATSIM, who works which sector comes from the VATGlasses data project (<a href="https://github.com/vatglasses-project/vatglasses-data" target="_blank" rel="noopener">github.com/vatglasses-project/vatglasses-data</a>, CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.</div>
-        <label class="check-row"><input type="checkbox" id="s-range" ${st.atc.radio_range ? "checked" : ""}> Radio range: an airport's frequencies work only near it (tower 20-60 nm, ground a few miles)</label>
-        <label class="check-row"><input type="checkbox" id="s-personalities" ${st.atc.personalities !== false ? "checked" : ""}> Controllers with personalities: each station has its own controller (calm, formal, friendly, strict, hurried, dry or conversational), the same through a flight (a new shift after a break of 5 hours or more), in their greetings, acknowledgements, corrections, pace, and the language model's wording. Never in the instructions themselves</label>
-        <label class="check-row"><input type="checkbox" id="s-humanize" ${st.atc.humanize !== false ? "checked" : ""}> Natural speech: controllers and the other pilots now and then say "uh" as people do (more from a conversational controller, hardly any from a strict one or on a busy frequency). Only in what's said, never inside a number or in anything urgent</label>
-        <label class="check-row"><input type="checkbox" id="s-callsign-check" ${st.atc.callsign_check ? "checked" : ""}> Callsign check: another flight's callsign gets "say again your callsign"</label>
         <label class="check-row"><input type="checkbox" id="s-taxi-ribbon" ${st.atc.taxi_guide ? "checked" : ""}> Taxi guidance: green arrows on the ground along the route ground gave you, a red stop bar short of a runway you aren't cleared onto or across. LocalTC puts its arrows in the sim's Community folder when you turn this on; they show from the sim's next start</label>
-        <label class="check-row"><input type="checkbox" id="s-auto-stop" ${st.session.auto_stop_at_gate ? "checked" : ""}> Stop the flight at the gate: once parked at a gate or stand at the destination and the batteries are switched off (BAT 1 and 2), the flight ends as if you pressed Stop</label>
         <label class="check-row"><input type="checkbox" id="s-sim-panel" ${st.ui.sim_panel !== false ? "checked" : ""}> LocalTC button on the sim's toolbar: the radio log and the radios in a window inside the sim, for VR. Its package goes in the sim's Community folder; the button shows from the sim's next start, with LocalTC running</label>
-        <div class="row"><label>Phraseology
-          <select id="s-phraseology">${[["auto", "By region: FAA in the US and Canada, ICAO elsewhere"], ["faa", "FAA everywhere"], ["icao", "ICAO everywhere"]]
-            .map(([v, t]) => `<option value="${v}" ${st.atc.phraseology === v ? "selected" : ""}>${t}</option>`).join("")}</select>
-          <span class="hint">ICAO says "QNH 1013", "decimal", "taxi to holding point", "climb to FL120"; FAA says "altimeter 29.92", "point", "hold short", "climb and maintain".</span></label></div>
-        <div class="row"><label>ATC's language
-          <select id="s-atc-language">${[["auto", "Yours: the copilot's language, else the window's"], ["en", "English only"],
-            ...Language.list().filter((l) => l.code !== "en").map((l) => [l.code, l.native])]
-            .map(([v, t]) => `<option value="${v}" ${(st.atc.language || "auto") === v ? "selected" : ""}>${t}</option>`).join("")}</select>
-          <span class="hint">Call ATC in your language and they answer in it: the controllers, the copilot's radio calls and the ramp. Your readbacks in it are checked like English ones. Call in English and it's English again.</span></label></div>
       </div>
 
       <div class="card" data-section="traffic">
         <h3>Traffic</h3>
-        <div class="master-row"><div><b>LocalTC's traffic</b> <span class="exp-badge">EXPERIMENTAL</span>
+        <div class="master-row"><div><b>LocalTC's traffic</b> <span class="exp-badge">EXPERIMENTAL</span> <span class="exp-badge">MSFS ONLY</span>
           <div class="muted small">On: the real flights around you (live from free ADS-B sources) fly in the sim with their own
             airline's FSLTL model, the gates fill with the airlines that fly there, as busy as the airport is at that hour, and
             ATC controls them: sent around or held short when you have the runway, stopped to give way to you on the ground,
             and the gate you're given kept clear. <b>Turn MSFS's own air traffic and parked aircraft off</b>
-            (Options &gt; General &gt; Traffic) or both are there. Off: MSFS's traffic as it is.
+            (Options &gt; General &gt; Traffic) or both are there. Off: MSFS's traffic as it is. With X-Plane this does
+            nothing: ATC works with X-Plane's own traffic, or a traffic plugin's.
             <span id="traffic-status">${trafficStatus(S.state.traffic_control)}</span></div></div>
           <label class="toggle" title="LocalTC's traffic on or off"><input type="checkbox" id="s-traffic" ${st.traffic?.enabled ? "checked" : ""}><span></span></label>
         </div>
         <div id="traffic-opts" class="${st.traffic?.enabled ? "" : "off"}">
-          <label class="check-row"><input type="checkbox" id="s-traffic-atc" ${st.traffic?.atc_control !== false ? "checked" : ""}> ATC controls them: sent around or held short when you have the runway, stopped to give way to you on the ground</label>
           ${(() => {
             const t = st.traffic || {};
             const fill = t.parked === false ? "none" : t.parked_fill === "fixed" ? "fixed" : "auto";
@@ -2583,31 +2532,31 @@ const Settings = {
               <label>Up to<select id="s-traffic-max-parked">${pick(t.max_parked ?? 12, [5, 12, 20, 30, 40, 60, 80])}</select></label></div>
             <div class="row"><label>Parked airliners at the gates<select id="s-traffic-gates">${[["auto", "Auto: as busy as the airport is at that hour, never every gate"],
               ["fixed", "Fixed: always the most below"], ["none", "None: the real aircraft only"]].map(([v, label]) =>
-              `<option value="${v}" ${v === (t.gates || "none") ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+              `<option value="${v}" ${v === (t.gates || "auto") ? "selected" : ""}>${label}</option>`).join("")}</select></label>
               <label>Up to<select id="s-traffic-max-gates">${pick(t.max_gates ?? 12, [5, 12, 20, 30, 40, 60, 80])}</select></label></div>
             <span class="hint">Auto goes by the airport's size, the local time there (busy mornings and evenings, a quiet night) and how busy the live traffic shows it today.</span>
             <span class="hint">At the gates, Auto counts the real aircraft already there and always leaves a quarter of the gates free for the arrivals and you.</span>
             <span class="hint">LocalTC manages the real aircraft itself: how many by the sim's frame rate, and which by where you are, with arrivals, departures and the gates all kept in. Static aircraft cost frames too: fewer if it suffers. From the next flight.</span>
-            <label class="check-row"><input type="checkbox" id="s-traffic-jetways" ${t.ai_jetways !== false ? "checked" : ""}> Jetways to the parked airliners at the gates (MSFS 2024): the sim parks them, so it picks their gates</label>
+            <div class="row"><label>Today's real departures, replayed<select id="s-traffic-replay">${[["auto", "Auto: where the live feed has nobody moving on the ground"],
+              ["on", "On: at every airport"], ["off", "Off"]].map(([v, label]) =>
+              `<option value="${v}" ${v === (t.replay_departures || "auto") ? "selected" : ""}>${label}</option>`).join("")}</select></label></div>
+            <span class="hint">Most airports' receivers don't hear the aircraft on the ground, so nothing pushes back or taxis out there. There, the flights that really left the airport today come back 75 minutes later: at a gate 45 minutes before their push, with their own callsign, aircraft, livery and destination, then pushed back, taxied and flown out on their real track. From OpenSky and the live feed, no account.</span>
             <label class="check-row"><input type="checkbox" id="s-traffic-vehicles" ${t.ground_vehicles ? "checked" : ""}> Ground vehicles: ops cars, tugs, buses and trucks driving about the airport you're at; one crossing a runway asks the tower first (MSFS 2024)</label>`;
           })()}
         </div>
-        <label class="check-row"><input type="checkbox" id="s-traffic-rwy" ${st.atc.traffic_runways !== false ? "checked" : ""}> Runways in use follow the sim's traffic: the way its AI aircraft take off and land, when the wind allows (fewer head-on finals and go-arounds). Off: by the wind alone</label>
-        <label class="check-row"><input type="checkbox" id="s-chatter" ${st.atc.chatter ? "checked" : ""}> Other traffic on the frequency: other flights cleared and reading back now and then</label>
       </div>
 
       <div class="savebar"><span class="muted small" title="${esc(S.settings.path)}">Changes save as you make them.</span><span class="small green" id="saved-note"></span>
         <span id="restart-bar" hidden><button class="btn small primary" id="s-restart">Restart flight to apply</button></span></div>`;
-    // Everything that isn't about flying: in Settings (the gear), not Quick Settings.
-    $("#settings-more").innerHTML = `
-      <div class="card" id="s-language-card">
+    // What isn't about flying (it was the gear's dialog): the same tab, sections of their own, before the save bar.
+    $("#settings-body .savebar").insertAdjacentHTML("beforebegin", `
+      <div class="card" id="s-language-card" data-section="app">
         <h3>Language</h3>
         ${Language.picker("s")}
       </div>
 
-      <div class="card" id="s-data-keys"></div>
 
-      <div class="card">
+      <div class="card" data-section="account">
         <h3>Third party</h3>
         <p class="muted small">Accounts LocalTC reads flight plans from. Nothing is sent anywhere else.</p>
         <div class="row"><label>SimBrief username or Pilot ID<input id="s-simbrief" value="${esc(st.ui.simbrief_user)}"
@@ -2619,21 +2568,22 @@ const Settings = {
           <b>File Plan</b> gives ATC your plan whenever you have it, the flight going on.</span></label>
       </div>
 
-      <div class="card">
+      <div class="card" data-section="app">
         <h3>Appearance</h3>
         <div class="row theme-row">${THEMES.map(([v, label]) => `<button type="button" class="theme-pick${(st.ui.theme || "radio") === v ? " on" : ""}" data-theme-pick="${v}" title="${label}">
           <span class="swatch sw-${v}"><i></i><i></i><i></i></span><span>${label}</span></button>`).join("")}</div>
       </div>
 
-      <div class="card">
+      <div class="card" data-section="app">
         <h3>Sim</h3>
-        <div class="row"><label>Connect to<select id="s-source"><option value="live" ${st.ui.source === "live" ? "selected" : ""}>MSFS (live)</option>
+        <div class="row"><label>Connect to<select id="s-source"><option value="live" ${st.ui.source === "live" ? "selected" : ""}>A simulator (live)</option>
           <option value="replay" ${st.ui.source === "replay" ? "selected" : ""}>A recorded flight (replay, for development)</option></select></label></div>
-        <span class="hint" ${st.ui.source === "replay" ? "hidden" : ""}>MSFS 2020 or 2024: LocalTC finds the one running and connects to it, with nothing to set.</span>
+        <div class="row" ${st.ui.source === "replay" ? "hidden" : ""}><label>Simulator<select id="s-sim">${[["auto", "Whichever is running"], ["msfs", "MSFS 2020 or 2024"], ["xplane", "X-Plane 12"]]
+          .map(([v, label]) => `<option value="${v}" ${(st.live.sim || "auto") === v ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+          <label style="flex:0 1 160px" ${(st.live.sim || "auto") === "msfs" ? "hidden" : ""}>X-Plane web API port<input id="s-xp-port" type="number" min="1" max="65535" value="${st.live.xplane_port || 8086}"></label></div>
+        <span class="hint" ${st.ui.source === "replay" ? "hidden" : ""}>LocalTC finds the simulator running and connects to it. X-Plane 12.1.4 or later: its web API is on by default (if it's been turned off: X-Plane's Settings, Network, allow incoming connections). While connected, LocalTC keeps X-Plane's own ATC from retuning your radios.</span>
         <div class="row" ${st.ui.source === "replay" ? "" : "hidden"}><label>Recording<input id="s-replay" value="${esc(st.replay.path)}"></label>
           <label style="flex:0 1 100px">Speed<input id="s-replay-speed" type="number" step="0.5" min="0" value="${st.replay.speed}"></label></div>
-        <label class="check-row" ${st.ui.source === "replay" ? "hidden" : ""}><input type="checkbox" id="s-sc-builtin" ${(st.live.connection || "builtin") === "builtin" ? "checked" : ""}> Built-in SimConnect: nothing to install</label>
-        <span class="hint" ${st.ui.source === "replay" ? "hidden" : ""}>Off: through the MSFS SDK's SimConnect.dll instead (installed with the SDK). From the next flight.</span>
         <label class="check-row"><input type="checkbox" id="s-tiles" ${st.ui.map_tiles ? "checked" : ""}> Map background from OpenStreetMap (needs the internet)</label>
         <div class="row"><label>Keep LocalTC above other windows<select id="s-on-top">${[["off", "Never"], ["flying", "While flying (above the sim)"], ["always", "Always"]]
           .map(([v, label]) => `<option value="${v}" ${st.ui.on_top === v ? "selected" : ""}>${label}</option>`).join("")}</select></label></div>
@@ -2642,11 +2592,11 @@ const Settings = {
         <span class="hint">While you fly: your route, the phase and the frequency you're on, with a button to localtc.tech. Needs the Discord app open on this PC.</span>
       </div>
 
-      <div class="card" id="s-account-card"></div>
+      <div class="card" id="s-account-card" data-section="account"></div>
 
-      <div class="card" id="s-update-card"></div>
+      <div class="card" id="s-update-card" data-section="app"></div>
 
-      <div class="card" id="s-support-card">
+      <div class="card" id="s-support-card" data-section="account">
         <h3>Support &amp; feedback</h3>
         <div class="row"><a class="btn small discord-btn" href="https://discord.gg/fDKfMxfC9a" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M19.3 5.4A16.6 16.6 0 0 0 15.2 4l-.5 1a15.4 15.4 0 0 0-5.4 0l-.5-1a16.6 16.6 0 0 0-4.1 1.4C2.1 9.3 1.4 13.1 1.7 16.8a16.7 16.7 0 0 0 5 2.6l1.1-1.7a10.8 10.8 0 0 1-1.7-.8l.4-.3a11.9 11.9 0 0 0 11 0l.4.3c-.5.3-1.1.6-1.7.8l1.1 1.7a16.6 16.6 0 0 0 5-2.6c.4-4.3-.7-8-3-11.4ZM8.5 14.5c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2Zm7 0c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2Z"/></svg> Join the Discord</a>
           <span class="muted small">Ask other pilots, share flights, hear about new versions first.</span></div>
@@ -2658,12 +2608,13 @@ const Settings = {
         <textarea id="sup-msg" rows="4" maxlength="8000" placeholder="What happened (the airport, what ATC said), or what would make LocalTC better?"></textarea>
         <label class="sup-files">Attach anything: a session export, logs, screenshots (up to 5 files, 25 MB) <input type="file" id="sup-files" multiple></label>
         <div class="row" style="margin-top:8px"><button class="btn small primary" id="sup-send">Send</button><span class="small" id="sup-note"></span></div>
-        <p class="muted small">For a problem in a flight, turn on Developer mode below and fly it again: Export session makes a zip that shows exactly what happened. Attach it here.</p>
+        <p class="muted small">For a problem in a flight, turn on Developer mode (Settings &rarr; App) and fly it again: Export session makes a zip that shows exactly what happened. Attach it here.</p>
       </div>
 
-      <div class="card">
+      <div class="card" data-section="app">
         <h3>Developer mode</h3>
         <label class="check-row"><input type="checkbox" id="s-dev" ${st.ui.dev_mode ? "checked" : ""}> Record every flight with its audio, and show Mark and Export session</label>
+        <label class="check-row"><input type="checkbox" id="s-map-mark" ${st.ui.map_mark !== false ? "checked" : ""} ${st.ui.dev_mode ? "" : "disabled"}> The Mark box on the Live Map too</label>
         <p class="muted small">A session export is a zip of a flight's recording, the log files, your settings and the flight plan: everything needed to replay the flight exactly and see why ATC did what it did.</p>
         <div class="row"><button class="btn small" data-open="recordings">Open recordings</button><button class="btn small" data-open="logs">Open logs</button>
           <button class="btn small" data-open="data">Open data folder</button></div>
@@ -2671,7 +2622,7 @@ const Settings = {
         ${st.ui.dev_mode ? `<div class="row"><button class="btn small" id="s-setup-again">Show the setup guide</button>
           <span class="muted small">As a new install opens with it. Your settings are what it shows, and change only as you change them in it.</span></div>` : ""}
       </div>
-      <div class="savebar"><span class="muted small">Changes save as you make them.</span></div>`;
+    `);
     this.wire();
     this.wireSections(sections);
     this.jobs(S.state.jobs || {});
@@ -2747,47 +2698,24 @@ const Settings = {
     });
     $$("[data-install]").forEach((b) => (b.onclick = () => api("models/install", { kinds: [b.dataset.install] }).catch(fail)));
     on("#s-install-all", "click", () => api("models/install", { kinds: S.models.status.filter((s) => !s.installed).map((s) => s.kind) }).catch(fail));
-    $$("[data-profile]").forEach((b) => (b.onclick = async () => {
-      try { await api("models/profile", { profile: b.dataset.profile }); S.settings = await api("settings"); this.refreshModels(); toast(`${b.dataset.profile} profile`); } catch (e) { fail(e); }
-    }));
     on("#s-voice-on", "change", (e) => this.save("voice", "enabled", e.target.checked));
-    on("#s-ptt", "change", async () => { await this.save("voice", "ptt", val("#s-ptt")); this.render(); });
-    on("#s-joy", "change", () => this.save("voice", "ptt_joystick", val("#s-joy").trim()));
-    on("#s-key-set", "click", () => this.captureKey());
-    on("#s-ic-key-set", "click", () => this.captureKey("intercom_key", "#s-ic-key", "#s-ic-key-hint"));
-    on("#s-ic-joy", "change", () => this.save("voice", "intercom_joystick", val("#s-ic-joy").trim()));
-    on("#s-cab-key-set", "click", () => this.captureKey("cabin_key", "#s-cab-key", "#s-cab-key-hint"));
-    on("#s-cab-joy", "change", () => this.save("voice", "cabin_joystick", val("#s-cab-joy").trim()));
-    this.bindJoy("cab", "#s-cab-joy", "cabin_joystick");
-    for (const [id, key, joy] of [["rb", "readback_key", "readback_joystick"], ["hush", "hush_key", "hush_joystick"]]) {
-      on(`#s-${id}-key-set`, "click", () => this.captureKey(key, `#s-${id}-key`, `#s-${id}-key-hint`));
-      on(`#s-${id}-key-clear`, "click", async () => { if (await this.save("voice", key, "")) $(`#s-${id}-key`).textContent = keyLabel(""); });
-      on(`#s-${id}-joy`, "change", () => this.save("voice", joy, val(`#s-${id}-joy`).trim()));
-      this.bindJoy(id, `#s-${id}-joy`, joy);
-    }
-    this.bindJoy("ptt", "#s-joy", "ptt_joystick");
-    this.bindJoy("ic", "#s-ic-joy", "intercom_joystick");
-    on("#s-crew", "change", (e) => { this.save("crew", "enabled", e.target.checked); $("#crew-opts")?.classList.toggle("off", !e.target.checked); });
-    on("#s-crew-which", "change", async () => {
-      const v = val("#s-crew-which"), crew = S.settings.settings.crew;
-      if (v === "none") await this.save("crew", "llm", "off");
-      else {
-        if (crew.llm === "off") await this.save("crew", "llm", "full");
-        if (crew.mode === "off") await this.save("crew", "mode", "llm");
-        await this.save("cloud", "copilot", v === "cloud");
-      }
-      this.render();
-    });
-    on("#s-crew-beyond", "change", (e) => this.save("crew", "beyond_facts", e.target.checked));
-    for (const [id, key, low, high] of [["#s-crew-timeout", "timeout_s", 1, 60], ["#s-crew-patience", "patience_s", 1, 120]])
-      on(id, "change", () => {
-        const value = Number(val(id));
-        if (!Number.isFinite(value) || value < low || value > high) { toast(`Between ${low} and ${high} seconds`, true); return; }
-        this.save("crew", key, value);
+    this.bindInput("radio", "s-key");
+    this.bindInput("intercom", "s-ic-key");
+    this.bindInput("cabin", "s-cab-key");
+    for (const [role, id] of [["readback", "s-rb-key"], ["hush", "s-hush-key"]]) {
+      this.bindInput(role, id);
+      on(`#${id}-clear`, "click", async () => {
+        const [key, joy] = this.INPUTS[role];
+        if (await this.save("voice", key, "") && await this.save("voice", joy, "")) $(`#${id}`).textContent = this.inputLabel(role);
       });
+    }
+    on("#s-crew", "change", (e) => { this.save("crew", "enabled", e.target.checked); $("#crew-opts")?.classList.toggle("off", !e.target.checked); });
     on("#s-crew-sex", "change", () => this.save("crew", "voice_sex", val("#s-crew-sex")));
     on("#s-crew-verbosity", "change", () => this.save("crew", "verbosity", val("#s-crew-verbosity")));
     on("#s-crew-hands", "change", (e) => this.save("crew", "hands", e.target.checked ? "pm" : "calls"));
+    on("#s-crew-first", "change", (e) => this.save("crew", "talks_first", e.target.checked));
+    on("#s-crew-checklists", "change", (e) => this.save("crew", "checklists", e.target.checked ? "offer" : "off"));
+    on("#s-crew-callouts", "change", (e) => this.save("crew", "callouts", e.target.checked));
     on("#s-crew-pick", "change", () => this.save("crew", "voice_pick", Number(val("#s-crew-pick"))));
     on("#s-crew-preview", "click", async (e) => {
       e.target.disabled = true;
@@ -2802,15 +2730,6 @@ const Settings = {
     });
     on("#s-mic", "change", () => this.save("voice", "input_device", val("#s-mic")));
     on("#s-out", "change", () => this.save("tts", "output_device", val("#s-out")));
-    on("#s-open-mixer", "click", () => Mixer.open());
-    for (const [id, key] of [["#s-rate", "rate"], ["#s-static", "static"]])
-      on(id, "change", () => this.save("tts", key, Number(val(id))));
-    on("#s-effect", "change", (e) => this.save("tts", "radio_effect", e.target.checked));
-    on("#s-atis", "change", (e) => this.save("tts", "atis", e.target.checked));
-    on("#s-cpvoice", "change", (e) => this.save("tts", "copilot", e.target.checked));
-    on("#s-replay", "change", (e) => this.save("ui", "replay_audio", e.target.checked));
-    on("#s-crew-repeat", "change", (e) => this.save("crew", "repeat_atc", e.target.checked));
-    on("#s-crew-checklists", "change", (e) => this.save("crew", "checklists", e.target.checked ? "offer" : "off"));
     on("#s-copilot", "change", () => api("radio/copilot", { mode: val("#s-copilot") }).then(() => this.save("ui", "copilot", val("#s-copilot"))).catch(fail));
     on("#s-cabin", "change", (e) => { this.save("cabin", "enabled", e.target.checked); $("#cabin-opts")?.classList.toggle("off", !e.target.checked); });
     on("#s-cabin-crew", "change", () => this.save("cabin", "crew", val("#s-cabin-crew")));
@@ -2820,11 +2739,9 @@ const Settings = {
     on("#s-ground-clearance", "change", (e) => this.save("ground", "wait_for_clearance", e.target.checked));
     on("#s-cabin-incidents", "change", () => this.save("cabin", "incidents", val("#s-cabin-incidents")));
     on("#s-turn-mode", "change", () => this.save("turnaround", "mode", val("#s-turn-mode")));
-    on("#s-turn-profile", "change", () => this.save("turnaround", "profile", val("#s-turn-profile")));
-    on("#s-cabin-captain", "change", () => this.save("cabin", "captain", val("#s-cabin-captain").trim()));
     for (const [id, key] of [["#s-cabin-announcements", "announcements"], ["#s-cabin-safety", "safety_demo"],
       ["#s-cabin-service", "service"], ["#s-cabin-interphone", "interphone"], ["#s-cabin-chime", "chime"],
-      ["#s-cabin-music", "boarding_music"], ["#s-cabin-log", "show_log"], ["#s-cabin-english", "english_too"]])
+      ["#s-cabin-music", "boarding_music"]])
       on(id, "change", (e) => this.save("cabin", key, e.target.checked));
     on("#s-cabin-hear", "click", async (e) => {
       e.target.disabled = true;
@@ -2832,9 +2749,7 @@ const Settings = {
       try { await api("voice/cabin_preview", { crew: crew === "auto" ? "claire" : crew }); } catch (err) { fail(err); }
       e.target.disabled = false;
     });
-    on("#s-unscripted", "change", (e) => this.save("atc", "unscripted", e.target.checked));
     on("#s-strict", "change", (e) => this.save("atc", "strict_callsign", e.target.checked));
-    on("#s-chatter", "change", (e) => this.save("atc", "chatter", e.target.checked));
     on("#s-fpln-rwy", "change", (e) => this.save("atc", "enforce_fpln_runways", e.target.checked));
     on("#s-real-gates", "change", (e) => this.save("atc", "real_gates", e.target.checked));
     on("#s-online", "change", async (e) => {
@@ -2843,21 +2758,18 @@ const Settings = {
       if (S.settings && e.target.checked) S.settings.settings.atc.online_network = "local";
       Online.render();
     });
-    on("#s-traffic-rwy", "change", (e) => this.save("atc", "traffic_runways", e.target.checked));
-    on("#s-range", "change", (e) => this.save("atc", "radio_range", e.target.checked));
-    on("#s-callsign-check", "change", (e) => this.save("atc", "callsign_check", e.target.checked));
-    on("#s-personalities", "change", (e) => this.save("atc", "personalities", e.target.checked));
-    on("#s-humanize", "change", (e) => this.save("atc", "humanize", e.target.checked));
-    on("#s-traffic", "change", (e) => { this.save("traffic", "enabled", e.target.checked); $("#traffic-opts")?.classList.toggle("off", !e.target.checked); });
-    on("#s-traffic-atc", "change", (e) => this.save("traffic", "atc_control", e.target.checked));
+    on("#s-traffic", "change", (e) => {
+      this.save("traffic", "enabled", e.target.checked);
+      $("#traffic-opts")?.classList.toggle("off", !e.target.checked);
+    });
     const parkedLimit = () => {
       if ($("#s-traffic-max-parked")) $("#s-traffic-max-parked").disabled = val("#s-traffic-parked") === "none";
       if ($("#s-traffic-max-gates")) $("#s-traffic-max-gates").disabled = val("#s-traffic-gates") === "none";
     };
     on("#s-traffic-gates", "change", (e) => { parkedLimit(); this.save("traffic", "gates", e.target.value); });
     on("#s-traffic-max-gates", "change", () => this.save("traffic", "max_gates", Number(val("#s-traffic-max-gates"))));
-    on("#s-traffic-jetways", "change", (e) => this.save("traffic", "ai_jetways", e.target.checked));
     on("#s-traffic-vehicles", "change", (e) => this.save("traffic", "ground_vehicles", e.target.checked));
+    on("#s-traffic-replay", "change", (e) => this.save("traffic", "replay_departures", e.target.value));
     parkedLimit();
     on("#s-traffic-parked", "change", (e) => {
       const fill = e.target.value;
@@ -2866,24 +2778,13 @@ const Settings = {
     });
     on("#s-traffic-max-parked", "change", () => this.save("traffic", "max_parked", Number(val("#s-traffic-max-parked"))));
     on("#s-atis-source", "change", () => this.save("atc", "atis_source", val("#s-atis-source")));
-    on("#s-phraseology", "change", () => this.save("atc", "phraseology", val("#s-phraseology")));
-    on("#s-atc-language", "change", () => this.save("atc", "language", val("#s-atc-language")));
-    on("#s-auto-stop", "change", (e) => this.save("session", "auto_stop_at_gate", e.target.checked));
     on("#s-taxi-ribbon", "change", (e) => this.save("atc", "taxi_guide", e.target.checked));
     on("#s-sim-panel", "change", (e) => this.save("ui", "sim_panel", e.target.checked));
     on("#s-beyond-facts", "change", (e) => this.save("llm", "beyond_facts", e.target.checked));
     this.bindCloud();
     on("#s-keepalive", "change", () => this.save("llm", "keep_alive", val("#s-keepalive")));
     on("#s-cpu-only", "change", () => this.save("llm", "cpu_only", $("#s-cpu-only").checked));
-    for (const [id, key, low, high] of [["#s-llm-timeout", "timeout_s", 1, 60], ["#s-llm-budget", "budget_s", 1, 120],
-                                         ["#s-llm-patience", "patience_s", 0, 120]])
-      on(id, "change", () => {
-        const value = Number(val(id));
-        if (!Number.isFinite(value) || value < low || value > high) { toast(`Between ${low} and ${high} seconds`, true); return; }
-        this.save("llm", key, value);
-      });
     Language.wire("s", () => this.render());
-    this.renderDataKeys();
     on("#s-simbrief", "change", () => this.save("ui", "simbrief_user", val("#s-simbrief").trim()));
     on("#s-require-plan", "change", (e) => requirePlan(e.target.checked));
     on("#s-simbrief-fetch", "click", async (e) => {
@@ -2906,10 +2807,16 @@ const Settings = {
     }));
     on("#s-replay", "change", () => this.save("replay", "path", val("#s-replay").trim()));
     on("#s-replay-speed", "change", () => this.save("replay", "speed", Number(val("#s-replay-speed"))));
-    on("#s-sc-builtin", "change", (e) => this.save("live", "connection", e.target.checked ? "builtin" : "dll"));
+    on("#s-sim", "change", async (e) => { await this.save("live", "sim", e.target.value); this.render(); });
+    on("#s-xp-port", "change", (e) => this.save("live", "xplane_port", Math.max(1, Math.min(65535, Number(e.target.value) || 8086))));
     on("#s-tiles", "change", async (e) => { await this.save("ui", "map_tiles", e.target.checked); S.state.map_tiles = e.target.checked; MapView.tiles(); });
     on("#s-dev", "change", async (e) => { await this.save("ui", "dev_mode", e.target.checked); this.render(); });
-    on("#s-setup-again", "click", () => { $("#dlg-settings").close(); Setup.open(); });
+    on("#s-map-mark", "change", async (e) => {
+      if (!await this.save("ui", "map_mark", e.target.checked)) return;
+      if (S.state) S.state.map_mark = e.target.checked;
+      document.querySelectorAll(".devbar.mapdev").forEach((bar) => { bar.hidden = !S.state?.dev_mode || !e.target.checked; });
+    });
+    on("#s-setup-again", "click", () => Setup.open());
     $$("[data-open]").forEach((b) => (b.onclick = () => api("open", { what: b.dataset.open }).catch(fail)));
     on("#s-restart", "click", async () => {
       try { await api("flight/stop", {}); await api("flight/start", {}); $("#restart-bar").hidden = true; showTab("atc"); } catch (e) { fail(e); }
@@ -2970,7 +2877,13 @@ const Settings = {
         <p class="small muted">No password: each sign-in is a code sent to your email. The first one creates the account,
           which means agreeing to the <a href="https://localtc.tech/terms#account" target="_blank" rel="noopener">terms</a>
           and <a href="https://localtc.tech/privacy#account" target="_blank" rel="noopener">privacy policy</a> (16 or over).</p>
-        <p class="small muted" id="a-msg"></p>`;
+        <p class="small muted" id="a-msg"></p>
+        <label class="check-row disabled" title="Needs a LocalTC account"><input type="checkbox" disabled>
+          <span>Show my flight on the public Live Flights map <span class="muted small">(needs an account)</span></span></label>
+        <div class="row"><label>Pilot's name<input id="a-name" value="${esc(this.pilotName())}" maxlength="40" autocomplete="name" spellcheck="false" placeholder="Reyes"></label></div>
+        <span class="hint">The cabin crew welcome you aboard with it ("Captain Reyes"). Signed in, it's your account's name too, as on the dashboard: your shared flights say who flew them.</span>
+        <label class="check-row"><input type="checkbox" id="a-replay-audio" ${S.settings?.settings?.ui?.replay_audio ? "checked" : ""}> Play buttons on the radio log: everyone as you heard them (ATC, the ATIS, the copilot, the cabin crew, the ramp), you as the microphone took it (here, on the phone and on the website's Flight Tracker; the last 80, in memory only)</label>`;
+      this.wirePilot();
       const msg = (t, err) => { $("#a-msg").textContent = t; $("#a-msg").className = `small ${err ? "error" : "muted"}`; };
       $("#a-start").onclick = () => {
         const email = $("#a-email").value.trim();
@@ -2988,10 +2901,11 @@ const Settings = {
       <h3>Account</h3>
       <div class="row"><span>Signed in as <b>${esc(a.email || "")}</b></span>
         <a class="btn small" href="${esc(a.dashboard)}" target="_blank" rel="noopener">Open dashboard</a></div>
+        <div class="row"><label>Pilot's name<input id="a-name" value="${esc(this.pilotName())}" maxlength="40" autocomplete="name" spellcheck="false" placeholder="Reyes"></label></div>
+        <span class="hint">The cabin crew welcome you aboard with it ("Captain Reyes"). Signed in, it's your account's name too, as on the dashboard: your shared flights say who flew them.</span>
+        <label class="check-row"><input type="checkbox" id="a-replay-audio" ${S.settings?.settings?.ui?.replay_audio ? "checked" : ""}> Play buttons on the radio log: everyone as you heard them (ATC, the ATIS, the copilot, the cabin crew, the ramp), you as the microphone took it (here, on the phone and on the website's Flight Tracker; the last 80, in memory only)</label>
       <label class="check-row"><input type="checkbox" id="a-sync" ${a.sync ? "checked" : ""}> Copy each flight's logbook line to my account</label>
-      <label class="check-row"><input type="checkbox" id="a-companion" ${a.companion ? "checked" : ""}> Show the flight in the companion app (phase, frequencies, ATC's last call)</label>
-      <label class="check-row"><input type="checkbox" id="a-lan" ${a.companion_lan ? "checked" : ""} ${a.companion ? "" : "disabled"}> On the same Wi-Fi, the phone connects to this PC directly (map, traffic, radio log; nothing goes online)</label>
-      <label class="check-row"><input type="checkbox" id="a-remote" ${a.companion_remote_map ? "checked" : ""} ${a.companion ? "" : "disabled"}> Away from this Wi-Fi, send the map, traffic and radio log through the server while the phone or the website's Flight Tracker watches (held in memory there, never stored)</label>
+      <label class="check-row"><input type="checkbox" id="a-companion" ${a.companion ? "checked" : ""}> Show the flight in the companion app (phase, frequencies, ATC's last call; the map, traffic and radio log, directly on the same Wi-Fi, through the server away from it, held in memory there, never stored)</label>
       <label class="check-row"><input type="checkbox" id="a-replays" ${a.upload_replays ? "checked" : ""}> Also upload each flight's replay (its track and radio transcript, never audio), so it plays on localtc.tech and the phone. Off: only the ones you upload from the Logbook</label>
       <div class="live-share" id="a-live"></div>
       <label class="check-row"><input type="checkbox" id="a-stats" ${a.stats ? "checked" : ""} ${a.sync ? "" : "disabled"}> Stats and metrics: collect a few more numbers from each flight (the northernmost and southernmost points, equator and date-line crossings, fuel burned, top speed, night landings, time in cloud) and show the Stats page on localtc.tech. Off: none of it is collected, and the account's copy is deleted</label>
@@ -2999,10 +2913,18 @@ const Settings = {
         <span class="muted small">${a.unsynced ? `${a.unsynced} flight${a.unsynced === 1 ? "" : "s"} not synced yet.` : "Everything synced."} ${esc(a.last_sync || "")}</span></div>
       <div class="row"><button class="btn small" id="a-logout">Sign out</button>
         <button class="btn small danger" id="a-delete">Delete account</button></div>`;
+    this.wirePilot();
     $("#a-sync").onchange = (e) => this.save("account", "sync", e.target.checked).then(() => (a.sync = e.target.checked));
-    $("#a-companion").onchange = (e) => this.save("account", "companion", e.target.checked).then(() => { a.companion = e.target.checked; this.account(); });
-    $("#a-lan").onchange = (e) => this.save("account", "companion_lan", e.target.checked).then(() => { a.companion_lan = e.target.checked; $("#restart-bar").hidden = false; });
-    $("#a-remote").onchange = (e) => this.save("account", "companion_remote_map", e.target.checked).then(() => (a.companion_remote_map = e.target.checked));
+    // (The phone's direct line on this Wi-Fi and the map through the server go with it, on and off)
+    $("#a-companion").onchange = async (e) => {
+      const on = e.target.checked;
+      await this.save("account", "companion", on);
+      await this.save("account", "companion_lan", on);
+      await this.save("account", "companion_remote_map", on);
+      a.companion = a.companion_lan = a.companion_remote_map = on;
+      this.account();
+      $("#restart-bar").hidden = false;
+    };
     $("#a-replays").onchange = (e) => this.save("account", "upload_replays", e.target.checked).then(() => (a.upload_replays = e.target.checked));
     $("#a-stats").onchange = (e) => this.save("account", "stats", e.target.checked).then(() => { a.stats = e.target.checked; return api("account/sync", {}); })
       .then((v) => { if (v) { S.account = v; this.account(); } }).catch(fail);
@@ -3017,6 +2939,25 @@ const Settings = {
       const email = prompt("Deleting the account removes it and every flight synced to it from the server, for good. Your logbook on this computer stays.\n\nType the account's email address to delete it:");
       if (email) api("account/delete", { email }).then((v) => { S.account = v; this.account(); toast("Account deleted"); }).catch(fail);
     };
+  },
+  /** The pilot's name: the account's (it can be changed on the dashboard), else the one kept on this PC. */
+  pilotName() {
+    return (S.account?.signed_in && S.account.display_name) || S.settings?.settings?.cabin?.captain || "";
+  },
+  /** The name and the play buttons, in the Account card either way; a name changed on the dashboard comes here too. */
+  wirePilot() {
+    const a = S.account, kept = S.settings?.settings?.cabin?.captain || "";
+    if (a?.signed_in && a.display_name && a.display_name !== kept) this.save("cabin", "captain", a.display_name).catch(() => {});
+    const name = $("#a-name");
+    if (name) name.onchange = async () => {
+      const value = name.value.replace(/\s+/g, " ").trim();
+      if (!await this.save("cabin", "captain", value)) return;
+      if (a?.signed_in) {
+        try { const v = await api("account/name", { name: value }); a.display_name = v.display_name; toast("Saved"); } catch (e) { fail(e); }
+      } else toast("Saved");
+    };
+    const replay = $("#a-replay-audio");
+    if (replay) replay.onchange = (e) => this.save("ui", "replay_audio", e.target.checked);
   },
   // Live Flights: the public map of pilots who chose to share. Off until the pilot says yes in the dialog, which lists
   // exactly what's sent; Stop sharing here, or on the dashboard. (Asked on the setup's last page too.)
@@ -3057,23 +2998,6 @@ const Settings = {
   stopSharing() {
     api("account/sharing/stop", {}).then((v) => { S.account.sharing = v; this.liveShare(); toast("Stopped sharing on Live Flights"); })
       .catch((e) => { fail(e); this.liveShare(); });
-  },
-  captureKey(field = "ptt_key", capId = "#s-key", hintId = "#s-key-hint") {
-    const cap = $(capId), hint = $(hintId);
-    cap.classList.add("listening"); cap.textContent = "press a key";
-    hint.textContent = "Esc cancels. Pick a key the sim doesn't use (Right Ctrl, F13, Scroll Lock ...).";
-    const handler = async (e) => {
-      e.preventDefault(); e.stopPropagation();
-      document.removeEventListener("keydown", handler, true);
-      cap.classList.remove("listening");
-      hint.textContent = "";
-      const name = e.code === "Escape" ? null : keyName(e);
-      if (e.code !== "Escape" && !name) { toast(`${e.code} can't be a push-to-talk key`, true); }
-      if (name && field === "ptt_key" && await this.save("voice", "ptt_key", name)) { S.state.ptt.key = name; $("#help-ptt").textContent = keyLabel(name); }
-      else if (name && field !== "ptt_key") await this.save("voice", field, name);
-      cap.textContent = keyLabel(S.settings.settings.voice[field]);
-    };
-    document.addEventListener("keydown", handler, true);
   },
   jobs(jobs) {
     if (!$("#settings-body .card")) return;
@@ -3128,10 +3052,14 @@ const MapView = {
     setTimeout(() => this.map.invalidateSize(), 0);
   },
   init() {
-    this.map = L.map("map", { zoomControl: true, attributionControl: true, maxZoom: 19 }).setView([47.9, -122.28], 9);
+    this.map = L.map("map", { zoomControl: true, attributionControl: true, maxZoom: 19 }).setView([25, 0], 2);  // the whole world, until the aircraft is there
     this.map.createPane("ground").style.zIndex = 390;  // under the routes, the zones and the aircraft (400 and up)
     this.groundRenderer = L.canvas({ padding: 0.5, pane: "ground" });
-    this.map.on("zoomend", () => { this.groundZoom(); this.declutter(); });
+    // (The traffic's labels by how close in the map is: drawn again for the new zoom.)
+    this.map.on("zoomend", () => {
+      this.map.getContainer().classList.toggle("map-far", this.map.getZoom() < 9);  // (the small airports' codes off)
+      this.groundZoom(); this.traffic(this.lastTraffic); this.network(this.lastNetwork); this.declutter();
+    });
     // atcmap.js: the same legend as the website's Flight Tracker, folded away with its header (who you talk to stays).
     const legend = $("#map-legend");
     legend.innerHTML = `<button type="button" class="lg-fold" aria-expanded="true" title="Show or hide the legend">Legend</button>${AtcMap.LEGEND}`;
@@ -3155,6 +3083,9 @@ const MapView = {
     this.notamLayer = L.layerGroup().addTo(this.map);  // the flight's airports' NOTAMs (with the weather toggle)
     this.map.createPane("apts").style.zIndex = 450;  // over the zones and routes, under the aircraft
     this.aptLayer = L.layerGroup().addTo(this.map);
+    // The airports ATC fetched on the way (not the flight's own): their runways and codes, shown with the Airports
+    // button as the airports around are (off, they had stayed as white dashes and codes all along the route)
+    this.minorLayer = L.layerGroup();
     this.aptOn = Prefs.get("map-airports") !== "off";
     $("#map-airports").onclick = () => this.setAirports(!this.aptOn);
     this.setAirports(this.aptOn);
@@ -3307,17 +3238,21 @@ const MapView = {
   },
   traffic(list) {
     if (!this.map) return;
+    this.lastTraffic = list;
     AtcMap.traffic(this.map, this.tfc, list);  // atcmap.js: the website's Flight Tracker draws them the same way
+    this.declutter();  // (names that would sit on one another: the less important ones hidden)
   },
   // VATSIM / IVAO hybrid: the network's pilots around the flight that the sim doesn't show (its type says which
   // network), drawn as traffic too. The nearest are in the sim already, and drawn from there.
   network(list) {
     if (!this.map) return;
+    this.lastNetwork = list;
     AtcMap.traffic(this.map, this.net, list);
+    this.declutter();
   },
   plan(p) {
     if (!this.map) return;
-    const key = p ? `${p.origin}-${p.destination}-${p.simbrief_id}-${p.fixes?.length}-${this.arrivalKey || ""}` : "";
+    const key = p ? `${p.origin}-${p.destination}-${p.simbrief_id}-${p.fixes?.length}-${this.arrivalKey || ""}-${this.starKey || ""}` : "";
     if (key === this.planKey) return;
     this.planKey = key;
     if (this.routeLayer) { this.map.removeLayer(this.routeLayer); this.routeLayer = null; }
@@ -3325,10 +3260,13 @@ const MapView = {
     if (!p) return;
     this.routeLayer = L.layerGroup().addTo(this.map);
     // ATC's runway, not the plan's: the route as planned up to the airport, then in to the final of the runway given
-    const arr = this.arrival, fixes = p.fixes || [];
+    // The STAR ATC gave in place of the plan's (another runway's): the route as ATC has it now, from the departure
+    const given = this.star?.fixes?.length > 1 ? this.star.fixes : null;
+    const fixes = given ? [...((p.fixes || [])[0]?.kind === "apt" ? [p.fixes[0]] : []), ...given] : (p.fixes || []);
+    const arr = this.arrival;
     const shown = arr && fixes.length > 1 ? { ...p, fixes: [...fixes.filter((x, i) => !(i === fixes.length - 1 && x.kind === "apt")),
       { ident: `${arr.runway} final`, lat: arr.final[0], lon: arr.final[1], kind: "wpt" },
-      { ident: p.destination, lat: arr.threshold[0], lon: arr.threshold[1], kind: "apt" }] } : p;
+      { ident: p.destination, lat: arr.threshold[0], lon: arr.threshold[1], kind: "apt" }] } : { ...p, fixes };
     this.route = AtcMap.route(this.routeLayer, shown);
     this.declutter();
     this.zonesSoon();
@@ -3347,7 +3285,9 @@ const MapView = {
   drawAirport(a) {
     if (!this.map || this.drawnAirports.has(a.icao)) return;
     this.drawnAirports.add(a.icao);
-    AtcMap.runways(this.map, a);
+    const plan = S.state.plan || {};
+    const mine = [plan.origin, plan.destination, plan.alternate, S.flight?.origin, S.flight?.destination].includes(a.icao);
+    AtcMap.runways(mine ? this.map : this.minorLayer, a, { minor: !mine });
     this.declutter();
     this.layout(a.icao);
   },
@@ -3389,6 +3329,7 @@ const MapView = {
     $("#map-airports").setAttribute("aria-pressed", String(on));
     if (Prefs.get("map-airports") !== (on ? "on" : "off")) Prefs.set("map-airports", on ? "on" : "off");
     this.aptView = null;
+    if (this.minorLayer) { if (on) this.minorLayer.addTo(this.map); else this.minorLayer.remove(); }
     if (on) this.airportsSoon(0); else this.aptLayer?.clearLayers();
   },
   airportsSoon(delay = 500) {
@@ -3461,9 +3402,13 @@ const MapView = {
   flightChanged(f) {
     this.syncRules();
     const arr = f?.final && f.final.runway !== f.final.planned ? f.final : null;
-    if ((arr?.runway || "") !== (this.arrivalKey || "")) {  // a runway other than the plan's: the route redrawn to it
+    const star = f?.star || null;
+    if ((arr?.runway || "") !== (this.arrivalKey || "") || (star?.name || "") !== (this.starKey || "")) {
+      // A runway or a STAR other than the plan's: the route redrawn to it
       this.arrival = arr;
       this.arrivalKey = arr?.runway || "";
+      this.star = star;
+      this.starKey = star?.name || "";
       this.plan(S.state?.plan);
     }
     // A handoff changes who is highlighted, a taxi clearance the route drawn; otherwise the zones only need an

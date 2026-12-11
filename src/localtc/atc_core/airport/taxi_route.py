@@ -1,16 +1,21 @@
 """Taxi routing over the airport's taxi path graph."""
 
+import contextlib
 import heapq
 import itertools
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from localtc.atc_core.airport.aircraft_size import taxiway_width_m
 from localtc.atc_core.airport.geometry import AirportGeometry, RunwayEndGeometry
 
 ROUTABLE = {"taxi", "path", "runway", "parking"}
+VEHICLE_ROADS = {"vehicle", "road"}  # the service roads, for the ground vehicles' graph (``TaxiGraph(vehicles=True)``)
+VEHICLE_ON_TAXIWAY = 6.0  # what a stretch of the aircraft's taxiways costs a vehicle: its own roads first
 RUNWAY_EDGE_PENALTY = 4.0  # prefer taxiways over rolling along runways
+ENTRY_NEARER_M = 300.0  # a way onto the runway with no hold line, this much nearer its threshold than the nearest hold line
+ENTRY_OFF_M = 60.0  # ... a point this close to the runway's edge, with a way onto it
 FULL_LENGTH_SLACK_M = 150.0  # hold points this much further from the threshold still give a full-length departure
 # A runway with no holding point of its own at its threshold: another runway's this near it (along the runway, before
 # or after the threshold, and to its side) holds for it.
@@ -59,13 +64,18 @@ class _Edge:
 TURN_AROUND_M = 1500.0  # what starting behind the aircraft costs: a long way round is better than a U-turn
 CLOSED_PENALTY = 100.0  # a closed taxiway (the ATIS's notice) is used only where there's no other way
 OFF_VIA_PENALTY = 25.0  # a route given by name (an online controller's "via M, C, H, GE"): other taxiways only to join it
-REVERSE_EXIT_COS = math.cos(math.radians(105.0))  # an exit turning back more than this from the landing direction
 TAXIWAY_CHANGE_M = 150.0  # going onto another taxiway costs this much more taxiing: a few taxiways, each followed
+AVOID_PENALTY_M = 3000.0  # a stretch passing the place to keep clear of (``avoiding``): a long way round is better
 
 
 class TaxiGraph:
+    # What going onto another taxiway costs a route; None: ``TAXIWAY_CHANGE_M`` (ATC's: a few taxiways, each followed).
+    # LocalTC's own traffic goes the shortest way (``shortest``).
+    change_penalty_m: float | None = None
+    _avoid = None
+
     def __init__(self, geometry: AirportGeometry, *, closed: frozenset[str] = frozenset(), wingspan_m: float = 0.0,
-                 closed_paths: frozenset[int] = frozenset()) -> None:
+                 closed_paths: frozenset[int] = frozenset(), vehicles: bool = False) -> None:
         """``closed``: taxiways closed along their length; ``closed_paths``: the pieces of one closed between two
         points (``closures.closed_paths``)."""
         self.geometry = geometry
@@ -77,7 +87,7 @@ class TaxiGraph:
         self.edges: dict[Node, list[_Edge]] = {node: [] for node in self.positions}
         need_m = taxiway_width_m(wingspan_m)  # the width its wings need (Haneda's lanes had an A350 hitting things)
         for index, path in enumerate(airport.taxi_paths):
-            if path.kind not in ROUTABLE:
+            if path.kind not in ROUTABLE and not (vehicles and path.kind in VEHICLE_ROADS):
                 continue
             a: Node = ("point", path.start)
             b: Node = ("parking", path.end) if path.kind == "parking" else ("point", path.end)
@@ -89,10 +99,52 @@ class TaxiGraph:
             unnamed = UNNAMED_PENALTY if path.kind == "path" and not path.name else 1.0
             cost = length * unnamed * (RUNWAY_EDGE_PENALTY if path.kind == "runway" else 1.0) * (
                 CLOSED_PENALTY if path.name and path.name in closed or index in closed_paths else 1.0) * _narrow(path, need_m)
+            if vehicles and path.kind in ("taxi", "path", "runway"):
+                cost *= VEHICLE_ON_TAXIWAY  # (a vehicle on the aircraft's taxiways only where its roads don't go)
             runway = path.runway if path.kind == "runway" else ""
             self.edges[a].append(_Edge(b, cost, length, path.name, runway))
             self.edges[b].append(_Edge(a, cost, length, path.name, runway))
         self._hold_short_runway = {("point", h.point.index): h.runway for h in geometry.hold_shorts}
+        # What routes keep clear of meanwhile (``avoiding``): the points, how near, and what passing one costs
+        self._avoid: tuple[list[tuple[float, float]], float, float, tuple[float, float, float, float]] | None = None
+
+    @contextlib.contextmanager
+    def shortest(self):
+        """Routes planned meanwhile take the shortest way, however many taxiways: LocalTC's own traffic's."""
+        before, self.change_penalty_m = self.change_penalty_m, 0.0
+        try:
+            yield self
+        finally:
+            self.change_penalty_m = before
+
+    @contextlib.contextmanager
+    def avoiding(self, xy, radius_m: float, *, penalty_m: float = AVOID_PENALTY_M):
+        """Routes planned meanwhile keep clear of ``xy`` (an aircraft standing in the way), or of each of a list of
+        points (the user's own cleared route, sampled along it), where there's another way: each stretch passing one
+        costs ``penalty_m`` more."""
+        points = [tuple(xy)] if xy and isinstance(xy[0], (int, float)) else [tuple(p) for p in xy]
+        if not points:
+            yield self
+            return
+        box = (min(p[0] for p in points) - radius_m, min(p[1] for p in points) - radius_m,
+               max(p[0] for p in points) + radius_m, max(p[1] for p in points) + radius_m)
+        before, self._avoid = self._avoid, (points, radius_m, penalty_m, box)
+        try:
+            yield self
+        finally:
+            self._avoid = before
+
+    def _passes_avoided(self, a: Node, b: Node) -> bool:
+        points, r, _, (x0, y0, x1, y1) = self._avoid
+        (ax, ay), (bx, by) = self.positions[a], self.positions[b]
+        if max(ax, bx) < x0 or min(ax, bx) > x1 or max(ay, by) < y0 or min(ay, by) > y1:
+            return False
+        dx, dy = bx - ax, by - ay
+        for px, py in points:
+            f = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy))) if dx or dy else 0.0
+            if math.dist((ax + dx * f, ay + dy * f), (px, py)) < r:
+                return True
+        return False
 
     def nearest_node(self, lat: float, lon: float, *, kinds: tuple[str, ...] = ("point",)) -> Node | None:
         xy = self.geometry.xy(lat, lon)
@@ -134,7 +186,9 @@ class TaxiGraph:
                 name = edge.name.upper() if edge.name else ""
                 nd = d + edge.cost * (OFF_VIA_PENALTY if via and name not in via else 1.0)
                 if name and on and name != on:
-                    nd += TAXIWAY_CHANGE_M
+                    nd += TAXIWAY_CHANGE_M if self.change_penalty_m is None else self.change_penalty_m
+                if self._avoid is not None and self._passes_avoided(node, edge.to):
+                    nd += self._avoid[2]
                 if heading is not None and node == start:
                     (ax, ay), (bx, by) = self.positions[node], self.positions[edge.to]
                     bearing = math.degrees(math.atan2(bx - ax, by - ay)) % 360
@@ -234,8 +288,38 @@ class TaxiGraph:
                   if (r := self.route(start, {("point", h.point.index)}, hold_short=end.ident, via=via))]
         if not routes:
             return None
-        best, _ = min(routes, key=lambda rd: (end.runway.name in rd[0].crossings, len(rd[0].crossings), rd[1], rd[0].length_m))
+
+        def across(route: TaxiRoute) -> bool:
+            # Over the departure runway itself on the way to a hold line on its far side: Phoenix's F13 line south of
+            # 25R, 7 m nearer the threshold than E's, had the flight from the terminal cross 25R to stop beyond it.
+            return any(end.runway.distance_to(self.positions[n]) <= end.runway.half_width
+                       for n in route.nodes[:-1] if n in self.positions)
+
+        best, best_d = min(routes, key=lambda rd: (end.runway.name in rd[0].crossings or across(rd[0]), len(rd[0].crossings),
+                                                   rd[1], rd[0].length_m))
+        # The way onto the runway at its end, where the scenery has no hold line on it: Princess Juliana's A runs to
+        # 10's threshold with no hold line, and the only one on that side was D's, 880 m in ("taxi to the middle of the
+        # runway?"). Taken when it's that much nearer the threshold, as from this side.
+        entries = [(r, d) for node, d in (self._entries(end) if not on else ()) if d + ENTRY_NEARER_M < best_d
+                   and (r := self.route(start, {node}, hold_short=end.ident)) is not None and r.taxiways
+                   and end.runway.name not in r.crossings and not across(r)]
+        if entries:
+            entry, _ = min(entries, key=lambda rd: (len(rd[0].crossings), rd[1], rd[0].length_m))
+            return replace(entry, hold_point="")  # (its own hold line has no name: "via A", not "at A, via A")
         return best
+
+    def _entries(self, end: RunwayEndGeometry) -> list[tuple[Node, float]]:
+        """The points just off ``end``'s runway with a way onto it (its hold lines or not), each with its distance from
+        the threshold."""
+        out = []
+        for node, edges in self.edges.items():
+            if node[0] != "point" or node not in self.positions or self._on_runway(node) \
+                    or end.runway.distance_to(self.positions[node]) > ENTRY_OFF_M:
+                continue
+            if any(self._on_runway(e.to) and e.to in self.positions and end.runway.contains(self.positions[e.to], 5.0)
+                   for e in edges):
+                out.append((node, math.dist(self.positions[node], end.threshold)))
+        return out
 
     def runway_exit(self, lat: float, lon: float, heading_true: float, *, ahead_m: float = 2500.0,
                     toward: tuple[float, float] | None = None, extra_m: float = 1200.0,
@@ -263,8 +347,10 @@ class TaxiGraph:
                     continue
                 vx, vy = self.positions[edge.to][0] - nx, self.positions[edge.to][1] - ny
                 cos = (vx * hx + vy * hy) / (math.hypot(vx, vy) or 1.0)
-                if cos < REVERSE_EXIT_COS:
-                    continue  # a high-speed exit for the other way, turning back against the landing: never given
+                if cos < math.cos(math.radians(BACK_EXIT_DEG)) and not 0.0 < gs_kt < SQUARE_EXIT_KT:
+                    # Turning back against the landing (the other way's high-speed exit): Fiumicino's AF, 163 degrees
+                    # round from 16R at 90 knots, was given beside AG, the high-speed exit off the same point.
+                    continue
                 if gs_kt:
                     turn_kt = FAST_EXIT_KT if cos > math.cos(math.radians(FAST_EXIT_DEG)) else SQUARE_EXIT_KT
                     v, v_exit = gs_kt * 0.5144, turn_kt * 0.5144
@@ -305,6 +391,7 @@ class TaxiGraph:
         return self.route(start, goals, heading=heading, via=via)
 
 
+BACK_EXIT_DEG = 100.0  # an exit turning further round than this leads back the way the aircraft came
 FAST_EXIT_DEG = 45.0  # an exit leaving the runway at less than this: a high-speed one
 FAST_EXIT_KT = 55.0  # ... taken at this speed (one landing at Denver turned off M4 at 54 knots)
 SQUARE_EXIT_KT = 15.0  # a square one at this

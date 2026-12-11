@@ -35,6 +35,7 @@ BACK_ON_PROFILE_FT = 1500.0
 DESCENT_VECTOR_DEG = 40
 DESCENT_VECTOR_FROM_NM, DESCENT_VECTOR_TO_NM = 25.0, 90.0
 FT_PER_NM = 320.0
+PROFILE_FINAL_NM = 10.0  # the descent profile's way in: to the landing runway's final this far out, then down it
 VECTOR_EVERY_S = 300.0
 SPACING_NM = 8.0  # closing on the one ahead inside this
 SPACING_OPEN_NM = 11.0  # ... until it's this far ahead again
@@ -46,6 +47,7 @@ SPACING_EVERY_S = 300.0
 TRAFFIC_LOOK_NM = 30.0
 TRAFFIC_LEVEL_FT = 900.0
 TRAFFIC_MISS_NM = 5.0
+TRAFFIC_NEXT_FIX_NM = 15.0  # after a turn for traffic, direct the next fix unless it's this close (then the one after)
 TRAFFIC_TURN_DEG = 20
 TRAFFIC_EVERY_S = 120.0  # (900 had a second and third head-on conflict at the level go by with no turn)
 TRAFFIC_AFTER_CALL_S = 30.0
@@ -147,18 +149,21 @@ class FlowMixin:
             or self._spacing(own, facility) or self._traffic_turn(own, facility)
 
     def _mountain_warning(self: Any, own: OwnshipState, facility: "Facility") -> bool:
-        """Below or near the minimum in mountains: said once in a while, before it's a low altitude alert."""
+        """Kept by ATC's own altitude below or near the minimum in mountains: a climb above it, once in a while."""
         if not self.terrain or not self.terrain.mountainous(own.lat, own.lon) or own.vs_fpm > -200 \
                 or "approach" in self.state.clearances:
             return False  # (cleared for the approach: its own altitudes keep it clear, Dubai's ILS heard "mountainous")
         minimum = self._minimum_here(own)
-        if minimum is None or minimum < MOUNTAIN_MIN_FT or own.alt_indicated_ft > minimum + 2000 \
-                or not self._flow_due("mountain", own.t, MOUNTAIN_EVERY_S):
+        if minimum is None or minimum < MOUNTAIN_MIN_FT or own.alt_indicated_ft > minimum + 2000:
             return False
-        self._pending_alerts.append(self._alert(own.t, "terrain", f"mountainous terrain, minimum {minimum} ft"))
-        self._schedule(own.t, "common.terrain_caution", {"altitude": minimum}, facility, delay=False, expects_readback=False)
-        self._terrain_climb(own, facility, minimum)
-        return True
+        assigned = self.state.assignments.altitude_ft
+        if assigned is not None and assigned >= minimum and own.alt_indicated_ft >= minimum - 300:
+            return False  # going down to an altitude ATC gave that's clear of it: nothing to warn of
+        if not self._flow_due("mountain", own.t, MOUNTAIN_EVERY_S):
+            return False
+        # No "caution, mountainous terrain, the minimum altitude in your area is ..." (taken out at the pilot's word):
+        # only ATC's own altitude under it is put right, with a climb.
+        return self._terrain_climb(own, facility, minimum)
 
     def _above_terrain(self: Any, own: OwnshipState, minimum: int | None) -> int | None:
         """The altitude to climb to when ATC's own altitude is under the terrain's minimum here (``minimum``): that
@@ -197,13 +202,21 @@ class FlowMixin:
         if geo is None or own.vs_fpm > -500 or P(st.phase) not in (P.ARRIVAL, P.CRUISE):
             return False
         miles = geo.distance_nm(own.lat, own.lon)
-        above = own.alt_indicated_ft - (geo.airport.elev_ft + miles * FT_PER_NM)
+        points = self._route_points()
+        i = self._next_fix(own, points)
+        # High against the miles still to fly on the route (the arrival's fixes round to the final), not the straight
+        # line to the field: Fort Lauderdale's CUUDA3 had a dozen fixes to go when Miami Center turned the flight off
+        # it, "vectors for descent", 5,000 ft "high" by the crow's flight.
+        flown = miles
+        if i is not None and len(points) > i:
+            legs = [(points[k][1], points[k][2]) for k in range(i, len(points))]
+            flown = haversine_nm(own.lat, own.lon, *legs[0]) + sum(haversine_nm(*a, *b) for a, b in zip(legs, legs[1:], strict=False))
+        flown += self._round_to_final_nm(own, geo, points, i)
+        above = own.alt_indicated_ft - (geo.airport.elev_ft + max(miles, flown) * FT_PER_NM)
         if not DESCENT_VECTOR_FROM_NM <= miles <= DESCENT_VECTOR_TO_NM or above < TOO_HIGH_FT:
             return False
         if not self._flow_due("vectors_descent", t, VECTOR_EVERY_S):
             return False
-        points = self._route_points()
-        i = self._next_fix(own, points)
         fix = points[i][0] if i is not None and points[i][0] != st.flight.destination else ""
         # Away from the airport's side, to lengthen the way there.
         wanted = own.hdg_true + DESCENT_VECTOR_DEG * (-1 if ((bearing_deg(own.lat, own.lon, geo.airport.lat, geo.airport.lon) - own.hdg_true) % 360) < 180 else 1)
@@ -219,6 +232,26 @@ class FlowMixin:
         self._schedule(t, "common.vectors_descent", {"turn": turn, "heading": heading}, facility, delay=False,
                        on_issue=lambda: self._assign(heading=heading))
         return True
+
+    def _round_to_final_nm(self: Any, own: OwnshipState, geo, points: list, i: int | None) -> float:
+        """The miles more than the straight line from the arrival's end to the airport: round to the start of the
+        landing runway's final and down it. Heathrow's ALES1H ends at BIG, south-east of the field, and 09L's final
+        starts ten miles west of it: London turned a flight off the arrival "for descent" a minute past its top of
+        descent, 4,700 ft "high" with forty miles more to fly than the straight line."""
+        st = self.state
+        end = geo.end(st.assignments.arrival_runway) if st.assignments.arrival_runway else None
+        if end is None:
+            return 0.0
+        if i is not None and i <= len(points) - 2:
+            lx, ly = geo.xy(points[-2][1], points[-2][2])
+        else:
+            lx, ly = geo.xy(own.lat, own.lon)
+        ax, ay = geo.xy(geo.airport.lat, geo.airport.lon)
+        tx, ty = end.threshold
+        hx, hy = math.sin(math.radians(end.heading_true)), math.cos(math.radians(end.heading_true))
+        fx, fy = tx - hx * PROFILE_FINAL_NM * 1852.0, ty - hy * PROFILE_FINAL_NM * 1852.0
+        round_m = math.hypot(fx - lx, fy - ly) + math.hypot(tx - fx, ty - fy)
+        return max(0.0, (round_m - math.hypot(ax - lx, ay - ly)) / 1852.0)
 
     def _spacing(self: Any, own: OwnshipState, facility: "Facility") -> bool:
         st, t = self.state, own.t
@@ -295,7 +328,11 @@ class FlowMixin:
             return False
         points = self._route_points()
         i = self._next_fix(own, points)
-        fix = points[min(i + 1, len(points) - 1)][0] if i is not None else ""
+        # Back to the next fix on the route after it, the one after only when that one's close (passed by the time the
+        # turn's done): "direct MUURY" skipped a fix 60 miles on, and the pilot wondered why
+        if i is not None and haversine_nm(own.lat, own.lon, points[i][1], points[i][2]) < TRAFFIC_NEXT_FIX_NM:
+            i = min(i + 1, len(points) - 1)
+        fix = points[i][0] if i is not None else ""
         described = self._described(target, "opposite")
         self.amendments.append(Amendment("traffic", t, fix=fix, side=side, degrees=TRAFFIC_TURN_DEG, reason=described.display, hazard=str(target.object_id)))
         self._ops_changed = True
@@ -348,8 +385,19 @@ class FlowMixin:
             if over:
                 a.state = "done"
                 self._ops_changed = True
-                if a.fix and self.validate(own, fix=a.fix).ok:
-                    self._schedule(t, "common.direct", {"fix": a.fix}, facility, delay=False, on_issue=lambda: self._assign(heading=None))
+                fix = a.fix
+                if a.kind == "traffic":
+                    # Round the weather already: that one's direct, not another fix (Jacksonville gave "direct ELITE"
+                    # for the weather, then "direct LEEVP" after a traffic turn, then asked about ELITE again). Vectored
+                    # round it: the vectors bring the flight back, nothing said here.
+                    weather = next((w for w in self.amendments if w.state == "active" and w.kind in ("deviation", "reroute")
+                                    and w.fix), None)
+                    if weather is not None and weather.kind == "reroute":
+                        continue
+                    if weather is not None:
+                        fix, weather.state = weather.fix, "done"
+                if fix and self.validate(own, fix=fix).ok:
+                    self._schedule(t, "common.direct", {"fix": fix}, facility, delay=False, on_issue=lambda: self._assign(heading=None))
                     return True
         return False
 
