@@ -14,6 +14,7 @@ import msgspec
 from localtc.airports import AirportCache
 from localtc.atc_core import online as online_atc
 from localtc.atc_core.engine import AtcEngine
+from localtc.atc_core.facilities import channel_khz
 from localtc.bus import EventBus
 from localtc.sim_api import (
     CabinIncident,
@@ -27,6 +28,7 @@ from localtc.sim_api import (
     RequestAirportData,
     RequestApproaches,
     RequestDepartures,
+    SendSimEvent,
     SetComFrequency,
     SimSource,
     Transcript,
@@ -35,6 +37,7 @@ from localtc.sim_api import (
 
 log = logging.getLogger(__name__)
 
+AUTO_TUNE_AFTER_S = 4.0  # after the readback, before the frequency is changed
 # The destination's real ATIS looked for this often once the flight is this close: the copilot reads it out on the
 # way in, and it was the one fetched an hour before.
 ATIS_NEAR_NM, ATIS_NEAR_S = 300.0, 60.0
@@ -60,6 +63,9 @@ class AtcService:
         self.source = source
         self.cache = cache
         self.copilot = copilot
+        self.tune_prefs = lambda: (False, "swap")  # the ATC tab's button and Active / Standby (set by the app)
+        self._tune_wanted: tuple[float, float] | None = None  # (MHz, since when) not yet set by the button
+        self._tune_done: float | None = None
         self.deck = None  # the flight deck the copilot shares with the intercom copilot (set by the app)
         # The flight's airports' real weather reports (the app's ``MetarStore.get``), or None: none.
         self.weather_source: Callable[[str], WeatherReport | None] | None = None
@@ -106,9 +112,43 @@ class AtcService:
                     await self._copilot(event, outputs)
                 except Exception:  # the copilot failing never stops ATC
                     log.exception("Copilot failed on %s", type(event).__name__)
+            try:
+                await self._auto_tune(event.t)
+            except Exception:
+                log.exception("Setting the next frequency failed")
             await self._fetch_airports(event.t)
             self._fetch_weather(event.t)
             self._fetch_online(event.t)
+
+    async def _set_frequency(self, hz: int, standby: bool) -> None:
+        """On the radio the pilot transmits on: in standby for them to flip, or active with the old one to standby."""
+        own = self.engine.state.aircraft
+        radio = own.tx_radio if own is not None else 1
+        stby = "COM2_STBY_RADIO_SET_HZ" if radio == 2 else "COM_STBY_RADIO_SET_HZ"
+        if standby:
+            await self.source.send(SendSimEvent(name=stby, value=hz))
+            return
+        old = own.tx_mhz if own is not None else None
+        if old and channel_khz(old) * 1000 != hz:
+            await self.source.send(SendSimEvent(name=stby, value=channel_khz(old) * 1000))
+        await self.source.send(SetComFrequency(hz=hz, radio=radio))
+
+    async def _auto_tune(self, t: float) -> None:
+        """With the button on, each new frequency the flight is given goes on the radio, once it's been read back."""
+        on, mode = self.tune_prefs()
+        if not on or self.source is None or (self.copilot is not None and self.copilot.mode == "full"):
+            self._tune_wanted = self._tune_done = None
+            return
+        found = self.engine.next_frequency()
+        if found is None or found[0] == self._tune_done or self.engine.state.pending is not None:
+            self._tune_wanted = None
+            return
+        if self._tune_wanted is None or self._tune_wanted[0] != found[0]:
+            self._tune_wanted = (found[0], t)
+        if t - self._tune_wanted[1] < AUTO_TUNE_AFTER_S:
+            return
+        self._tune_wanted, self._tune_done = None, found[0]  # once: the pilot flipping back isn't fought
+        await self._set_frequency(channel_khz(found[0]) * 1000, mode == "standby")
 
     async def _copilot(self, event, outputs) -> None:
         for observed in (event, *outputs):
@@ -121,8 +161,9 @@ class AtcService:
                 if self.source is not None:
                     # The radio the pilot transmits on: switched to COM2, the copilot set COM1 (which nobody was
                     # listening to) and told the captain at every handoff that the frequency "didn't change".
-                    own = self.engine.state.aircraft
-                    await self.source.send(SetComFrequency(hz=action.hz, radio=own.tx_radio if own is not None else 1))
+                    # (Working the whole radio it has to be on the frequency to call on it.)
+                    standby = self.copilot.mode != "full" and self.tune_prefs()[1] == "standby"
+                    await self._set_frequency(action.hz, standby)
             elif action.kind == "aside":
                 self.bus.publish(CrewSpeech(t=action.t, text=action.text, kind="callout"))
             elif action.kind == "note":

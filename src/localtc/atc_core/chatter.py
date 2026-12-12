@@ -131,6 +131,7 @@ class Scene:
     # The pilot's own flight held for the arrival traffic: {"fix", "heading", "turn", "altitude", "efc", "position"}.
     # The others still well out are held there too, stacked above it, as the pilot's flight was told.
     hold: dict[str, Any] | None = None
+    taken: set[str] = field(default_factory=set)  # runway ends nobody else is cleared to use now
 
 
 class Chatter:
@@ -258,7 +259,7 @@ class Chatter:
                 out.append(("request", "ground.taxi_to_gate_no_route", {"gate": other.gate}))
             elif doing == "taxiing_in" and route:
                 out.append(("request", "ground.taxi_in", {"taxi_route": tuple(reversed(route))}))  # the way back in
-        elif c == "tower" and runway and doing == "pattern" and wind is not None:
+        elif c == "tower" and runway and doing == "pattern" and wind is not None and runway not in scene.taken:
             # Training in the circuit: the touch and go, the option, the next circuit.
             out.append(("atc", "vfr.touch_and_go", {"runway": runway, "wind": wind}))
             out.append(("atc", "vfr.option", {"runway": runway, "wind": wind}))
@@ -271,10 +272,10 @@ class Chatter:
                 station, mhz = scene.handoff
                 out.append(("atc", "vfr.service_terminated", {"station": station, "frequency": mhz}))
         elif c == "tower" and runway:
-            if doing == "holding":
+            if doing == "holding" and runway not in scene.taken:
                 out.append(("request", "tower.takeoff", {"runway": runway}))
                 out.append(("request", "tower.luaw", {"runway": runway}))
-            elif doing == "landing" and wind is not None:
+            elif doing == "landing" and wind is not None and (other.runway or runway) not in scene.taken:
                 out.append(("atc", "tower.land", {"runway": other.runway or runway, "wind": wind}))
         elif c == "approach" and doing in ("descending", "level") and (held := self._held(scene, other)) is not None:
             return held  # (the pilot's flight in the hold: this one held, or told its number)

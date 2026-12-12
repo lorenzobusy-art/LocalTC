@@ -774,15 +774,25 @@ const TaxiBox = {
 // The ATC tab's button: the copilot sets the next frequency, on COM1 active or in standby (remembered).
 const Tune = {
   mode() { return Prefs.get("tune-mode", "swap") || "swap"; },
-  show() { $$("#tune-mode [data-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === this.mode()))); },
-  async go() {
+  on() { return Prefs.get("tune-auto", "") === "on"; },
+  show() {
+    $$("#tune-mode [data-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === this.mode())));
+    $("#btn-copilot-tune").setAttribute("aria-pressed", String(this.on()));
+  },
+  // On: each new frequency is set as it's given (the app does it, this window open or not); the one waiting, at once.
+  toggle() {
+    Prefs.set("tune-auto", this.on() ? "" : "on");
+    this.show();
+    if (this.on() && S.flight) this.go(true);
+  },
+  async go(quiet = false) {
     try {
       const r = await api("radio/copilot_tune", { mode: this.mode() });
-      toast(r.done ? `Copilot: ${r.done}` : "No new frequency to set");
+      if (r.done || !quiet) toast(r.done ? `Copilot: ${r.done}` : "No new frequency to set");
     } catch (e) { toast(e.message, true); }
   },
 };
-$("#btn-copilot-tune").onclick = () => Tune.go();
+$("#btn-copilot-tune").onclick = () => Tune.toggle();
 
 // The ATC tab's direct buttons: each fix of the plan ahead (and the arrival's) asks for a direct on COM1 ("Request
 // direct to SODVU"), as if typed; once ATC has cleared the flight direct to it and waits for the readback, the same

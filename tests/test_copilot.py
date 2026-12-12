@@ -7,6 +7,7 @@ import asyncio
 from pathlib import Path
 
 import msgspec
+import pytest
 
 from localtc.airports import load_airport_dir
 from localtc.atc_core.engine import AtcEngine, EngineConfig
@@ -181,3 +182,36 @@ def test_a_corrected_taxi_route_is_read_back_as_written():
     copilot._evaluated["ground.taxi_out"] = SimpleNamespace(mismatched={"taxi_route": "I"}, missing=[])
     words = copilot._correction("ground.taxi_out", {"taxi_route": ("I", "GATE4", "LB"), "runway": "32R"})
     assert words is not None and words.startswith("T") and "I, GATE4, LB" in words, words
+
+
+@pytest.mark.parametrize("on, mode, sent", [
+    (True, "standby", [("COM_STBY_RADIO_SET_HZ", 121_900_000)]),
+    (True, "swap", [("COM_STBY_RADIO_SET_HZ", 118_300_000), (1, 121_900_000)]),
+    (False, "swap", []),
+])
+def test_the_buttons_frequency_is_set_once_as_picked(on, mode, sent):
+    """The ATC tab's button left on: each new frequency, a few seconds after it's read back, active or standby."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from localtc.atc_core.service import AtcService
+
+    calls = []
+
+    class Source:
+        async def send(self, command):
+            calls.append((getattr(command, "name", None) or command.radio, getattr(command, "value", None) or command.hz))
+
+    engine = SimpleNamespace(next_frequency=lambda: (121.9, "Ground"), cfg=SimpleNamespace(online_network=""), state=SimpleNamespace(
+        pending=object(), aircraft=SimpleNamespace(tx_radio=1, tx_mhz=118.3)))
+    service = AtcService(engine, SimpleNamespace(subscribe=lambda *a, **k: None), Source(), None)
+    service.tune_prefs = lambda: (on, mode)
+
+    async def run():
+        await service._auto_tune(1.0)  # the readback still owed
+        engine.state.pending = None
+        for t in (2.0, 7.0, 30.0):
+            await service._auto_tune(t)
+
+    asyncio.run(run())
+    assert calls == sent

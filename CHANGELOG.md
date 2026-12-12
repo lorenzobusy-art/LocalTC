@@ -158,6 +158,13 @@ a new minor version adds features, a patch fixes them.
   empty).
 
 ### Fixed
+- **No landing clearance onto an occupied runway:** tower waits for it to be vacated (no more "cleared to land" behind a
+  departure still on it), sends you around if it still isn't at the last moment (unless the one ahead is already far down
+  it and rolling out), and the other flights on the frequency
+  are never cleared to land, take off or line up on the runway you're on or about to use.
+- **Copilot: next frequency is now on or off:** left on, each frequency you're given is set after the readback, in the
+  active radio or in standby as picked beside it. Active / Standby also applies to the changes the assisting copilot
+  already makes by itself.
 - **No airport data asked of the sim close to the ground:** below 3,000 feet, on the takeoff roll and on the rollout LocalTC no longer lists or fetches the airports around. On final the destination's whole layout was asked for again as it became the nearest, a likely stutter before touchdown.
 - **A VATSIM or IVAO centre that calls you early is recognised:** tuned to a centre whose airspace is further along your route (Bremen's radar over the Dutch coast), LocalTC found nobody on the frequency, left your calls unanswered and the copilot called "Altitude!" against LocalTC's old level. You're with them as soon as you tune them.
 - **A moment on COM2 isn't leaving the network:** a second transmitting on COM2 (unicom) brought LocalTC's ATC back. It takes ten seconds now, with COM1 still on the network's controller.

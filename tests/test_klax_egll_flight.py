@@ -123,10 +123,13 @@ def test_no_handing_back_and_forth_along_a_boundary(replay):
 
 def test_cleared_to_land_is_taken_back_for_traffic_appearing_ahead(replay):
     """The sim put an A321 on a two mile final after the landing clearance: "number two" with it still standing read
-    backwards. Now it's "continue", and the clearance comes again once the runway's free."""
+    backwards. Now it's "continue", and no clearance while the A321 is on the runway: still there at the last moment,
+    the flight is sent around."""
     sequenced = next(line for line in replay if "number two, follow" in line)
     assert sequenced.rstrip(".").endswith("continue"), sequenced
-    assert any("cleared to land" in line for line in atc(replay, at(sequenced), at(sequenced) + 120))
+    after = atc(replay, at(sequenced) + 1, at(sequenced) + 130)
+    assert not any("cleared to land" in line for line in after), after
+    assert any("go around" in line for line in after), after
 
 
 def test_the_taxi_in_is_to_a_stand_the_a350_fits(replay):

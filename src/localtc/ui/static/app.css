@@ -825,3 +825,4 @@ html[data-theme="daylight"] .linkbtn:hover { color: var(--red); }
 .map-bottom .maptaxi .mt-row { flex-wrap: nowrap; }
 
 .check-row.disabled { opacity: .5; cursor: not-allowed; }
+#btn-copilot-tune[aria-pressed="true"] { background: var(--teal); border-color: #41807b; color: #fff; }  /* on: every frequency */

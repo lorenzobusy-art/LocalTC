@@ -768,6 +768,9 @@ class AppController:
 
     def _on_ready(self, live: LiveSession) -> None:
         self.live = live
+        if live.atc is not None:  # the ATC tab's frequency button and Active / Standby, as they're left
+            live.atc.tune_prefs = lambda: (self.view_prefs.get("tune-auto") == "on",
+                                           self.view_prefs.get("tune-mode") or "swap")
         self._last_recording = live.recording or self._last_recording
         if self.muted:
             live.mute(True)

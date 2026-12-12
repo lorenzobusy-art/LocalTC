@@ -79,13 +79,19 @@ def test_an_occupied_runway_with_a_free_parallel_is_a_sidestep():
     assert "tower.sidestep_land" in said(engine, out), said(engine, out)
 
 
-def test_a_departure_starting_its_roll_gets_the_landing_clearance_with_it():
+def test_no_landing_clearance_until_the_runway_is_vacated():
     engine = parallel_engine()
     engine.handle(TrafficSnapshot(t=1.0, targets=(on_runway(engine, "14R", 50.0),)))
     tick = tuned_tower(engine, 4.5)
-    ids = [i for dt in (0.0, 15.0, 30.0) for i in said(engine, engine.handle(msgspec.structs.replace(tick, t=tick.t + dt)))]
-    assert "tower.land_after_departure" in ids and "tower.sidestep_land" not in ids, ids
-    assert engine.conditions.active("after_departure") is not None
+
+    def at(dt):
+        return said(engine, engine.handle(msgspec.structs.replace(tick, t=tick.t + dt)))
+
+    ids = [i for dt in (0.0, 10.0, 20.0) for i in at(dt)]
+    assert not {"tower.land", "tower.land_after_departure"} & set(ids), ids
+    engine.handle(TrafficSnapshot(t=tick.t + 25.0, targets=()))
+    ids = [i for dt in (26.0, 35.0, 45.0) for i in at(dt)]
+    assert "tower.land" in ids, ids
 
 
 # --- named visuals ----------------------------------------------------------------------------------------------------
@@ -249,3 +255,13 @@ def test_the_panel_is_built_and_comes_out_when_turned_off(tmp_path):
     assert put == [tmp_path / "Community" / "localtc-panel"] and (put[0] / "layout.json").exists()
     assert simpkg.uninstall_panel([tmp_path]) == put and not put[0].exists()
     assert simpkg.uninstall_panel([tmp_path]) == []
+
+
+def test_the_others_are_not_cleared_onto_a_runway_that_is_taken():
+    from localtc.atc_core import chatter
+
+    scene = chatter.Scene("tower", "Boeing Tower", runway="14R", wind=None, taken={"14R", "32L"})
+    other = chatter.Other(1, Callsign.named("DAL123"), "holding")
+    assert chatter.Chatter(TemplateLibrary.load())._options(scene, other) == []
+    scene.taken = set()
+    assert [iid for _, iid, _ in chatter.Chatter(TemplateLibrary.load())._options(scene, other)] == ["tower.takeoff", "tower.luaw"]

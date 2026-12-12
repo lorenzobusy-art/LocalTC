@@ -410,6 +410,7 @@ GO_AROUND_NM = 1.5  # short final: an aircraft still on the runway means going a
 GO_AROUND_THEN_S = 8.0  # tower's "go around", then this long after, the heading, altitude and frequency
 GO_AROUND_LATE_NM = 0.8  # ... one on it still moving (slowing to turn off) is given until this close in to be off it
 RUNWAY_MOVING_KT = 5.0
+GO_AROUND_NOT_CLEARED_NM = 0.25  # no landing clearance by here and the runway still not vacated: around
 # Landing traffic this close on final and a departure waits for it: 4 nm (about 90 s at approach speed)
 # with the runway empty, 6 nm when it first has to be vacated, 2.5 nm once lined up and ready to roll.
 DEPARTURE_ARRIVAL_NM, OCCUPIED_ARRIVAL_NM, LINED_UP_ARRIVAL_NM = 4.0, 6.0, 2.5
@@ -2994,13 +2995,11 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             runway = self._landing_runway(own)
             # Cleared once the runway is empty and nobody's still ahead on the same final: the one in front is
             # cleared first. Cleared behind an A321 on a two mile final, then told "number two", sounded backwards.
-            occupying = self._traffic_on_runway(own, runway) if runway is not None else None
+            occupying = self._on_the_runway(runway) if runway is not None else None
             if on_final and not spoke_here and t - self._tuned_since < TOWER_CHECKIN_WAIT_S:
                 pass  # the pilot's call first (Kennedy Tower cleared to land the instant it was tuned, unannounced)
             elif on_final and (runway is None or (occupying is None and self._traffic_ahead(own, runway) is None)):
                 self._clear_to_land(t, own, st.comms.tuned, delay=False)
-            elif on_final and occupying is not None and self.cfg.unscripted and self._departing_ahead(own, runway, occupying):
-                self._clear_after_departure(t, own, st.comms.tuned, runway, occupying)
             elif on_final and occupying is not None and self.conditions.active("vacate") is None \
                     and t - self._continued_t > CONTINUE_EVERY_S:
                 self._continued_t = t
@@ -3638,7 +3637,28 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                              approach=plan["approach"] if plan is not None else None,
                              approach_alt=plan["approach_alt"] if plan is not None else 3000,
                              atis=atis.letter if plan is not None and (atis := self.current_atis(facility.airport)) else "",
-                             hold=self._hold_for_others(facility))
+                             hold=self._hold_for_others(facility), taken=self._runways_taken(facility, own))
+
+    def _runways_taken(self, facility: Facility, own: OwnshipState) -> set[str]:
+        """The runway ends the other flights can't be cleared to use: the pilot's (on it, cleared onto it or on a short
+        final to it) and any with an aircraft on the ground on it."""
+        geo = self.geometry(facility.airport)
+        if geo is None:
+            return set()
+        st, final = self.state, self.tracker.context.final
+        names = {on.name for t in self._traffic.values() if t.on_ground and (on := geo.runway_at(t.lat, t.lon)) is not None}
+        if own.on_ground and (on := geo.runway_at(own.lat, own.lon, 30.0)) is not None:
+            names.add(on.name)
+        mine = []
+        if facility.airport == st.flight.origin and own.on_ground and ({"takeoff", "line_up"} & set(st.clearances)):
+            mine.append(st.assignments.departure_runway)
+        if facility.airport == st.flight.destination and not own.on_ground:
+            if "landing" in st.clearances:
+                mine.append(st.assignments.arrival_runway)
+            if final is not None and final.distance_nm <= LANDING_CLEARANCE_NM:
+                mine.append(final.end.ident)
+        names |= {end.runway.name for ident in mine if ident and (end := geo.end(ident)) is not None}
+        return {end.ident for end in geo.ends if end.runway.name in names}
 
     def _hold_for_others(self, facility: Facility) -> dict[str, Any] | None:
         """The pilot's own hold for the arrival traffic, for the others approach (or the centre) holds with it."""
@@ -4689,6 +4709,29 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             return target
         return None
 
+    def _on_the_runway(self, runway: str) -> TrafficTarget | None:
+        """Any aircraft still on the arrival runway, rolling or not: no landing clearance until it's off (tighter than
+        ``_traffic_on_runway``, which is what sends a flight around). The one exception, at the very last moment: one
+        far down it and rolling out (ICAO's reduced runway separation)."""
+        geo = self.geometry(self.state.flight.destination)
+        end = geo.end(runway) if geo is not None else None
+        if end is None:
+            return None
+        own, final = self.state.aircraft, self.tracker.context.final
+        last = own is not None and not own.on_ground and final is not None and final.distance_nm <= GO_AROUND_NOT_CLEARED_NM
+        ux, uy = math.sin(math.radians(end.heading_true)), math.cos(math.radians(end.heading_true))
+        for t in self._traffic.values():
+            if not t.on_ground or (on := geo.runway_at(t.lat, t.lon)) is None or on.name != end.runway.name:
+                continue
+            x, y = geo.xy(t.lat, t.lon)
+            along = (x - end.threshold[0]) * ux + (y - end.threshold[1]) * uy
+            to_threshold_s = math.dist(geo.xy(own.lat, own.lon), end.threshold) / (max(own.gs_kt, 60.0) * KT_TO_MS) if last else 0.0
+            if last and along + t.gs_kt * KT_TO_MS * to_threshold_s >= LANDING_ZONE_M and t.gs_kt >= RUNWAY_VACATING_KT \
+                    and abs(((t.hdg_true - end.heading_true + 540) % 360) - 180) < 45:
+                continue
+            return t
+        return None
+
     def _runway_conflict(self, own: OwnshipState) -> bool:
         """Short final with somebody still on the runway: send this one around.
 
@@ -4703,6 +4746,9 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             return False
         runway = self._landing_runway(own)
         occupant = self._traffic_on_runway(own, runway) if runway is not None else None
+        if occupant is None and runway is not None and "landing" not in st.clearances \
+                and ctx.final.distance_nm <= GO_AROUND_NOT_CLEARED_NM:
+            occupant = self._on_the_runway(runway)  # still not cleared, the runway still not vacated: around
         if occupant is None:
             return False
         if occupant.object_id in self._seen_airborne and occupant.gs_kt >= RUNWAY_MOVING_KT \
@@ -8790,7 +8836,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         on_final = ctx.final is not None and ctx.final.distance_nm <= LANDING_CLEARANCE_NM
         landing = runway or (self._landing_runway(own) if own is not None else None)
         if "emergency" in st.flags or (on_final and own is not None and (
-                landing is None or (self._traffic_on_runway(own, landing) is None
+                landing is None or (self._on_the_runway(landing) is None
                                     and self._traffic_ahead(own, landing) is None))):
             self._clear_to_land(t, own, facility, delay=True, runway=runway)
             return
@@ -8812,6 +8858,10 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if runway is None or own is None:
             if delay:  # the pilot asked, and we can't tell which runway; an automatic call just waits
                 self._schedule(t, "common.say_again", {}, facility)
+            return
+        if "emergency" not in st.flags and self._on_the_runway(runway) is not None:
+            if delay:  # asked for: not yet, somebody is still on it
+                self._schedule(t, "tower.continue", {"runway": runway}, facility, expects_readback=False)
             return
         landing = self._vfr_landing() if self._vfr else "tower.land"
         notes = [n for n in (self._wake_caution(runway, t, landing=True), self._caution_note(st.flight.destination))

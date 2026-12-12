@@ -116,7 +116,7 @@
 
       <!-- The copilot puts the next frequency on COM1: active (the old one to standby) or standby only -->
       <div class="tunebar" id="tune-bar">
-        <button class="btn small" id="btn-copilot-tune" title="The copilot sets the frequency you've been sent to (by LocalTC or the online network)">Copilot: next frequency</button>
+        <button class="btn small" id="btn-copilot-tune" aria-pressed="false" title="On: the copilot sets each frequency you're given, in active or standby as picked beside">Copilot: next frequency</button>
         <div class="seg" id="tune-mode" role="group" aria-label="How the copilot sets it">
           <button class="btn small" data-mode="swap" aria-pressed="true" title="On COM1 active, the old one to standby">Active</button><button class="btn small" data-mode="standby" aria-pressed="false" title="In standby only: you flip it">Standby</button>
         </div>
