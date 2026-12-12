@@ -153,6 +153,7 @@ a new minor version adds features, a patch fixes them.
   empty).
 
 ### Fixed
+- **No airport data asked of the sim close to the ground:** below 3,000 feet, on the takeoff roll and on the rollout LocalTC no longer lists or fetches the airports around. On final the destination's whole layout was asked for again as it became the nearest, a likely stutter before touchdown.
 - **A VATSIM or IVAO centre that calls you early is recognised:** tuned to a centre whose airspace is further along your route (Bremen's radar over the Dutch coast), LocalTC found nobody on the frequency, left your calls unanswered and the copilot called "Altitude!" against LocalTC's old level. You're with them as soon as you tune them.
 - **A moment on COM2 isn't leaving the network:** a second transmitting on COM2 (unicom) brought LocalTC's ATC back. It takes ten seconds now, with COM1 still on the network's controller.
 - **No "hold short" with the network's tower:** the copilot can't hear their clearances, and said "hold short, runway 05L" lining up for 23R. With LocalTC's ATC it names the end of the runway you're using.

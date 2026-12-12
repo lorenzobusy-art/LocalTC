@@ -3,6 +3,7 @@
 import asyncio
 import sys
 
+import msgspec
 import pytest
 from helpers.contract import check_source_contract
 from helpers.sim_fakes import USER_OBJECT_ID, FakeSimConnect, data_message, open_message
@@ -206,3 +207,18 @@ def test_unhandled_message_types_are_ignored():
 
     exc = parse_message(build_message(RecvException(dwException=7), RecvId.EXCEPTION))
     assert isinstance(exc, ExceptionInfo) and exc.name == "NAME_UNRECOGNIZED"
+
+
+def test_no_airports_are_listed_close_to_the_ground():
+    """A stutter just before touchdown: the destination's layout asked of the sim on short final."""
+    from localtc.atc_core import online
+    from localtc.sim_bridge.simconnect_source import _near_ground
+
+    def own(ground: bool, agl: float, gs: float = 140.0, runway: bool = False):
+        state = online.point(45.6, 8.7, ground=ground, alt_ft=agl, agl_ft=agl)
+        return msgspec.structs.replace(state, gs_kt=gs, on_runway=runway)
+
+    assert _near_ground(own(False, 235)) and _near_ground(own(False, 2900))
+    assert not _near_ground(own(False, 3100)) and not _near_ground(own(False, 36000))
+    assert _near_ground(own(True, 0, gs=120)) and _near_ground(own(True, 0, gs=20, runway=True))
+    assert not _near_ground(own(True, 0, gs=15)) and not _near_ground(own(True, 0, gs=0))

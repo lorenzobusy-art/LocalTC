@@ -169,6 +169,17 @@ POLL_INTERVAL_S = 0.005
 PAUSE_SETTLE_S = 1.0
 
 _STOP = object()
+NEAR_GROUND_AGL_FT = 3000.0  # below this in the air ...
+ROLLING_KT = 40.0  # ... or on a runway or faster than this on the ground: ``_near_ground``
+
+
+def _near_ground(own: OwnshipState) -> bool:
+    """On final, climbing out, on the takeoff roll or the rollout. The airports around aren't listed or fetched then:
+    a big airport's whole layout asked of the sim (the destination's again, as it became the nearest) held it up
+    seconds before touchdown. The last list stands, and what ATC asks for by name is still fetched (a diversion)."""
+    if own.on_ground:
+        return own.on_runway or own.gs_kt > ROLLING_KT
+    return own.alt_agl_ft < NEAR_GROUND_AGL_FT
 
 
 class SimConnectApi(Protocol):
@@ -235,6 +246,7 @@ class SimConnectSource:
         self._tx_sim: tuple[bool, bool] | None = None  # ... and the aircraft's own selector since
         self._simvar_definitions: dict[str, int] = {}  # variable -> data definition id, this connection
         self._position: tuple[float, float] | None = None
+        self._near_ground = False  # low in the air, or fast on the ground: no airports asked of the sim by themselves
         self._assemblers: dict[int, facilities.AirportAssembler] = {}
         self._fetched_airports: set[str] = set()
         self._airport_list: list = []
@@ -482,7 +494,7 @@ class SimConnectSource:
                                                                 SimObjectType.AIRCRAFT)
                         except SimConnectError as exc:
                             log.info("Traffic identity not available: %s", exc)
-                if nearest_period and self._position is not None and now >= next_nearest:
+                if nearest_period and self._position is not None and now >= next_nearest and not self._near_ground:
                     self._airport_list, self._airport_list_received = [], 0
                     dll.request_facilities_list(handle, FacilityListType.AIRPORT, REQ_AIRPORT_LIST)
                     next_nearest = now + nearest_period
@@ -1187,6 +1199,7 @@ class SimConnectSource:
             self._user_object_id = msg.object_id
             ownship = self._with_radio_chosen(defs.ownship_from_raw(defs.unpack(defs.OWNSHIP, msg.payload), t))
             self._position = (ownship.lat, ownship.lon)
+            self._near_ground = _near_ground(ownship)
             self._emit(ownship)
         elif msg.request_id == REQ_IDENTITY:
             identity = defs.identity_from_raw(defs.unpack(defs.IDENTITY, msg.payload), t)
