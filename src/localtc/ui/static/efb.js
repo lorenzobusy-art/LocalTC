@@ -6,7 +6,8 @@ const Efb = {
   section: "briefing", state: {}, briefIcao: "", airportIcao: "", chartIcao: "", gateMap: null, chartfoxPoll: null,
   SECTIONS: [["briefing", "Briefing"], ["plan", "Plan & fuel"], ["airport", "Airport & gates"], ["charts", "Charts"],
     ["checklists", "Checklists"], ["scratchpad", "Scratchpad"], ["ops", "Airport Ops"], ["lookup", "Airport Lookup"],
-    ["docs", "Documents"], ["achievements", "Achievements"], ["printer", "Printer"]],
+    ["docs", "Documents"], ["achievements", "Achievements"], ["printer", "Printer"],
+    ["tablet", "Tablet"]],
 
   init() {
     $("#efb-nav").innerHTML = this.SECTIONS.map(([id, label]) =>
@@ -357,6 +358,47 @@ const Efb = {
       if (!text) return;
       try { await api("efb/ops_note", { text, kind: $("#ops-kind").value }); $("#ops-note").value = ""; } catch (e) { fail(e); }
     };
+  },
+
+  /* --- the tablet server (ui/tablet.py): this app and other pages of the PC on a tablet on the local network --- */
+  async render_tablet(body) {
+    this.tabletDraw(body, await api("tablet"));
+  },
+  tabletDraw(body, st) {
+    const status = st.running ? `<b style="color:var(--green)">Running</b>` : st.on ? `<b class="error">Not running</b>` : `<b class="muted">Off</b>`;
+    const row = (p = {}) => `<div class="row tb-link">
+      <input type="text" data-tb="icon" maxlength="64" size="3" value="${esc(p.icon || "")}" placeholder="Icon" title="An emoji">
+      <input type="text" data-tb="name" maxlength="24" size="14" value="${esc(p.name || "")}" placeholder="Name">
+      <input type="text" data-tb="address" size="34" value="${esc(p.address || "")}" placeholder="Address: localhost:8083 or a website" spellcheck="false">
+      <input type="number" data-tb="port" min="1024" max="65535" value="${esc(p.port || "")}" placeholder="Port" title="The port on the network (empty: picked by itself)">
+      <span class="small muted">${p.busy ? "Port taken" : p.answering === false ? "Not answering" : p.answering ? "Answering" : ""}</span>
+      <button class="btn small" data-tb-remove>Remove</button></div>`;
+    body.innerHTML = `<div class="efbgrid">
+      <div class="panel efbcard wide"><h3>What it does</h3>
+        <div class="small">Shows this app, and other web pages of this PC (an aircraft's tablet, your flight bag), on a tablet or phone on your home network: one full-screen page with a bar at the bottom to go from one to the next. Turn it on, then open the link below in the tablet's browser.</div>
+        <div class="small muted">Anyone on your network can open it and use LocalTC from there. Turn it on only on a network you trust. Windows may ask to let LocalTC through its firewall: allow it on private networks.</div></div>
+      <div class="panel efbcard wide"><h3>Server</h3>
+        <div class="row">${status}<label class="check-row small"><input type="checkbox" id="tb-on" ${st.on ? "checked" : ""}> Tablet server on</label></div>
+        ${st.error ? `<div class="small error" translate="no">${esc(st.error)}</div>` : ""}
+        ${st.on ? `<div class="row"><span class="small">Open on the tablet:</span> <a translate="no" href="${esc(st.url)}" target="_blank" rel="noopener">${esc(st.url)}</a>
+          <button class="btn small" id="tb-copy">Copy</button></div>` : ""}</div>
+      <div class="panel efbcard wide"><h3>Links</h3>
+        <div class="small muted">localtc (this app) is always the last one in the bar.</div>
+        <div id="tb-links">${st.pages.map(row).join("")}</div>
+        <div class="row"><button class="btn small" id="tb-add">Add a link</button>
+        <button class="btn small primary" id="tb-save">Save links</button></div></div></div>`;
+    const send = async (args, ok) => {
+      try { this.tabletDraw(body, await api("tablet", args)); if (ok) toast(ok); } catch (e) { fail(e); }
+    };
+    const bind = (el) => ($("[data-tb-remove]", el).onclick = () => el.remove());
+    $$(".tb-link", body).forEach(bind);
+    $("#tb-add").onclick = () => { $("#tb-links").insertAdjacentHTML("beforeend", row()); bind($("#tb-links").lastElementChild); };
+    const links = () => $$(".tb-link", body).map((el) => Object.fromEntries($$("[data-tb]", el).map((i) => [i.dataset.tb, i.value.trim()])))
+      .filter((p) => p.name || p.address);
+    $("#tb-save").onclick = () => send({ pages: links() }, "Saved");
+    $("#tb-on").onchange = () => send({ on: $("#tb-on").checked, pages: links() });
+    const copy = $("#tb-copy");
+    if (copy) copy.onclick = () => navigator.clipboard.writeText(st.url).then(() => toast("Copied"), fail);
   },
 
   /* --- the cockpit printer (ui/printer_api.py): the OFP, the network's controllers on the route, the ATIS or METAR --- */

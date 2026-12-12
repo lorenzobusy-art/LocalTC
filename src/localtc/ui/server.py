@@ -127,7 +127,7 @@ class AppServer:
             writer.close()
 
     def refuses(self, method: str, path: str, headers: dict[str, str]) -> bool:
-        """A request this server won't take at all (the tablet remote's: ui/tablet.py)."""
+        """A request this server won't take at all (the tablet server's: ui/tablet.py)."""
         return False
 
     async def _respond(self, method: str, path: str, query: str, body: bytes) -> tuple[int, str, bytes]:

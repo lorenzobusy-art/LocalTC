@@ -7,6 +7,11 @@ a new minor version adds features, a patch fixes them.
 ## [0.6.4] - Upcoming
 
 ### Added
+- **LocalTC on a tablet (EFB > Tablet):** turn on the tablet server and open its address in a tablet's or phone's
+  browser on your home network: one full-screen page with this whole app ("localtc") and a bar at the bottom to go
+  to other web pages of the PC, such as an aircraft's tablet or your flight bag. Add, change and remove the links on
+  the same page, with their icons. Off until you turn it on; anyone on your network can use it while it is. Nothing
+  else to install.
 - **The cockpit printer (EFB > Printer):** a mini ESC/POS thermal printer (a 58 mm roll) installed as a Windows
   printer, set into a home cockpit's panel, prints:
   - the SimBrief OFP, in the sections you pick (times and levels, fuel and weights, the alternate, weather and NOTAMs,

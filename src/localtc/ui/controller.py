@@ -200,6 +200,9 @@ class AppController:
         from localtc.ui.printer_api import PrinterRoutes
 
         self.printer = PrinterRoutes(self)  # the EFB's Printer page: the cockpit printer (ui/printer_api.py)
+        from localtc.ui.tablet import Tablet
+
+        self.tablet = Tablet(self, data_dir())  # EFB > Tablet: this app and others on a tablet (ui/tablet.py)
         self._ofp_pending: tuple[str, dict] | None = None  # (its id, the OFP) fetched for New Flight, not yet saved
         self._last_atc: AtcTransmission | None = None
         self._zones_who: tuple = ()
@@ -275,6 +278,7 @@ class AppController:
             **self.pilot.routes(),
             **self.efb.routes(),
             **self.printer.routes(),
+            **self.tablet.routes(),
         }
 
     def attach(self, loop: asyncio.AbstractEventLoop) -> None:

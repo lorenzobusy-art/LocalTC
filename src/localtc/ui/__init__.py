@@ -65,9 +65,7 @@ def run_app(*, config_path: str | None = None, port: int | None = None, browser:
             except OSError as exc:
                 log.warning("The sim's LocalTC panel has no port %d (%s): it shows nothing", controller.cfg.ui.panel_port, exc)
                 panel = None
-        from localtc.ui import tablet
-
-        remote = await tablet.start(controller, data_dir())  # only with its tablet.json
+        await controller.tablet.start()  # the tablet server (EFB > Tablet), when it's on
         stopped = asyncio.Event()
         stop["set"] = lambda: loop.call_soon_threadsafe(stopped.set)
         ready.set()
@@ -77,8 +75,7 @@ def run_app(*, config_path: str | None = None, port: int | None = None, browser:
         finally:
             await controller.shutdown()
             await server.close()
-            if remote is not None:
-                await remote.close()
+            await controller.tablet.close()
             if panel is not None:
                 await panel.close()
 

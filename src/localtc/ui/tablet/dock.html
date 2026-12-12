@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>LocalTC</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #10151c; font-family: system-ui, sans-serif; }
+
+  /* Each page fills the screen. The others stay loaded (as they were left), only hidden. */
+  .frame {
+    position: fixed; inset: 0; width: 100%; height: 100%;
+    border: 0; background: #fff;
+    visibility: hidden; z-index: 1; pointer-events: none;   /* the other tabs stay alive, hidden */
+  }
+  .frame.active { visibility: visible; z-index: 2; pointer-events: auto; }
+
+  /* localtc has its own buttons at the bottom: the bar doesn't cover them */
+  .frame.app { height: calc(100% - 82px - env(safe-area-inset-bottom)); }
+  body.nobar .frame.app { height: 100%; }
+
+  /* The bar, bottom centre */
+  #dock {
+    position: fixed; left: 50%; bottom: calc(10px + env(safe-area-inset-bottom));
+    transform: translateX(-50%); z-index: 100;
+    display: flex; gap: 6px; padding: 6px;
+    background: rgba(20, 22, 28, .78);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(255,255,255,.14); border-radius: 22px;
+    box-shadow: 0 8px 28px rgba(0,0,0,.45);
+    transition: transform .25s ease, opacity .25s ease;
+  }
+  #dock.hidden { transform: translate(-50%, 140%); opacity: 0; pointer-events: none; }
+
+  .tab {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    min-width: 64px; height: 56px; padding: 4px 10px; border: 0; border-radius: 16px;
+    background: transparent; color: #cfd3dc; cursor: pointer; font-size: 11px;
+    transition: background .15s, transform .15s, color .15s;
+  }
+  .tab .ico { font-size: 22px; line-height: 1.1; }
+  .tab .fav { width: 26px; height: 26px; object-fit: contain; border-radius: 6px; display: block; }
+  .tab.active { background: rgba(255,255,255,.18); color: #fff; transform: translateY(-3px); }
+  .tab:active { transform: scale(.94); }
+
+  /* The handle that brings the bar back */
+  #toggle {
+    position: fixed; left: 50%; bottom: 0; transform: translateX(-50%); z-index: 101;
+    width: 64px; height: 18px; border: 0; border-radius: 12px 12px 0 0;
+    background: rgba(20,22,28,.6); color: #fff; font-size: 12px; line-height: 18px;
+    opacity: 0; pointer-events: none; transition: opacity .25s;
+  }
+  #dock.hidden ~ #toggle { opacity: 1; pointer-events: auto; }
+  #hide {
+    width: 28px; min-width: 28px; padding: 0; height: 56px; font-size: 14px; opacity: .6;
+  }
+</style>
+</head>
+<body>
+
+<div id="frames"></div>
+<div id="dock"></div>
+<button id="toggle" aria-label="Show the bar">▲</button>
+
+<script>
+const framesEl = document.getElementById('frames');
+const dock = document.getElementById('dock');
+const toggle = document.getElementById('toggle');
+const frames = [], tabs = [];
+const local = (p) => p.url || `http://${location.hostname}:${p.port}${p.path}`;
+
+function show(i) {
+  const f = frames[i];
+  if (!f) return;
+  if (!f.getAttribute('src')) f.src = f.dataset.src;
+  frames.forEach((x, k) => x.classList.toggle('active', k === i));
+  tabs.forEach((t, k) => t.classList.toggle('active', k === i));
+  try { localStorage.setItem('dock_last', tabs[i].dataset.name); } catch (e) {}
+}
+
+function build(pages) {
+  pages.forEach((p, i) => {
+    const f = document.createElement('iframe');
+    f.className = p.name === 'localtc' ? 'frame app' : 'frame';
+    f.dataset.src = local(p);   // loaded the first time its tab is opened
+    f.title = p.name;
+    f.setAttribute('allow', 'fullscreen; autoplay; camera; microphone; geolocation; clipboard-read; clipboard-write; gamepad; accelerometer; gyroscope; midi');
+    f.setAttribute('allowfullscreen', '');
+    framesEl.appendChild(f);
+    frames.push(f);
+
+    const b = document.createElement('button');
+    b.className = 'tab';
+    b.dataset.name = p.name;
+    const ico = document.createElement('span');
+    ico.className = 'ico';
+    ico.textContent = p.emoji && !/\.\w{3,4}$/.test(p.emoji) ? p.emoji : '🌐';
+    const img = new Image();
+    img.onload = () => { img.className = 'fav'; ico.textContent = ''; ico.appendChild(img); };
+    img.src = p.img;
+    b.appendChild(ico);
+    b.appendChild(Object.assign(document.createElement('span'), { textContent: p.name }));
+    b.onclick = () => show(i);
+    dock.appendChild(b);
+    tabs.push(b);
+  });
+  const hide = Object.assign(document.createElement('button'), { className: 'tab', id: 'hide', textContent: '▼' });
+  hide.onclick = () => { dock.classList.add('hidden'); document.body.classList.add('nobar'); };
+  dock.appendChild(hide);
+  toggle.onclick = () => { dock.classList.remove('hidden'); document.body.classList.remove('nobar'); };
+  let start = 0;
+  try { start = Math.max(0, pages.findIndex((p) => p.name === localStorage.getItem('dock_last'))); } catch (e) {}
+  show(start);
+}
+
+/* The links changed on the PC (or LocalTC opened again): the page loads again by itself. */
+let version = null;
+async function check() {
+  try {
+    const v = await (await fetch('__version', { cache: 'no-store' })).text();
+    if (version !== null && v !== version) location.reload();
+    version = v;
+  } catch (e) {}
+}
+fetch('pages.json', { cache: 'no-store' }).then((r) => r.json()).then(build).catch(() => setTimeout(() => location.reload(), 5000));
+check();
+setInterval(check, 15000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+</script>
+</body>
+</html>

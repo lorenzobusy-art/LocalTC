@@ -1,90 +1,111 @@
-"""The tablet's remote (ui/tablet.py): off without its file, and only its own calls reachable."""
+"""The tablet server (ui/tablet.py, EFB > Tablet): off until turned on, the links checked, and what a tablet gets."""
 
 import asyncio
 import json
-from types import SimpleNamespace
+import socket
+
+import pytest
 
 from localtc.ui import tablet
-from localtc.ui.server import EventStream
+from localtc.ui.server import AppServer, EventStream, HttpError
 
 
-def test_off_without_its_file(tmp_path):
-    assert tablet.load(tmp_path) is None
+def test_off_with_no_links_until_set_up(tmp_path):
+    empty = {"on": False, "pages": [], "extra": []}
+    assert tablet.load(tmp_path) == empty
     (tmp_path / tablet.CONFIG).write_text("not json")
-    assert tablet.load(tmp_path) is None
-    (tmp_path / tablet.CONFIG).write_text("{}")
-    assert tablet.load(tmp_path) == {"port": tablet.DEFAULT_PORT, "frametablet": ""}
+    assert tablet.load(tmp_path) == empty
+
+
+def test_links_are_checked_and_given_ports():
+    pages = tablet.pages_from([{"name": "A", "address": "localhost:8083", "port": "9083"},
+                               {"name": "B", "address": "http://192.168.1.5/x", "port": ""},
+                               {"name": "C", "address": "https://example.com/", "port": 9100}], [])
+    assert [p["port"] for p in pages] == [9083, tablet.FIRST_PORT, 0]  # https: opened as it is
+    assert pages[0]["address"] == "http://localhost:8083"
+    for bad in ([{"name": "A", "address": ""}], [{"name": "A", "address": "ftp://x"}],
+                [{"name": "A", "address": "a b"}], [{"name": "A", "address": "x", "port": 80}],
+                [{"name": "A", "address": "x", "port": tablet.DOCK_PORT}],
+                [{"name": "A", "address": "x", "port": 9100}, {"name": "B", "address": "y", "port": 9100}]):
+        with pytest.raises(HttpError):
+            tablet.pages_from(bad, [])
 
 
 class Controller:
-    """What the remote asks of the app."""
-
     def __init__(self):
         self.stream = EventStream()
-        self.calls = []
-        self.live = None
-        self.flight, self.own = {}, None
-        self.status, self.status_detail, self.muted = "idle", "", False
-        self.cfg = SimpleNamespace(copilot=SimpleNamespace(mode="off"), voice=SimpleNamespace(enabled=True),
-                                   crew=SimpleNamespace(enabled=True))
+        self.on_connect = None
+        self.said = []
 
-    def __getattr__(self, name):
-        if not name.startswith("api_"):
-            raise AttributeError(name)
-
-        async def call(args):
-            self.calls.append((name, args))
+    def routes(self):
+        async def say(args):
+            self.said.append(args)
             return {}
 
-        return call
+        async def save(args):
+            raise AssertionError("not from the tablet")
+
+        return {("POST", "radio/say"): say, ("POST", "tablet"): save}
 
 
-async def request(port, method, path, *, headers=(), body=b""):
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+async def request(port, method, path, body=b""):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
-    head = [f"{method} {path} HTTP/1.1", "Host: x", f"Content-Length: {len(body)}", "Connection: close", *headers]
+    head = [f"{method} {path} HTTP/1.1", f"Host: 127.0.0.1:{port}", f"Content-Length: {len(body)}"]
     writer.write(("\r\n".join(head) + "\r\n\r\n").encode() + body)
     await writer.drain()
-    head = (await reader.readuntil(b"\r\n\r\n")).decode()
-    length = int(head.split("Content-Length: ")[1].split("\r\n")[0])
-    answer = await reader.readexactly(length)
+    answer = await asyncio.wait_for(reader.read(), timeout=5)  # the server closes after each answer
     writer.close()
-    return int(head.split(" ", 2)[1]), answer
+    head, _, content = answer.partition(b"\r\n\r\n")
+    return int(head.split(b" ")[1]), head.decode("latin-1").lower(), content
 
 
-def test_only_the_remotes_calls_and_only_from_its_page():
+def test_the_bar_and_the_links_passed_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(tablet, "lan_address", lambda: "127.0.0.1")
+
     async def run():
+        async def other(args):
+            return {"other": True}
+
+        behind = AppServer({("GET", "who"): other}, EventStream(), static_dir=tmp_path)
+        await behind.start()
         controller = Controller()
-        remote = tablet.Remote(controller)
-        port = await remote.start(0)
-        mine = ("X-LocalTC-Remote: 1",)
+        dock, app, link = free_port(), free_port(), free_port()
+        server = tablet.Tablet(controller, tmp_path, dock_port=dock, app_port=app)
+        await server.start()
         try:
-            status, page = await request(port, "GET", "/")
-            assert status == 200 and b"remote.js" in page
-            status, body = await request(port, "GET", "/api/state")
-            assert status == 200 and json.loads(body)["flying"] is False
-            for path in ("/api/events", "/api/settings", "/api/cloud", "/../server.py", "/static/../controller.py"):
-                assert (await request(port, "GET", path))[0] == 404, path
-            # Another site's page can't send the header: nothing happens
-            assert (await request(port, "POST", "/api/radio/say", body=b'{"text":"hi"}'))[0] == 404
-            assert controller.calls == []
-            assert (await request(port, "POST", "/api/radio/say", headers=mine, body=b'{"text":"hi"}'))[0] == 200
-            assert (await request(port, "POST", "/api/settings", headers=mine, body=b"{}"))[0] == 404
-            assert controller.calls == [("api_say", {"text": "hi"})]
+            assert (await server.state())["running"] is False
+            state = await server.api_save({"on": True, "pages": [{"name": "Other", "address": behind.url, "port": link}]})
+            assert state["running"] and not state["error"] and state["pages"][0]["answering"] is True
+
+            status, _, page = await request(dock, "GET", "/")
+            assert status == 200 and b"pages.json" in page
+            pages = json.loads((await request(dock, "GET", "/pages.json"))[2])
+            assert [(p["name"], p["port"]) for p in pages] == [("Other", link), ("localtc", app)]
+            assert b"<svg" in (await request(dock, "GET", "/icon/localtc"))[2]
+            for path in ("/settings.toml", "/icon/9", "/icon/../x"):
+                assert (await request(dock, "GET", path))[0] == 404, path
+
+            assert json.loads((await request(link, "GET", "/api/who"))[2]) == {"other": True}
+            assert (await request(app, "POST", "/api/radio/say", b'{"text":"hi"}'))[0] == 200
+            assert controller.said == [{"text": "hi"}]
+            assert (await request(app, "POST", "/api/tablet", b'{"on":false}'))[0] == 404  # decided on the PC
+
+            await behind.close()
+            status, _, page = await request(link, "GET", "/")
+            assert status == 502 and b"refresh" in page  # not open: it tries again
+
+            assert (await server.api_save({"on": False}))["running"] is False
+            with pytest.raises(OSError):
+                await asyncio.open_connection("127.0.0.1", app)
         finally:
-            await remote.close()
-
-    asyncio.run(run())
-
-
-def test_the_microphone_is_let_go_when_the_tablet_goes_quiet(monkeypatch):
-    monkeypatch.setattr(tablet, "PTT_HOLD_S", 0.05)
-
-    async def run():
-        controller = Controller()
-        remote = tablet.Remote(controller)
-        await remote.api_ptt({"down": True})
-        await remote.api_ptt({"down": True})  # still held: not pressed again
-        await asyncio.sleep(0.2)
-        assert [a["down"] for _, a in controller.calls] == [True, False]
+            await server.close()
+            await behind.close()
+        assert tablet.load(tmp_path)["pages"][0]["name"] == "Other"
 
     asyncio.run(run())
