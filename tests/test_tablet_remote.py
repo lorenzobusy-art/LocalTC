@@ -3,6 +3,7 @@
 import asyncio
 import json
 import socket
+import urllib.parse
 
 import pytest
 
@@ -72,6 +73,14 @@ def test_the_bar_and_the_links_passed_on(tmp_path, monkeypatch):
         async def other(args):
             return {"other": True}
 
+        async def ports(reader, writer):
+            line = await reader.readline()
+            assert line.endswith(b"HTTP/1.0\r\n")  # HTTP/1.1 would let it answer in pieces
+            await reader.readuntil(b"\r\n\r\n")
+            body = json.dumps({"other": urllib.parse.urlsplit(behind.url).port, "gsxState": "running"}).encode()
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n" + body)
+            writer.close()
+
         behind = AppServer({("GET", "who"): other}, EventStream(), static_dir=tmp_path)
         await behind.start()
         controller = Controller()
@@ -95,6 +104,16 @@ def test_the_bar_and_the_links_passed_on(tmp_path, monkeypatch):
             assert (await request(app, "POST", "/api/radio/say", b'{"text":"hi"}'))[0] == 200
             assert controller.said == [{"text": "hi"}]
             assert (await request(app, "POST", "/api/tablet", b'{"on":false}'))[0] == 404  # decided on the PC
+
+            # The app's list of its own ports (FlightBagPro's) names the ones on the network, sent with no length
+            listing = await asyncio.start_server(ports, "127.0.0.1", 0)
+            where = f"http://127.0.0.1:{listing.sockets[0].getsockname()[1]}"
+            second = free_port()
+            await server.api_save({"pages": [{"name": "Other", "address": behind.url, "port": link},
+                                             {"name": "Bag", "address": where, "port": second}]})
+            named = json.loads((await request(second, "GET", "/__fbp/ports"))[2])
+            assert named == {"other": link, "gsxState": "running"}
+            listing.close()
 
             await behind.close()
             status, _, page = await request(link, "GET", "/")

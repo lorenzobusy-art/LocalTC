@@ -161,6 +161,8 @@ class Passer:
             host = f"{(asked or self.host) if self.host in LOOPBACK else self.host}:{self.target}"
             upgrade = any(k.lower() == "upgrade" for k, _ in headers)
             listing = path.startswith("/__fbp/ports") and bool(self.ports)
+            if listing:  # to be rewritten: asked the old way, so it isn't sent in pieces
+                line = f"{method} {path} HTTP/1.0"
             sent = []
             for name, value in headers:
                 low = name.lower()
@@ -223,15 +225,15 @@ class Passer:
             sent.append(("Connection", "close"))
         if method == "HEAD" or line.split(" ")[1:2] in (["204"], ["304"]):
             length = 0
-        if listing and length:
-            body = await reader.readexactly(length)
+        if listing and length != 0:
+            body = await (reader.read() if length is None else reader.readexactly(length))
             try:
                 data = json.loads(body)
                 data = {k: self.ports.get(v, v) if isinstance(v, int) else v for k, v in data.items()}
                 body = json.dumps(data).encode()
             except (ValueError, AttributeError):
                 pass
-            sent = [(k, str(len(body)) if k.lower() == "content-length" else v) for k, v in sent]
+            sent = [(k, v) for k, v in sent if k.lower() != "content-length"] + [("Content-Length", str(len(body)))]
             writer.write(_join(line, sent) + body)
         else:
             writer.write(_join(line, sent))
