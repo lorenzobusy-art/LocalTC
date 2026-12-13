@@ -1,7 +1,10 @@
+from types import SimpleNamespace
+
 from localtc.atc_core import region as regions
-from localtc.atc_core.engine import FROM_HERE
+from localtc.atc_core.engine import DISTRESS, FROM_HERE, MISHEARD_MAINTAIN
 from localtc.atc_core.phraseology import speech
 from localtc.atc_core.values import Callsign
+from localtc.crew.answers import answer
 from localtc.flightplan import parse_simbrief
 
 
@@ -30,3 +33,22 @@ def test_asking_to_go_from_the_holding_point():
         assert FROM_HERE.search(said), said
     for said in ("holding short runway 26L", "Tower, holding point Delta, ready for departure"):
         assert not FROM_HERE.search(said), said
+
+
+def test_a_maintain_heard_as_mayday():
+    heard = "Mayday, 1,000, did I want it?"
+    assert MISHEARD_MAINTAIN.match(heard) and not DISTRESS.search(heard)
+    for real in ("Mayday, mayday, mayday, Itarrow 1128", "Mayday, engine fire", "Mayday 4000 feet, engine failure"):
+        assert not (MISHEARD_MAINTAIN.match(real) and not DISTRESS.search(real)), real
+
+
+def test_the_frequency_asked_for_is_that_controller_s():
+    def facility(controller, station, mhz):
+        return SimpleNamespace(controller=controller, station=station, mhz=mhz, airport="LROP")
+
+    engine = SimpleNamespace(
+        state=SimpleNamespace(flight=SimpleNamespace(origin="LROP", destination="LIRN")),
+        facilities=[facility("clearance", "Otopeni Delivery", 121.955), facility("ground", "Otopeni Ground", 121.855)])
+    picture = SimpleNamespace(engine=engine, cockpit=SimpleNamespace(own=SimpleNamespace(on_ground=True)),
+                              turnaround_of=None)
+    assert answer("What is the frequency to robust clearance?", picture) == "Otopeni Delivery is 121.955."

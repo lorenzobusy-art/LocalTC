@@ -174,6 +174,11 @@ CANCEL_EMERGENCY = re.compile(r"\b(?:cancel(?:l?ing|led)?|no longer|negative|(?:
                               # "Emergency equipment not necessary": nor is the emergency
                               r"|\bemergency (?:equipment|services|vehicles|trucks)\b[\w ,.]{0,20}?\b(?:not|no longer|un)"
                               r"(?: |-)?(?:necessary|needed|required)\b", re.IGNORECASE)
+# "Maintain 4,000" heard as "Mayday, 1,000": a single "mayday" with a number straight after it, while an altitude's
+# readback is owed, and nothing said of what's wrong. A real one is said three times and says why.
+MISHEARD_MAINTAIN = re.compile(r"^\W*may ?day\b(?=\W*\d)", re.IGNORECASE)
+DISTRESS = re.compile(r"\b(?:emergency|declar\w*|engine|fire|smoke|fail\w*|medical|pressur\w*|fuel|hydraulic\w*|souls)\b",
+                      re.IGNORECASE)
 ROUTES_FROM_KEPT = 400  # other aircraft's routes from where they were, kept this many at most
 STAR_INTERCEPT_AGL_FT = 3000  # an ILS final joined about this high above the field, where nothing better is known
 BACKTRACK_FROM_M = 400.0  # joining the runway this far down it from the threshold ...
@@ -5193,6 +5198,9 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             if waiting is not None and waiting.matches(mhz):
                 facility = waiting
         pending = st.pending if st.pending is not None and facility is not None and st.pending.controller == facility.controller else None
+        if pending is not None and "altitude" in pending.expected and ev.source != "copilot" \
+                and MISHEARD_MAINTAIN.match(ev.text) and not DISTRESS.search(ev.text):
+            ev = msgspec.structs.replace(ev, text=MISHEARD_MAINTAIN.sub("Maintain", ev.text))
         if facility is None:
             st.exchanges.append(Exchange(t, "pilot", None, ev.text, None))
             where = f"{mhz:.3f}" if mhz is not None else "an unknown frequency"

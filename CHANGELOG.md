@@ -160,6 +160,9 @@ a new minor version adds features, a patch fixes them.
   empty).
 
 ### Fixed
+- **No emergency from a misheard readback:** "maintain 4,000" heard as "mayday, 1,000" while the readback was owed
+  is taken as the readback (and corrected), not as a Mayday.
+- **A frequency asked of the copilot** ("what's the frequency for clearance?") is that controller's, not the one tuned.
 - **The transition altitude and level of the aircraft:** the origin's and destination's are the SimBrief plan's (what
   the aircraft's computer is set up with), for ATC, the ATIS and the copilot's "Transition" calls, not the country's
   typical ones.

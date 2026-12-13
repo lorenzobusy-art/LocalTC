@@ -229,6 +229,31 @@ QUESTIONS: tuple[tuple[str, str], ...] = (
 )
 
 
+FREQUENCY_OF = re.compile(r"\b(delivery|clearance|ground|tower|departure|approach)\b")
+
+
+def _frequency_of(position: str, p: Picture) -> str | None:
+    """The frequency of the clearance, ground, tower, departure or approach at the airport it's asked about."""
+    engine = p.engine
+    if engine is None:
+        return None
+    flight = engine.state.flight
+    own = p.cockpit.own
+    there = position == "approach" or position in ("ground", "tower") \
+        and (getattr(engine, "_arriving", False) or own is not None and not own.on_ground)
+    airport = (flight.destination if there else flight.origin) or flight.origin
+    if not airport:
+        return None
+    want = "clearance" if position == "delivery" else position
+    here = [f for f in engine.facilities if (f.airport or "").upper() == airport.upper()]
+    found = next((f for f in here if f.controller == want), None)
+    if found is not None:
+        return f"{found.station} is {speech.frequency_display(found.mhz)}."
+    if want == "clearance" and (ground := next((f for f in here if f.controller == "ground"), None)) is not None:
+        return f"There's no delivery at {airport}: {ground.station} gives the clearance, {speech.frequency_display(ground.mhz)}."
+    return None
+
+
 TURNAROUND_ASKED = re.compile(r"turn ?around|on (?:time|schedule)|running late|are we late|off.?block|\bpush\b.*\b(?:when|time)\b|(?:how long|when|status|eta).*\b(?:catering|cleaning|bags?|baggage|boarding|fueling|fuelling|de-?ic\w*|crew)\b")
 
 
@@ -241,6 +266,8 @@ def answer(text: str, p: Picture) -> str | None:
     turnaround = p.turnaround_of() if p.turnaround_of is not None else None
     if turnaround is not None and turnaround.role == "departure" and turnaround.phase in ("", "PARKED") and TURNAROUND_ASKED.search(lowered):
         return turnaround.answer("flight", text)
+    if "frequency" in lowered and (asked := FREQUENCY_OF.search(lowered)) and (said := _frequency_of(asked.group(1), p)):
+        return said  # "what's the frequency for clearance?": that controller's, not the one tuned
     kind = next((k for pattern, k in QUESTIONS if re.search(pattern, lowered)), None)
     if kind is None:
         return None
