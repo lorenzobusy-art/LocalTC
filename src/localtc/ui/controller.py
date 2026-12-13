@@ -372,9 +372,9 @@ class AppController:
                 self.companion.set_zones(None)
 
     def _mark_network(self, traffic: list[dict]) -> None:
-        """The sim's aircraft that are the network's pilots (the pilot client puts them in the sim): their type says so,
-        as for the ones drawn from the network's data. Without it, a VATSIM pilot at the gate next door looked just like
-        the sim's own traffic."""
+        """Whose each of the sim's aircraft is, while the network's pilots are known: its type ends "VATSIM" / "IVAO"
+        for one of theirs (the pilot client puts them in the sim), "SIM" for the sim's own. A VATSIM pilot at the gate
+        next door looked just like the sim's traffic, and its card said "MSFS traffic"."""
         store = getattr(self.live, "online_store", None) if self.live is not None else None
         pilots = getattr(store, "pilots", ()) if store is not None else ()
         if not pilots:
@@ -382,8 +382,14 @@ class AppController:
         net = {"vatsim": "VATSIM", "ivao": "IVAO"}.get(store.network, str(store.network).upper())
         callsigns = {str(p.get("callsign") or "").replace(" ", "").upper() for p in pilots}
         for t in traffic:
-            if str(t.get("callsign") or "").replace(" ", "").upper() in callsigns and net not in (t["type"] or ""):
-                t["type"] = f"{t['type'] or ''} {net}".strip()
+            if str(t.get("callsign") or "").replace(" ", "").upper() in callsigns:
+                mark, t["source"] = net, net.lower()
+            elif t.get("source") != "localtc":
+                mark = "SIM"
+            else:
+                continue
+            if not (t["type"] or "").endswith(mark):
+                t["type"] = f"{t['type'] or ''} {mark}".strip()
 
     def _network_traffic(self) -> None:
         """The online network's pilots around the flight for the Live Map, the ones the sim doesn't show already (the
@@ -397,7 +403,7 @@ class AppController:
             return
         in_sim = {str(t.get("callsign") or "").replace(" ", "").upper() for t in self.traffic}
         net = {"vatsim": "VATSIM", "ivao": "IVAO"}.get(store.network, store.network.upper())
-        shown = [{"id": f"net:{p['callsign']}", "callsign": p["callsign"], "type": f"{p['type']} {net}".strip(),
+        shown = [{"id": f"net:{p['callsign']}", "callsign": p["callsign"], "type": f"{p['type']} {net}".strip(), "source": net.lower(),
                   "lat": p["lat"], "lon": p["lon"], "alt": p["alt"], "hdg": p["hdg"], "gs": p["gs"], "ground": p["ground"]}
                  for p in store.pilots_near(own["lat"], own["lon"], NETWORK_TRAFFIC_NM) if p["callsign"] not in in_sim]
         self._network_shown = bool(shown)

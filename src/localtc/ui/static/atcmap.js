@@ -396,7 +396,7 @@ const AtcMap = (() => {
     if (t.squawk) lines.push(`Squawk ${esc(String(t.squawk))}`);
     // Whose it is (LocalTC's own, flying a real flight, or the sim's), and the model it's drawn with: an FSLTL model's
     // title says so.
-    if (t.source) lines.push(t.source === "localtc" ? "LocalTC traffic" : "MSFS traffic");
+    if (t.source) lines.push({ localtc: "LocalTC traffic", vatsim: "VATSIM pilot", ivao: "IVAO pilot" }[t.source] || "MSFS traffic");
     if (t.model) lines.push(`<span class="tfc-model">${esc(t.model)}</span>`);
     return lines.join("<br>");
   }

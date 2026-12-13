@@ -1798,5 +1798,7 @@
 "Tablet server on": "Servidor do tablet ligado",
 "The port on the network (empty: picked by itself)": "A porta na rede (vazia: escolhida automaticamente)",
 "What it does": "O que faz",
-"localtc (this app) is always the last one in the bar.": "localtc (esta aplicação) é sempre a última da barra."
+"localtc (this app) is always the last one in the bar.": "localtc (esta aplicação) é sempre a última da barra.",
+"VATSIM pilot": "Piloto VATSIM",
+"IVAO pilot": "Piloto IVAO"
 }

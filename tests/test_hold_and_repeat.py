@@ -66,7 +66,8 @@ def test_the_network_pilots_the_sim_shows_are_marked_on_the_map():
     fake = SimpleNamespace(live=SimpleNamespace(online_store=store))
     traffic = [{"callsign": "DLH4CT", "type": "A320"}, {"callsign": "BOX222", "type": "777"}]
     AppController._mark_network(fake, traffic)
-    assert [t["type"] for t in traffic] == ["A320 VATSIM", "777"]
+    assert [t["type"] for t in traffic] == ["A320 VATSIM", "777 SIM"]
+    assert traffic[0]["source"] == "vatsim" and "source" not in traffic[1]
 
 
 def test_a_level_said_digit_by_digit_is_the_level():

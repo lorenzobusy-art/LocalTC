@@ -158,6 +158,8 @@ a new minor version adds features, a patch fixes them.
   empty).
 
 ### Fixed
+- **Live Map, whose aircraft it is:** flying with VATSIM or IVAO, every aircraft's label ends "VATSIM" / "IVAO" for a
+  network pilot or "SIM" for the simulator's own, and a pilot's card says "VATSIM pilot" instead of "MSFS traffic".
 - **No landing clearance onto an occupied runway:** tower waits for it to be vacated (no more "cleared to land" behind a
   departure still on it), sends you around if it still isn't at the last moment (unless the one ahead is already far down
   it and rolling out), and the other flights on the frequency

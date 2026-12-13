@@ -1798,5 +1798,7 @@
 "Tablet server on": "平板服务器已开启",
 "The port on the network (empty: picked by itself)": "网络端口（留空：自动选择）",
 "What it does": "功能说明",
-"localtc (this app) is always the last one in the bar.": "localtc（本应用）始终位于栏的最后。"
+"localtc (this app) is always the last one in the bar.": "localtc（本应用）始终位于栏的最后。",
+"VATSIM pilot": "VATSIM 飞行员",
+"IVAO pilot": "IVAO 飞行员"
 }

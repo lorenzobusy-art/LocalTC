@@ -1798,5 +1798,7 @@
 "Tablet server on": "Tabletserver aan",
 "The port on the network (empty: picked by itself)": "De poort op het netwerk (leeg: vanzelf gekozen)",
 "What it does": "Wat het doet",
-"localtc (this app) is always the last one in the bar.": "localtc (deze app) staat altijd achteraan in de balk."
+"localtc (this app) is always the last one in the bar.": "localtc (deze app) staat altijd achteraan in de balk.",
+"VATSIM pilot": "VATSIM-piloot",
+"IVAO pilot": "IVAO-piloot"
 }
