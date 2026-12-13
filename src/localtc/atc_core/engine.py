@@ -178,6 +178,11 @@ ROUTES_FROM_KEPT = 400  # other aircraft's routes from where they were, kept thi
 STAR_INTERCEPT_AGL_FT = 3000  # an ILS final joined about this high above the field, where nothing better is known
 BACKTRACK_FROM_M = 400.0  # joining the runway this far down it from the threshold ...
 BACKTRACK_LEFT_M = 2500.0  # ... with less than this ahead of it: "backtrack runway 10" first, for the full length
+# Asked to go from where it is (an intersection departure): no backtrack, with at least this much runway left.
+FROM_HERE_LEFT_M = 1200.0
+FROM_HERE_HEAVY_LEFT_M = 2000.0
+FROM_HERE = re.compile(r"\b(?:intersection|(?:from|at) (?:the |this |our )?(?:holding point|hold(?:ing)? short|here|present "
+                       r"position|position)|no back ?(?:track|taxi)|without (?:the )?back ?(?:track|taxi)(?:ing)?)\b", re.I)
 OFF_COURSE_ANSWER_S = 600.0  # a pilot's word about the route this long after "say intentions" answers it
 WEATHER_HAZARDS = ("sigmet", "airmet")  # areas of weather, which a direct through is given with deviations
 KNOWN_FIX_RATIO = 0.6  # a misheard fix name this like a known one is that one ("knob" and NOBKE: 0.67)
@@ -688,6 +693,7 @@ class EngineConfig:
     airport_fixes: str | None = None  # the pilot's own airport_fixes.toml, over the shipped one
     route: tuple[RouteFix, ...] = ()  # the plan's fixes: when the climb ends, where the descent begins
     transition_ft: int = 0  # 0 = the region's transition altitude (atc_core.region); otherwise this everywhere
+    plan_transitions: dict = field(default_factory=dict)  # ICAO -> (transition altitude, level) from the flight plan
     phraseology: str = "auto"  # "auto": FAA or ICAO by where the controller is; or "faa" / "icao" always
     notams: bool = False  # notices on the ATIS, which ATC works to (the app's default is on: [atc] notams)
     squawk_per_flight: bool = True  # the squawk differs each flight; off: from the callsign alone (older recordings)
@@ -952,6 +958,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         self._approach_routes: dict[str, tuple] = {}  # each airport's approaches with their transitions (ApproachesData)
         self.approach_requests: list[str] = []  # airports whose approaches the engine needs; the service asks the sim
         self._rejoin: tuple | None = None  # the taxi arrows' way back onto the route: (from node, route, path)
+        self._from_here: str | None = None  # the departure runway the pilot asked to leave from an intersection
         self._checked_in: set[str] = set()  # stations the pilot has checked in with (or that called first)
         self._called_early: tuple[float, Transcript, Facility] | None = None  # a call on the old frequency (_call_again)
         self._left_at: dict[str, float] = {}  # stations the pilot tuned away from (to another controller), and when
@@ -960,6 +967,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         self.weather = WeatherTracker()
         self.atis = AtisBoard(self.cfg.seed, notams=self.cfg.notams,
                               region=regions.forced(self.cfg.phraseology, self.cfg.transition_ft))
+        self.atis.transitions = self.cfg.plan_transitions
         self._atis_checked_t = -math.inf
         self._atis_tuned: str | None = None  # airport whose ATIS COM1 is on
         self._t = 0.0
@@ -1284,7 +1292,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         elif (near := self.tracker.context.destination_distance_nm) is not None and near <= REGION_ARRIVAL_NM:
             code = st.flight.destination  # (Lisbon's descent said the American way: no FIR in the data there, and so Miami's)
         code = code or st.flight.origin or st.flight.destination
-        found = regions.region_for(code)
+        found = regions.with_plan(regions.region_for(code), code, self.cfg.plan_transitions)
         if self.cfg.transition_ft:
             found = regions.Region(found.style, self.cfg.transition_ft, found.dialect)
         return found
@@ -1794,8 +1802,9 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         """A flight plan filed with the flight under way (started without one): its destination, cruise, callsign,
         route and procedures from here on. A clearance already given stands; the next one is to the plan."""
         for name in ("destination", "cruise_ft", "callsign", "rules", "sid", "star", "dep_runway", "arr_runway", "route",
-                     "approach"):
+                     "approach", "plan_transitions"):
             setattr(self.cfg, name, getattr(plan, name))
+        self.atis.transitions = self.cfg.plan_transitions
         self.route = Route(self.cfg.route)
         flight = self.state.flight
         flight.rules = self.cfg.rules
@@ -4513,7 +4522,11 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         x, y = geo.xy(own.lat, own.lon)
         ux, uy = math.sin(math.radians(end.heading_true)), math.cos(math.radians(end.heading_true))
         down = (x - end.threshold[0]) * ux + (y - end.threshold[1]) * uy  # how far down the runway it's joining it
-        return down > BACKTRACK_FROM_M and end.runway.runway.length_m - down < BACKTRACK_LEFT_M
+        left = end.runway.runway.length_m - down
+        if self._from_here == runway and left >= (FROM_HERE_HEAVY_LEFT_M if self._own_wake() in ("H", "J")
+                                                  else FROM_HERE_LEFT_M):
+            return False
+        return down > BACKTRACK_FROM_M and left < BACKTRACK_LEFT_M
 
     def _ifr_takeoff(self, runway: str) -> tuple[str, dict[str, Any]]:
         """The takeoff clearance and what it says to fly (procedures.py): "RNAV to FACTS" on a US RNAV SID; the
@@ -6029,6 +6042,8 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             if runway is None:
                 self._schedule(t, "common.say_again", {}, facility)
                 return []
+            if FROM_HERE.search(interp.text or ""):
+                self._from_here = runway  # an intersection departure asked for
             self._release(t, facility, runway, answering=True)
         elif intent == "checkin" and self._going_around and facility.controller == "approach" and own is not None:
             self._go_around_checkin(t, facility, own)

@@ -131,13 +131,13 @@ def test_the_fslabs_transponder_is_rubbed_out_then_typed():
 
 
 def test_values_go_to_the_sim_as_it_expects_them():
-    c = cockpit(altimeter_setting_inhg=30.01)
+    c = cockpit(altimeter_inhg=30.01)
     assert plan(Command("squawk", "7700"), c).writes == (SendSimEvent(name="XPNDR_SET", value=0x7700),)
     assert plan(Command("com_active", "121.9"), c).writes == (SetComFrequency(hz=121_900_000),)
     assert plan(Command("altimeter", "1013", "hpa"), c).writes == (SendSimEvent(name="KOHLSMAN_SET", value=16208, index=1),
                                                                     SendSimEvent(name="KOHLSMAN_SET", value=16208, index=2))
     # On STD, the A320neo's baro knobs pushed back to QNH first; pulled for STD (KOHLSMAN_SET 29.92 left them on QNH).
-    std = cockpit(altimeter_setting_inhg=29.92)
+    std = cockpit(altimeter_inhg=29.92)
     assert plan(Command("altimeter", "29.98"), std).writes[0] == SetInputEvent(name="INSTRUMENT_QNH_CPT_PUSH", value=1.0)
     assert plan(Command("altimeter", "29.92"), c).writes == (SetInputEvent(name="INSTRUMENT_QNH_CPT_PULL", value=1.0),
                                                             SetInputEvent(name="INSTRUMENT_QNH_FO_PULL", value=1.0))
@@ -196,9 +196,12 @@ def test_it_acts_then_says_so_once_the_sim_shows_it():
     pm = started()
     out = pm.observe(IntercomHeard(t=1.0, text="gear down, flaps one"))
     assert [o for o in out if isinstance(o, SendSimEvent)] == [SendSimEvent(name="GEAR_DOWN"), SendSimEvent(name="FLAPS_1")]
-    assert said(out) == []  # nothing said until the sim shows it
+    assert said(out) == ["Speed checked, flaps 1."]  # as the lever's moved; the gear waits to be down and locked
     out = pm.observe(own(1.5, gear_down=True, flaps_index=1))
-    assert said(out) == ["Gear down.", "Flaps 1."]
+    assert said(out) == []
+    later = said(pm.observe(AircraftSystems(t=8.0, flaps_positions=4, gear_pct=1.0)))
+    later += said(pm.observe(own(9.0, gear_down=True, flaps_index=1)))
+    assert "Gear down and locked." in later
     assert [a.outcome for a in out if isinstance(a, CrewAction)] == ["done", "done"]
 
 

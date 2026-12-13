@@ -141,6 +141,12 @@ class PlanPerf(msgspec.Struct, frozen=True, kw_only=True):
     sched_off_s: int = 0  # the scheduled takeoff
     pax: int = 0  # the passengers planned
     sched_in_s: int = 0  # the scheduled on-block time
+    # The transition altitudes and levels SimBrief has for the two airports, in feet: what the aircraft's own
+    # computer was set up with (0: the plan didn't say, so the region's typical one is used).
+    origin_trans_alt_ft: int = 0
+    origin_trans_level_ft: int = 0
+    dest_trans_alt_ft: int = 0
+    dest_trans_level_ft: int = 0
 
 
 class FlightConfig(_Section):
@@ -386,6 +392,9 @@ class VoiceConfig(_Section):
     # The Readback key: the readback owed written on the radio, as the ATC tab's Readback button. Blank: none.
     readback_key: str = ""  # keyboard
     readback_joystick: str = ""  # joystick, as MSFS names it
+    # The Check key: the checklist line the copilot is waiting on answered "checked", with nothing said. Blank: none.
+    check_key: str = ""  # keyboard
+    check_joystick: str = ""  # joystick, as MSFS names it
     # Held, the copilot quiet (talking on VATSIM or IVAO over it). Blank: none.
     hush_key: str = ""  # keyboard
     hush_joystick: str = ""  # joystick, as MSFS names it

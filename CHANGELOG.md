@@ -7,6 +7,8 @@ a new minor version adds features, a patch fixes them.
 ## [0.6.4] - Upcoming
 
 ### Added
+- **Checklist check key** (Settings > Copilot, keyboard or joystick): pressed, the line the copilot is waiting on is
+  checked, with nothing to say.
 - **LocalTC on a tablet (EFB > Tablet):** turn on the tablet server and open its address in a tablet's or phone's
   browser on your home network: one full-screen page with this whole app ("localtc") and a bar at the bottom to go
   to other web pages of the PC, such as an aircraft's tablet or your flight bag. Add, change and remove the links on
@@ -158,6 +160,18 @@ a new minor version adds features, a patch fixes them.
   empty).
 
 ### Fixed
+- **The transition altitude and level of the aircraft:** the origin's and destination's are the SimBrief plan's (what
+  the aircraft's computer is set up with), for ATC, the ATIS and the copilot's "Transition" calls, not the country's
+  typical ones.
+- **A takeoff from the holding point:** asked for ("request takeoff from the holding point", "intersection departure",
+  "from here"), tower clears it from there instead of a backtrack, with enough runway ahead.
+- **The aircraft gone from the map after a turnaround:** a New Flight without restarting the app shows it again.
+- **The altimeter in the checklists:** read as it's set on the aircraft, not the air pressure outside, and on the way
+  down it's the field's QNH that's wanted.
+- **"Gear down and locked":** the copilot says it once the gear is down and locked.
+- **"Speed checked, flaps ..." as the lever moves,** not once the flaps are there, and no second call later.
+- **Other traffic's flight numbers said in full** outside North America ("one one two eight", not "eleven
+  twenty-eight").
 - **Live Map, whose aircraft it is:** flying with VATSIM or IVAO, every aircraft's label ends "VATSIM" / "IVAO" for a
   network pilot or "SIM" for the simulator's own, and a pilot's card says "VATSIM pilot" instead of "MSFS traffic".
 - **No landing clearance onto an occupied runway:** tower waits for it to be vacated (no more "cleared to land" behind a

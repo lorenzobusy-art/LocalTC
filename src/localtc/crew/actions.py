@@ -495,7 +495,7 @@ def _plan(cmd: Command, c: Cockpit) -> Plan | str:  # noqa: C901 - one branch pe
             else:
                 both = False
             own = c.own
-            setting = (own.altimeter_setting_inhg or own.altimeter_inhg) if own is not None else 0.0
+            setting = own.altimeter_inhg if own is not None else 0.0
             at_std = own is None or abs(setting - 29.92) < 0.005 or c.baro_pulled  # (on QNH already: not pushed again)
             if (push := p.actions.get("altimeter_qnh")) is not None and (push.input or push.event) and at_std:
                 writes = (*_knobs(push), *writes)  # pushed out of STD first

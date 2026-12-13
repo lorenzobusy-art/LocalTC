@@ -23,6 +23,7 @@ class Region:
     # How English is said there, beyond FAA or ICAO (templates/dialect/<dialect>.toml): "uk", "au", "in", ... ""
     # the style's own. Not part of what makes two regions the same: it changes the words, never what they mean.
     dialect: str = field(default="", compare=False)
+    level_ft: int = field(default=0, compare=False)  # the flight plan's transition level (0: none, worked out)
 
     @property
     def icao(self) -> bool:
@@ -58,6 +59,15 @@ def region_for(code: str | None) -> Region:
         if code[:size] in TRANSITION_FT:
             return Region("icao", TRANSITION_FT[code[:size]], dialect_for(code))
     return Region("icao", ICAO_DEFAULT.transition_ft, dialect_for(code))
+
+
+def with_plan(region: Region, code: str | None, transitions: dict[str, tuple[int, int]]) -> Region:
+    """``region`` with the transition altitude and level the flight plan gives for ``code`` (the origin's and the
+    destination's, from SimBrief: the aircraft's own computer is set up with them)."""
+    ta, tl = transitions.get((code or "").upper(), (0, 0))
+    if not ta:
+        return region
+    return Region(region.style, ta, region.dialect, tl)
 
 
 # Location-indicator prefixes -> how the controllers there say things in English (templates/dialect/<code>.toml).

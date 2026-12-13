@@ -1,0 +1,32 @@
+from localtc.atc_core import region as regions
+from localtc.atc_core.engine import FROM_HERE
+from localtc.atc_core.phraseology import speech
+from localtc.atc_core.values import Callsign
+from localtc.flightplan import parse_simbrief
+
+
+def test_a_flight_number_is_said_in_full_outside_north_america():
+    traffic = Callsign("ITY1112", telephony="Itarrow", flight_number="1112")
+    with regions.speaking(regions.region_for("LIRN")):
+        assert speech.callsign(traffic) == "Itarrow one one one two"
+    with regions.speaking(regions.FAA):
+        assert speech.callsign(traffic) == "Itarrow eleven twelve"
+
+
+def test_the_plan_s_transition_altitude_and_level():
+    plan = parse_simbrief({"origin": {"icao_code": "LROP", "trans_alt": "04000", "trans_level": "05000"},
+                           "destination": {"icao_code": "LIRN", "trans_alt": "08000", "trans_level": "09000"},
+                           "atc": {"callsign": "ITY1128"}})
+    perf = plan.perf
+    assert (perf.origin_trans_alt_ft, perf.dest_trans_alt_ft, perf.dest_trans_level_ft) == (4000, 8000, 9000)
+    found = regions.with_plan(regions.region_for("LIRN"), "LIRN", {"LIRN": (8000, 9000)})
+    assert (found.transition_ft, found.level_ft) == (8000, 9000)
+    assert regions.with_plan(regions.region_for("LIRF"), "LIRF", {"LIRN": (8000, 9000)}) == regions.region_for("LIRF")
+
+
+def test_asking_to_go_from_the_holding_point():
+    for said in ("Itarrow request taking off from holding point.", "request intersection departure",
+                 "ready for departure from here", "request takeoff, no backtrack"):
+        assert FROM_HERE.search(said), said
+    for said in ("holding short runway 26L", "Tower, holding point Delta, ready for departure"):
+        assert not FROM_HERE.search(said), said

@@ -2197,7 +2197,8 @@ const Settings = {
   // controllers from Windows as during a flight). A key replaces the button and a button the key. The radio's key
   // also says which kind it is (the push-to-talk switch); joystick buttons as MSFS names them, joystick:<device>:button:<n>.
   INPUTS: { radio: ["ptt_key", "ptt_joystick"], intercom: ["intercom_key", "intercom_joystick"], cabin: ["cabin_key", "cabin_joystick"],
-    readback: ["readback_key", "readback_joystick"], hush: ["hush_key", "hush_joystick"] },
+    readback: ["readback_key", "readback_joystick"], hush: ["hush_key", "hush_joystick"],
+    check: ["check_key", "check_joystick"] },
   inputLabel(role) {
     const v = S.settings.settings.voice, [key, joy] = this.INPUTS[role];
     if (role === "radio") return v.ptt === "joystick" ? joyLabel(v.ptt_joystick) : v.ptt === "enter" ? "none" : keyLabel(v.ptt_key);
@@ -2422,6 +2423,9 @@ const Settings = {
         ${this.inputBox("hush", "s-hush-key", "Copilot quiet key")}
         <div class="row"><button class="btn small" id="s-hush-key-clear">No quiet key</button></div>
         <span class="hint">Held, the copilot is silent: for talking on VATSIM or IVAO, which it can't hear, over its words.</span>
+        ${this.inputBox("check", "s-check-key", "Checklist check key")}
+        <div class="row"><button class="btn small" id="s-check-key-clear">No check key</button></div>
+        <span class="hint">Pressed, the checklist line the copilot is waiting on is checked, with nothing to say.</span>
         ${personalityRow(S.settings.personalities, st.crew.personality)}
         <div class="row" id="crew-voice-row" ${(st.crew.personality || "neutral") === "neutral" ? "" : "hidden"}>
           <label>Copilot's voice<select id="s-crew-sex">${["female", "male", "any"].map((s) => `<option value="${s}" ${st.crew.voice_sex === s ? "selected" : ""}>${{ female: "Female", male: "Male", any: "Either" }[s]}</option>`).join("")}</select></label>
@@ -2712,7 +2716,7 @@ const Settings = {
     this.bindInput("radio", "s-key");
     this.bindInput("intercom", "s-ic-key");
     this.bindInput("cabin", "s-cab-key");
-    for (const [role, id] of [["readback", "s-rb-key"], ["hush", "s-hush-key"]]) {
+    for (const [role, id] of [["readback", "s-rb-key"], ["hush", "s-hush-key"], ["check", "s-check-key"]]) {
       this.bindInput(role, id);
       on(`#${id}-clear`, "click", async () => {
         const [key, joy] = this.INPUTS[role];

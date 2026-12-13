@@ -293,6 +293,10 @@ def _perf(data: dict[str, Any]) -> PlanPerf:
         sched_out_s=_int(times.get("sched_out")), sched_off_s=_int(times.get("sched_off")),
         pax=_int(weights.get("pax_count")) if isinstance(weights, dict) else 0,
         sched_in_s=_int(times.get("sched_in")),
+        origin_trans_alt_ft=_int(_get(data, "origin", "trans_alt")),
+        origin_trans_level_ft=_int(_get(data, "origin", "trans_level")),
+        dest_trans_alt_ft=_int(_get(data, "destination", "trans_alt")),
+        dest_trans_level_ft=_int(_get(data, "destination", "trans_level")),
     )
 
 

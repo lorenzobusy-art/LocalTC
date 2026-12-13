@@ -9,6 +9,7 @@ import asyncio
 import threading
 from contextlib import suppress
 import logging
+import math
 import os
 import re
 import shutil
@@ -174,7 +175,7 @@ class AppController:
         self._task: asyncio.Task | None = None
         self._stop: asyncio.Event | None = None
         self._ticker: asyncio.Task | None = None
-        self._own_sent = 0.0
+        self._own_sent = -math.inf
         self._index: dict[str, dict] | None = None
         self._airport_waiters: dict[str, list[asyncio.Future]] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -660,6 +661,9 @@ class AppController:
         record = cfg.recorder.enabled or cfg.ui.dev_mode
         self._stop = asyncio.Event()
         self.flight, self.own, self.traffic = {}, None, []
+        # The new flight's clock starts at zero again: its first position isn't "too soon" after the last flight's
+        # (a turnaround and a New Flight left the aircraft off the map until the app was restarted).
+        self._own_sent = -math.inf
         self.radio.clear()
         self.publish("radio_history", [])
         # The page too: the last flight's aircraft, path and traffic off the map (started again within the ten minutes
@@ -1532,7 +1536,7 @@ class AppController:
             cfg = msgspec.convert(merge(msgspec.to_builtins(self.cfg), changes), Config)
         except msgspec.ValidationError as exc:
             raise HttpError(400, f"setting not valid: {exc}") from None
-        for key in ("ptt_key", "intercom_key", "cabin_key", "readback_key", "hush_key"):
+        for key in ("ptt_key", "intercom_key", "cabin_key", "readback_key", "hush_key", "check_key"):
             value = getattr(cfg.voice, key)
             if value != getattr(self.cfg.voice, key) and value and sys.platform == "win32":  # key names differ by OS
                 try:
@@ -1547,9 +1551,11 @@ class AppController:
             raise HttpError(400, "The intercom key can't be the push-to-talk key")
         if cfg.voice.cabin_key and cfg.voice.cabin_key in (cfg.voice.ptt_key, cfg.voice.intercom_key):
             raise HttpError(400, "The cabin key can't be the push-to-talk key or the intercom key")
-        for what, key in (("readback", cfg.voice.readback_key), ("copilot quiet", cfg.voice.hush_key)):
+        own_keys = {"readback": cfg.voice.readback_key, "copilot quiet": cfg.voice.hush_key,
+                    "checklist check": cfg.voice.check_key}
+        for what, key in own_keys.items():
             others = [cfg.voice.ptt_key, cfg.voice.intercom_key, cfg.voice.cabin_key,
-                      cfg.voice.hush_key if what == "readback" else cfg.voice.readback_key]
+                      *(k for name, k in own_keys.items() if name != what)]
             if key and key in others:
                 raise HttpError(400, f"The {what} key is already another key's")
         if cfg.cloud.custom_url.strip() and cfg.cloud.custom_url != self.cfg.cloud.custom_url:

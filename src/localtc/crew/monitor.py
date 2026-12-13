@@ -157,7 +157,7 @@ DOORS_DUE_S = 5 * 60  # this long before off-block: said
 LATE_CALLS = ((60, "An hour"), (30, "Half an hour"), (15, "Fifteen minutes"), (5, "Five minutes"))  # how late: said, once each
 
 
-FLAPS_SETTLED_S = 2.0  # the flap lever this long in a detent: set (a quick run from 3 to full says only full)
+FLAPS_SETTLED_S = 0.7  # the flap lever this long in a detent: set (a quick run from 3 to full says only full)
 
 
 @dataclass
@@ -290,6 +290,9 @@ class Monitor(WatchMixin):
         self.taxi_runway_d: dict[str, float] = {}
         self.commanded: dict[str, float] = {}  # what the pilot asked for, and when
         self.flap_step_t = -1e9
+        self._flaps_seen: tuple[int, float] | None = None  # the lever's detent, and since when
+        self._flaps_said = 0  # the detent last confirmed
+        self.gear_down_watch: float | None = None  # "gear down" asked: "down and locked" once it's all down
         self.atis_seen: dict[str, str] = {}
         self._init_watches(alternate, repeat_atc)
 
@@ -453,7 +456,7 @@ class Monitor(WatchMixin):
         else:
             value, cmd = found.group(3), Command("altimeter", found.group(3), "hpa")
             inhg = int(value) / 33.8639
-        setting = own.altimeter_setting_inhg if getattr(own, "altimeter_setting_inhg", 0) else own.altimeter_inhg
+        setting = own.altimeter_inhg  # what's set on it (altimeter_setting_inhg is the air's own QNH)
         if abs(setting - inhg) < 0.005:
             return
         word = "QNH" if cmd.target == "hpa" else "Altimeter"
@@ -567,7 +570,44 @@ class Monitor(WatchMixin):
         if st is None:
             return regions.FAA
         departing = self.phase in (None, "PARKED", "PUSHBACK", "TAXI_OUT", "RUNWAY_HOLD", "TAKEOFF", "DEPARTURE")
-        return regions.region_for((st.flight.origin if departing else st.flight.destination) or st.flight.origin)
+        code = (st.flight.origin if departing else st.flight.destination) or st.flight.origin
+        cfg = getattr(self.engine, "cfg", None)
+        return regions.with_plan(regions.region_for(code), code, getattr(cfg, "plan_transitions", None) or {})
+
+    def _flap_lever(self, own: OwnshipState, t: float) -> None:
+        """The flap lever the pilot has just moved, confirmed as a PM does on "flaps 2": "Speed checked, flaps 2" (or
+        not: over its speed), as the lever's moved, not once the flaps are there. On the way down as they're set, and on
+        the way up as they're taken in."""
+        flaps = self.c.flaps_index
+        if flaps is None:
+            return
+        seen = self._flaps_seen
+        if seen is None or own.on_ground:
+            self._flaps_seen, self._flaps_said = (flaps, t), flaps  # (as found, or set on the ground: not said)
+            return
+        if seen[0] != flaps:
+            self._flaps_seen = (flaps, t)
+            return
+        if t - seen[1] < FLAPS_SETTLED_S or flaps == self._flaps_said or not 0 <= flaps <= self.c.flap_positions:
+            return
+        out = flaps > self._flaps_said
+        self._flaps_said = flaps
+        if t - self.commanded.get("flaps", -1e9) <= 20 or t - self.flap_step_t <= 20 \
+                or self._said(f"flaps_retract:{flaps}", 30, t):
+            return  # asked for or called already
+        if out and self.phase not in ("CRUISE", "ARRIVAL", "APPROACH", "LANDING"):
+            return
+        going_around = self.p.last_atc is not None and "go_around" in (self.p.last_atc.instruction_id or "") \
+            and t - self.p.last_atc.t < 300
+        if not out and self.phase not in ("TAKEOFF", "DEPARTURE") and not going_around:
+            return
+        name = "up" if flaps == 0 else self._flaps(flaps)
+        vfe = self.c.profile.vfe_for(flaps) if out else None
+        if vfe and own.ias_kt > vfe + 3:
+            self._call(f"flaps_fast:{flaps}", SAFETY, t, f"Speed! {round(own.ias_kt)} knots, flaps {name} limit {round(vfe)}.",
+                       again_s=60)
+        else:
+            self._call(f"flaps_set:{flaps}", ROUTINE, t, f"Speed checked, flaps {name}.", again_s=60, moment=True)
 
     def _altitude(self, own: OwnshipState) -> float:
         """The altitude ATC reads: up in the flight levels, the pressure altitude, whatever the altimeter says."""
@@ -747,6 +787,11 @@ class Monitor(WatchMixin):
             self._call("gear_locked", ROUTINE, t, "Gear up and locked.", moment=True)
         elif self.gear_up_watch is not None and t - self.gear_up_watch > 60:
             self.gear_up_watch = None  # never came up: nothing to report as locked
+        if self.gear_down_watch is not None and s.gear_pct >= 0.99:
+            self.gear_down_watch = None
+            self._call("gear_down_locked", ROUTINE, t, "Gear down and locked.", again_s=30, moment=True)
+        elif self.gear_down_watch is not None and t - self.gear_down_watch > 60:
+            self.gear_down_watch = None  # never shown down and locked: not said as if it were
         if s.light_beacon and not was.light_beacon:
             self.f.said["beacon_on"] = t
         elif not s.light_beacon:
@@ -1310,7 +1355,7 @@ class Monitor(WatchMixin):
             # Said, never set: the altimeter knobs answer differently on every aircraft ("just get rid of all altimeter
             # actions because it's so inconsistent on these planes"). The pilot asks for it in so many words if wanted.
             self._call("transition_climb", ROUTINE, t, "Transition, standard.")
-        tl = ta + (1000 if region.icao else 0)
+        tl = region.level_ft or ta + (1000 if region.icao else 0)
         if max(alt, prev_alt) > tl + TRANSITION_BAND_FT:
             self.f.said["above_tl"] = t
         if alt <= tl - TRANSITION_PAST_FT and own.vs_fpm < -300 and st is not None and "above_tl" in self.f.said:
@@ -1460,29 +1505,10 @@ class Monitor(WatchMixin):
             cleared_t = self.f.said.get("approach_cleared_t")
             if ils and cleared_t is not None and t - cleared_t > 30 and s.ap_master and not s.ap_approach and self.c.autopilot_known:
                 self._call(f"app_mode:{n}", ROUTINE, t, "We're cleared the ILS; approach mode?")
+        self._flap_lever(own, t)
         if self.phase in ("APPROACH", "LANDING") and own.vs_fpm < 0:
             positions = self.c.flap_positions
             flaps = self.c.flaps_index
-            # The flaps the pilot has just set, confirmed as a PM does on "flaps 2": "Speed checked, flaps 2" (or not:
-            # over its speed). It named the next one before, said when the speed allowed it, which sounded like a
-            # wrong answer to the flaps just set.
-            if flaps is not None:
-                seen = getattr(self, "_flaps_seen", None)
-                if seen is None:
-                    self._flaps_seen, self._flaps_said = (flaps, t), flaps  # (as found: nothing was set)
-                elif seen[0] != flaps:
-                    self._flaps_seen = (flaps, t)
-                elif t - seen[1] >= FLAPS_SETTLED_S and flaps > getattr(self, "_flaps_said", 0) and 0 < flaps <= positions \
-                        and t - self.commanded.get("flaps", -1e9) > 20:
-                    self._flaps_said = flaps
-                    vfe = p.vfe_for(flaps)
-                    if vfe and own.ias_kt > vfe + 3:
-                        self._call(f"flaps_fast:{n}:{flaps}", SAFETY, t, f"Speed! {round(own.ias_kt)} knots, flaps {self._flaps(flaps)} "
-                                   f"limit {round(vfe)}.")
-                    else:
-                        self._call(f"flaps_set:{n}:{flaps}", ROUTINE, t, f"Speed checked, flaps {self._flaps(flaps)}.")
-                if flaps < getattr(self, "_flaps_said", 0):
-                    self._flaps_said = flaps  # (taken back: the next one set is said again)
             if own.gear_down is False and prev_agl > 2000 >= agl:
                 self._call(f"gear_prompt:{n}", ROUTINE, t, "Two thousand. Gear down?")
             if own.gear_down and flaps is not None and flaps >= p.landing_index(positions) and agl < 3000:
@@ -1660,7 +1686,8 @@ class Monitor(WatchMixin):
         info = self._atis(icao)
         own = self.c.own
         out: dict[str, str] = {}
-        above = own is not None and self._altitude(own) >= self._region().transition_ft - 1000 and not own.on_ground
+        above = own is not None and self._altitude(own) >= self._region().transition_ft - 1000 and not own.on_ground \
+            and self.phase not in ("ARRIVAL", "APPROACH", "LANDING")  # (coming down it's the field's QNH)
         if above:
             out["altimeter"] = "STD"
         elif info is not None and info.weather.altimeter_inhg:

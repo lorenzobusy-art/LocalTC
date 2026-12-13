@@ -36,7 +36,7 @@ from localtc.atc_core.atis.operations import (
     outages,
     parallels,
 )
-from localtc.atc_core.region import Region, region_for
+from localtc.atc_core.region import Region, region_for, with_plan
 from localtc.sim_api.geo import angle_diff
 
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -93,6 +93,7 @@ class AtisBoard:
         self.seed = seed
         self.notams = notams
         self.region = region  # the phraseology setting, when it isn't "auto"
+        self.transitions: dict[str, tuple[int, int]] = {}  # the flight plan's (the engine sets it)
         self.current: dict[str, AtisInfo] = {}
         self._issued: dict[str, float] = {}
         self._runway_changed: dict[str, float] = {}
@@ -147,7 +148,7 @@ class AtisBoard:
             # The real ATIS's runway, while the wind here allows it ("RWYS 4/8": Honolulu's 4L, 4R, 8L and 8R).
             wanted = real_departing if kind == "departure" else real_landing or real_departing
             end = wanted[0] if wanted else end
-        region = self.region or region_for(icao)
+        region = self.region or with_plan(region_for(icao), icao, self.transitions)
         simultaneous = False
         if real_landing and kind != "departure":
             landing = list(dict.fromkeys([end, *real_landing])) if end in real_landing else real_landing

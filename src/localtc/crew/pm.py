@@ -147,6 +147,7 @@ class _Waiting:
     plan: Plan
     quiet: bool = False  # the copilot's own action: only a failure is reported
     held: _Held | None = None  # the call it's part of, said once it's known
+    silent: bool = False  # nothing to say when it takes: said already, or said later by the monitor
 
 
 @dataclass
@@ -488,6 +489,9 @@ class PilotMonitoring:
         t, text = ev.t, ev.text
         if not text.strip():
             return []
+        if ev.source == "button":  # the Check key: the checklist's line, and nothing else to anyone
+            progress = self.monitor.progress
+            return self._now(t) if progress is not None and not progress.paused and self.monitor.respond(text, t) else []
         last = self._last_heard
         if last is not None and last[1] == text.strip().lower() and t - last[0] <= REPEAT_HEARD_S:
             self.deck.note("duplicate", t, f'"{text}" again: done once')
@@ -1184,6 +1188,10 @@ class PilotMonitoring:
             # once it's all the way up, as a PM calls it (it was "Gear's already up." while it was still retracting).
             self.monitor.gear_up_watch = t
             return [CrewAction(t=t, action=p.action, value=p.value, outcome="done", detail="already")]
+        if p.action == "gear" and p.value == "down" and self.cockpit.believes(p.reads):
+            self.monitor.gear_down_watch = t  # "Gear down and locked." once it is, not before
+            if shown:
+                return [CrewAction(t=t, action=p.action, value=p.value, outcome="done", detail="already")]
         if shown and p.already and self.cockpit.believes(p.reads):
             return [self._say(t, p.already), CrewAction(t=t, action=p.action, value=p.value, outcome="done", detail="already")]
         if not p.writes:  # nothing to send (a toggle already as asked)
@@ -1193,12 +1201,18 @@ class PilotMonitoring:
         self.deck.memory.did(t, p.done.rstrip("."))
         if cmd.action == "com_active":
             self.deck.expect_tune(float(cmd.value), t)
+        silent = p.action == "gear" and p.value == "down" and self.monitor.gear_down_watch is not None
+        if p.action == "flaps" and self.cockpit.airborne:
+            # "Speed checked, flaps 2" as the lever's moved, not once the flaps are there.
+            silent = True
+            out.append(self._say(t, f"Speed checked, {p.done[0].lower()}{p.done[1:]}", "done"))
         if shown is None:  # nothing to read it back from (an add-on that doesn't report it): said as done
-            out.append(self._say(t, p.done, "done", p.done_spoken))
+            if not silent:
+                out.append(self._say(t, p.done, "done", p.done_spoken))
             out += list(p.after)
         else:
             self._waiting = [w for w in self._waiting if w.plan.action != p.action or w.plan.action == "light"]
-            self._waiting.append(_Waiting(t + (p.check_s or CHECK_S), p))
+            self._waiting.append(_Waiting(t + (p.check_s or CHECK_S), p, silent=silent))
         return out
 
     # --- the sim ---------------------------------------------------------------------------------------------------
@@ -1209,7 +1223,7 @@ class PilotMonitoring:
         for w in self._waiting:
             shown = w.plan.check(self.cockpit)
             if shown or shown is None:
-                if not w.quiet:
+                if not w.quiet and not w.silent:
                     out.append(self._say(t, w.plan.done, "done", w.plan.done_spoken))
                 if shown and w.quiet:
                     self._own_took += 1

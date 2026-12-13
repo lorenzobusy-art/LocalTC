@@ -108,7 +108,7 @@ def seen(line: Line, c: Cockpit, values: dict[str, str]) -> tuple[str, bool | No
         mode = {"alt": "TA/RA", "on": "on", "standby": "standby"}.get(own.xpdr_mode, own.xpdr_mode)
         return mode, None  # the captain's, on their word (an airliner's panel doesn't always reach the sim's variable)
     if key == "altimeter":
-        setting = own.altimeter_setting_inhg if getattr(own, "altimeter_setting_inhg", 0) else own.altimeter_inhg
+        setting = own.altimeter_inhg  # what's set on it (altimeter_setting_inhg is the air's own QNH)
         std = abs(setting - 29.92) < 0.005
         wanted = values.get("altimeter", "")
         shown = "standard" if std else speech.altimeter_display(setting)

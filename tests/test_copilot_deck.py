@@ -160,7 +160,7 @@ def test_several_commands_in_one_breath_are_each_handled():
     pm = started()
     out = heard(pm, 1.0, "go ahead and put flaps 2 and set your QNH at 1013", confidence=0.9)
     assert [s.name for s in sent(out)] == ["FLAPS_2"]
-    assert said(out) == ["Confirm QNH 1013?"]  # the QNH used to be dropped; a spoken number nothing backs: read back
+    assert said(out) == ["Speed checked, flaps 2.", "Confirm QNH 1013?"]  # the QNH used to be dropped; a spoken number nothing backs: read back
     assert [s.name for s in sent(heard(pm, 2.0, "yes"))] == ["KOHLSMAN_SET", "KOHLSMAN_SET"]  # both altimeters
 
 

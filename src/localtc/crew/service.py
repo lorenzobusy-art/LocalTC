@@ -67,10 +67,11 @@ class CrewService:
             started = loop.time()
             if isinstance(event, IntercomHeard) and event.to == "cabin" and not event.text.strip():
                 continue  # the cabin's key, and nothing heard: not the copilot's to answer
-            if isinstance(event, IntercomHeard) and self.ground is not None and self.ground.crew.claims(event.text, event.t, event.to):
+            button = isinstance(event, IntercomHeard) and event.source == "button"  # the Check key: the checklist's
+            if isinstance(event, IntercomHeard) and not button and self.ground is not None and self.ground.crew.claims(event.text, event.t, event.to):
                 asyncio.create_task(self.ground.answer(event.text, event.t))
                 continue  # for the ramp ("ramp, ...", or the answer to what they just asked), whoever else is listening
-            if isinstance(event, IntercomHeard) and self.cabin is not None and not self._checklist_answer(event)                     and self.cabin.claims(event.text, event.t, event.to):
+            if isinstance(event, IntercomHeard) and not button and self.cabin is not None and not self._checklist_answer(event)                     and self.cabin.claims(event.text, event.t, event.to):
                 from localtc.crew.cabin_service import answer
 
                 asyncio.create_task(answer(self.cabin, event, self.bus))

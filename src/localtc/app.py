@@ -84,6 +84,7 @@ def engine_config(flight: FlightConfig, atc: AtcConfig, *, own_traffic: bool = T
         # Without it, they're whatever the sim has (its own, or another injector's: FSLTL, AIG), worked as ATC would.
         chatter=atc.chatter or not own_traffic,
         transition_ft=atc.transition_ft,
+        plan_transitions=_plan_transitions(flight),
         phraseology=atc.phraseology,
         seed=atc.seed,
         thresholds=msgspec.convert(atc.phase, PhaseThresholds),
@@ -104,6 +105,13 @@ def engine_config(flight: FlightConfig, atc: AtcConfig, *, own_traffic: bool = T
         route=tuple(RouteFix(ident=f.ident, lat=f.lat, lon=f.lon, alt_ft=f.alt_ft, stage=f.stage, time_s=f.time_s,
                              via=f.via) for f in flight.fixes),
     )
+
+
+def _plan_transitions(flight) -> dict[str, tuple[int, int]]:
+    perf = flight.perf
+    found = {flight.origin: (perf.origin_trans_alt_ft, perf.origin_trans_level_ft),
+             flight.destination: (perf.dest_trans_alt_ft, perf.dest_trans_level_ft)}
+    return {code.upper(): pair for code, pair in found.items() if code and pair[0]}
 
 
 def _local_ollama(base_url: str) -> bool:
@@ -1590,6 +1598,12 @@ async def start_voice(cfg: Config, bus: EventBus, source: SimSource, recorder, e
         if service._loop is not None:
             service._loop.call_soon_threadsafe(send)
 
+    def check() -> None:
+        """The Check key: the checklist line being waited on answered, as "checked" said on the intercom."""
+        if service._loop is not None:
+            service._loop.call_soon_threadsafe(
+                lambda: bus.publish(IntercomHeard(t=source.clock.now(), text="checked", source="button")))
+
     hush = CopilotHush(speaker.player if speaker is not None else None)
     for name, what, down, up in (
         (v.ptt_joystick if v.ptt == "joystick" else "", "Push-to-talk", service.press, service.release),
@@ -1598,6 +1612,7 @@ async def start_voice(cfg: Config, bus: EventBus, source: SimSource, recorder, e
         (v.cabin_joystick if cfg.cabin.enabled else "", "The cabin crew", lambda: service.press(CABIN),
          lambda: service.release(CABIN)),
         (v.readback_joystick if engine is not None else "", "Readback", readback, lambda: None),
+        (v.check_joystick if cfg.crew.enabled else "", "Checklist check", check, lambda: None),
         (v.hush_joystick if speaker is not None else "", "Copilot quiet (held)", hush.down, hush.up),
     ):
         if name.strip():
@@ -1629,7 +1644,8 @@ async def start_voice(cfg: Config, bus: EventBus, source: SimSource, recorder, e
             log.warning("No cabin key: %s", exc)
     others = []
     for key, what, down, up, wanted in ((v.readback_key, "Readback", readback, lambda: None, engine is not None),
-                                        (v.hush_key, "Copilot quiet (held)", hush.down, hush.up, speaker is not None)):
+                                        (v.hush_key, "Copilot quiet (held)", hush.down, hush.up, speaker is not None),
+                                        (v.check_key, "Checklist check", check, lambda: None, cfg.crew.enabled)):
         if wanted and key and v.ptt != "enter" and key not in (v.ptt_key if v.ptt == "keyboard" else "", v.intercom_key,
                                                                v.cabin_key):
             from localtc.stt.ptt import KeyboardPtt

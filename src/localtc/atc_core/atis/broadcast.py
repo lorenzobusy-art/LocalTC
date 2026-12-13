@@ -417,7 +417,7 @@ def _icao(info: AtisInfo, say: _Say, v: int) -> str:
                 f"runway {speech.runway(c.runway)} condition code {', '.join(speech.digits(str(x)) for x in c.codes)}, "
                 + ", ".join([c.contaminant] * 3))
     if w.altimeter_inhg is not None and info.region is not None:
-        level = transition_level(info.region.transition_ft, w.altimeter_inhg)
+        level = info.region.level_ft // 100 or transition_level(info.region.transition_ft, w.altimeter_inhg)
         say.add(f"Transition level {level}", f"transition level {speech.digits(str(level))}")
     if ops is not None:
         for notice in ops.notices:

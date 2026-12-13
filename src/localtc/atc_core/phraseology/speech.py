@@ -308,6 +308,10 @@ def _callsign(value: Callsign) -> str:
             return f"{value.type_name or tg.letters.get(value.ident[:1], '')} {tg.spell(value.suffix)}".strip()
         return tg.spell(value.ident.replace("-", ""))
     if value.is_airline:
+        # Outside North America the number is said in full, digit by digit ("one one two eight"), never grouped the
+        # American way ("eleven twenty-eight").
+        if CURRENT.get().icao:
+            return f"{value.telephony} {digits(value.flight_number.lstrip('0') or '0')}"
         return f"{value.telephony} {group_form(value.flight_number)}"
     if value.abbreviated:
         prefix = value.type_name or PHONETIC.get(value.ident[:1], "")

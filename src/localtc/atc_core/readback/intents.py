@@ -510,6 +510,7 @@ def match_intents(tokens: list[Token]) -> list[IntentMatch]:
         tokens, ("like", "to", "get", "the", "departure"), ("get", "the", "departure"), ("request", "departure"),
         ("for", "departure"), ("to", "depart"), ("for", "takeoff"), ("to", "takeoff"), ("takeoff", "clearance"),
         ("request", "the", "departure"), ("like", "the", "departure"),
+        ("intersection", "departure"), ("intersection", "takeoff"), ("from", "intersection"), ("from", "the", "intersection"),
     )):
         add("ready_for_departure", runway=_any_runway(tokens), **vfr)
     elif (hold_short(tokens) or _has_any(tokens, ("holding", "point"), ("at", "the", "holding"))) and not _has_any(
