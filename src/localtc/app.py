@@ -57,6 +57,13 @@ from localtc.sim_api import (
 log = logging.getLogger(__name__)
 
 
+def msfs_running() -> bool:
+    """MSFS 2020 or 2024 running on this PC (``sim_bridge.detect``: the app's to ask, the UI asks it here)."""
+    from localtc.sim_bridge.detect import msfs_running as running
+
+    return running()
+
+
 def engine_config(flight: FlightConfig, atc: AtcConfig, *, own_traffic: bool = True):
     """Map ``[flight]`` and ``[atc]`` config to the ATC engine's settings."""
     from localtc.atc_core.engine import EngineConfig
@@ -274,6 +281,7 @@ def traffic_atc(engine) -> "AtcLink":
     return AtcLink(user_runway=user_runway, reserved=reserved, say=say,
                    destination=lambda: engine.state.flight.destination or "", call=call, hears=hears, managed=managed,
                    runway_in_use=runway_in_use, runway_for=runway_for, closed=closed,
+                   runways_known=engine.runways_known,
                    user_callsign=lambda: str(engine.state.flight.callsign.ident) if engine.state.flight.callsign else "",
                    user_arrival=user_arrival, user_taxi=engine.user_taxi_route,
                    ground_priority=engine.ground_priority, user_departure=user_departure, user_span=engine.user_span)
@@ -874,7 +882,8 @@ async def run_session(
             if cfg.atc.taxi_guide and not is_xplane(session):  # (the arrows are an MSFS package)
                 from localtc import simpkg
 
-                await asyncio.to_thread(simpkg.install)
+                # (connected: the sim's running. Put in where it's missing; an update waits for the sim closed)
+                await asyncio.to_thread(simpkg.install, sim_running=True)
         if session.source_kind == "live" and (cfg.ops.terrain or cfg.ops.restrictions or cfg.ops.weather):
             consumers.append(asyncio.create_task(start_ops(cfg, engine if cfg.atc.enabled else None, bus).run()))
         speaker = await start_tts(cfg, bus) if cfg.tts.enabled and cfg.atc.enabled else None

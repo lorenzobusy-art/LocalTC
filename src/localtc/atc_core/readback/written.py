@@ -75,11 +75,15 @@ def with_frequency(text: str, mhz: float) -> str:
 
 _PHONETIC = {"alpha": "A", "alfa": "A", "bravo": "B", "charlie": "C", "delta": "D", "echo": "E", "foxtrot": "F",
              "golf": "G", "hotel": "H", "india": "I", "juliet": "J", "juliett": "J", "kilo": "K", "lima": "L",
-             "mike": "M", "november": "N", "oscar": "O", "papa": "P", "quebec": "Q", "romeo": "R", "sierra": "S",
+             "mike": "M", "mic": "M", "mick": "M", "november": "N", "oscar": "O", "papa": "P", "quebec": "Q", "romeo": "R", "sierra": "S",
              "tango": "T", "uniform": "U", "victor": "V", "whiskey": "W", "whisky": "W", "x-ray": "X", "xray": "X",
              "yankee": "Y", "zulu": "Z"}
 _SPOKEN_TAXIWAY = re.compile(r"\b(" + "|".join(sorted(_PHONETIC, key=len, reverse=True)) + r")(?:[\s-]?(\d{1,2}|"
                              + "|".join(_NUMBER_WORDS) + r"))?\b", re.IGNORECASE)
+
+
+_SPOKEN_PAIR = re.compile(r"\b(" + "|".join(sorted(_PHONETIC, key=len, reverse=True)) + r")[\s-]+("
+                          + "|".join(sorted(_PHONETIC, key=len, reverse=True)) + r")\b(?![\s-]?\d)", re.IGNORECASE)
 
 
 def with_taxiways(text: str, route) -> str:
@@ -92,7 +96,43 @@ def with_taxiways(text: str, route) -> str:
         name = _PHONETIC[m.group(1).lower()] + _NUMBER_WORDS.get(number.lower(), number)
         return name if name in names else m.group(0)
 
-    return _SPOKEN_TAXIWAY.sub(one, text) if names else text
+    def pair(m: re.Match) -> str:  # "Alpha Zulu": the route's AZ, two letters said one after the other
+        name = _PHONETIC[m.group(1).lower()] + _PHONETIC[m.group(2).lower()]
+        return name if name in names else m.group(0)
+
+    if not names:
+        return text
+    for name in sorted(names, key=len, reverse=True):
+        # "A9 Whiskey", "A9, W": the route's one taxiway A9W, never two
+        if (m := re.fullmatch(r"([A-Z]{1,2})(\d{1,2})([A-Z])", name)) and name[:-1] not in names:
+            letter = "|".join([m[3], *(w for w, x in _PHONETIC.items() if x == m[3])])
+            first = "|".join([m[1], *(w for w, x in _PHONETIC.items() if x == m[1])])
+            text = re.sub(rf"\b(?:{first})[\s-]?{m[2]}[\s,.-]*(?:{letter})\b", name, text, flags=re.IGNORECASE)
+    if any(len(n) == 2 and n.isalpha() for n in names):
+        text = _SPOKEN_PAIR.sub(pair, text)
+    text = _SPOKEN_TAXIWAY.sub(one, text)
+    # "H. B, F, G": the pause between two of them heard as a full stop
+    a_name = "|".join(sorted(map(re.escape, names), key=len, reverse=True))
+    return re.sub(rf"\b({a_name})\. (?=(?:{a_name})\b)", r"\1, ", text)
+
+
+# What's said where a SID's or STAR's name goes: "via the DG1 pop-up departure", "Be not for November departure" (never
+# "departure frequency", nor what's after an "expect")
+_PROCEDURE = re.compile(r"(?:(?<=\bvia )|(?<=\bvia the )|(?:(?<=^)|(?<=[.,] )))(?!via\b|the\b|expect|climb|runway|squawk)"
+                        r"([A-Za-z0-9' -]{3,32}?)(?= (?:departure|arrival)\b(?! (?:frequency|on|is)\b))", re.IGNORECASE)
+
+
+def with_procedure(text: str, name: str) -> str:
+    """``text`` with the SID or STAR written as ATC gave it, whatever speech-to-text made of it, once the readback
+    was taken as right ("the sid bro": DEGE1P was shown as "the DG1 pop-up departure")."""
+    if not name or re.search(rf"\b{re.escape(name)}\b", text, re.IGNORECASE):
+        return text
+
+    def named(m: re.Match) -> str:
+        kept = re.match(r"(?:(?:cleared?|cleared to|via|the|on|for|and|then)\s+)+", m.group(1), re.IGNORECASE)
+        return (kept.group(0) if kept is not None else "") + name
+
+    return _PROCEDURE.sub(named, text, count=1)
 
 
 _EXPECT = re.compile(r"\bexpect(?:ing)?\b(?P<said>.{1,60}?)\b(?:after\s+)?departure\b", re.IGNORECASE)
@@ -102,8 +142,8 @@ def with_expected(text: str, level: str, minutes: int | None) -> str:
     """``text`` with its "expect ... departure" written as ATC gave it ("Expect 5L, 3300, 23M, departure" is "Expect
     FL330 23 minutes after departure"), once the cruise in it was taken; ``text`` as it was without one."""
     m = _EXPECT.search(text)
-    if m is None or not re.search(r"\d", m.group("said")):
-        return text
+    if m is None or not re.search(r"\d", m.group("said")) or re.search(r"\b(?:runway|climb|squawk)", m.group("said"), re.I):
+        return text  # ("Expect runway 32. Climb maintain 9,000. Departure frequency ...": the runway, not the level)
     word = m.group(0).split()[0]
     after = f" {minutes} minutes after departure" if minutes else " after departure"
     return text[:m.start()] + f"{word} {level}{after}" + text[m.end():]

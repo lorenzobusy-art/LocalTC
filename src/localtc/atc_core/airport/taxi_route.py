@@ -75,9 +75,11 @@ class TaxiGraph:
     _avoid = None
 
     def __init__(self, geometry: AirportGeometry, *, closed: frozenset[str] = frozenset(), wingspan_m: float = 0.0,
-                 closed_paths: frozenset[int] = frozenset(), vehicles: bool = False) -> None:
+                 closed_paths: frozenset[int] = frozenset(), vehicles: bool = False,
+                 runway_penalty: float = RUNWAY_EDGE_PENALTY) -> None:
         """``closed``: taxiways closed along their length; ``closed_paths``: the pieces of one closed between two
-        points (``closures.closed_paths``)."""
+        points (``closures.closed_paths``); ``runway_penalty``: what rolling along a runway costs, a taxiway's times this
+        (LocalTC's own traffic: as good as never, an Air China rolled 2 km down Madrid's 14R going round another)."""
         self.geometry = geometry
         airport = geometry.airport
         self.positions: dict[Node, tuple[float, float]] = {
@@ -97,7 +99,7 @@ class TaxiGraph:
             # (An unnamed lane costs more than a named taxiway: Montreal's route to 06R was 99 unnamed scenery lanes, and
             # ground could only say "taxi to the runway".)
             unnamed = UNNAMED_PENALTY if path.kind == "path" and not path.name else 1.0
-            cost = length * unnamed * (RUNWAY_EDGE_PENALTY if path.kind == "runway" else 1.0) * (
+            cost = length * unnamed * (runway_penalty if path.kind == "runway" else 1.0) * (
                 CLOSED_PENALTY if path.name and path.name in closed or index in closed_paths else 1.0) * _narrow(path, need_m)
             if vehicles and path.kind in ("taxi", "path", "runway"):
                 cost *= VEHICLE_ON_TAXIWAY  # (a vehicle on the aircraft's taxiways only where its roads don't go)
@@ -369,6 +371,23 @@ class TaxiGraph:
             if on_side is not None and on_side[0] - first[0] <= extra_m:
                 return on_side[1], on_side[2]
         return first[1], first[2]
+
+    def taxiway_at(self, lat: float, lon: float, within_m: float = 60.0) -> str:
+        """The named taxiway at ``lat, lon`` (the nearest there, off the runways), "" for none."""
+        p = self.geometry.xy(lat, lon)
+        best = (within_m, "")
+        for node, edges in self.edges.items():
+            a = self.positions[node]
+            if abs(a[0] - p[0]) > 400 or abs(a[1] - p[1]) > 400:
+                continue
+            for edge in edges:
+                if edge.runway or not edge.name:
+                    continue
+                b = self.positions[edge.to]
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                f = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy))) if dx or dy else 0.0
+                best = min(best, (math.dist(p, (a[0] + dx * f, a[1] + dy * f)), edge.name))
+        return best[1]
 
     def parking_route(self, lat: float, lon: float, spot: int | None = None, *, kind: str = "",
                       heading: float | None = None, span_m: float = 0.0, via: tuple[str, ...] = ()) -> TaxiRoute | None:

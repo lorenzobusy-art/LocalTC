@@ -4,6 +4,7 @@ the stop bar short of a runway not cleared, the objects' package in the sim's Co
 import asyncio
 import json
 import math
+import struct
 
 from msgspec.structs import replace
 
@@ -122,6 +123,12 @@ def test_the_package_goes_in_each_community_folder_once(tmp_path):
     assert "SimObjects/Misc/localtc-taxi-stop/model/localtc_taxi_stop.gltf" in paths
     assert all(c["size"] > 0 and c["date"] > 130_000_000_000_000_000 for c in layout["content"])
     assert simpkg.install([root]) == []  # the same version there already
+    # An older one there with the sim running: left as it is (replaced under the sim, it showed no arrows at all)
+    manifest = target / "manifest.json"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(simpkg._version(simpkg.PACKAGE), "1.0.0"),
+                        encoding="utf-8")
+    assert simpkg.install([root], sim_running=True) == [] and simpkg._version(target) == "1.0.0"
+    assert simpkg.install([root]) == [target]  # the sim closed: updated
     sim_cfg = (target / "SimObjects/Misc/localtc-taxi-arrow/sim.cfg").read_text(encoding="utf-8")
     assert "title=LocalTC Taxi Arrow" in sim_cfg and "category=StaticObject" in sim_cfg
 
@@ -138,6 +145,13 @@ def test_the_models_are_what_the_bridge_asks_for():
         size = doc["buffers"][0]["byteLength"]
         assert (gltf.parent / doc["buffers"][0]["uri"]).stat().st_size == size
         assert doc["bufferViews"][0]["byteStride"] == 36  # the sim's own compiled layout
+        # Each vertex: the normal up (w 127) and the colour white as half floats (1.0 = 0x3C00, as the sim's own
+        # compiled models have it): 0xFFFF, a half float's "not a number", drew the arrows black in the sim.
+        data = (gltf.parent / doc["buffers"][0]["uri"]).read_bytes()
+        for i in range(doc["accessors"][0]["count"]):
+            vertex = data[i * 36:(i + 1) * 36]
+            assert struct.unpack("<4b", vertex[16:20]) == (0, 127, 0, 127)
+            assert struct.unpack("<4H", vertex[28:36]) == (0x3C00,) * 4
 
 
 def test_off_the_route_the_arrows_lead_back_onto_it():

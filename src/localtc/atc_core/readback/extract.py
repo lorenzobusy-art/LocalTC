@@ -8,9 +8,10 @@ incorrect, and no candidates means missing.
 import difflib
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from localtc.atc_core import airlines
 from localtc.atc_core.readback.normalize import FILLERS, Token, normalize
 from localtc.atc_core.values import Approach, Callsign
 
@@ -181,6 +182,7 @@ def _altitude_value(tokens: list[Token], i: int) -> int | None:
 
 
 TRANSITION_FT = 18000  # at or above this ATC talks in flight levels, so a bare "350" is one
+BARE_LEVEL_FT = 5000  # (Europe's flight levels start far lower: "170" for Zurich's FL170 was "read back the altitude")
 
 
 def _bare_flight_level(value: int, expected: Any) -> int:
@@ -195,7 +197,7 @@ def _bare_flight_level(value: int, expected: Any) -> int:
         return value
     # Europe's flight levels start far below the FAA's 18,000 ("continue 100" for FL100, "descend 70" for FL070): any
     # value that's ATC's level in hundreds, three digits said, is it. (500 ft for a helicopter: 5, never 500 * 100.)
-    return wanted if 50 <= value <= 600 and wanted >= 5000 and value * 100 == wanted else value
+    return wanted if 50 <= value <= 600 and wanted >= BARE_LEVEL_FT and value * 100 == wanted else value
 
 
 def altitudes(tokens: list[Token], expected: Any = None) -> list[int]:
@@ -243,12 +245,17 @@ def altitudes(tokens: list[Token], expected: Any = None) -> list[int]:
         # it's the altitude ATC gave, and not a report of where the aircraft is ("out of 4,000", "climbing 6,500").
         # ("Continue 340" for FL340: the level without "flight level".)
         # ... and "descend 60" for FL060: two digits, the level in hundreds.
+        # (Not a number right after an airline's name: "Emirates 170, roger" is the callsign.)
         if any(t.kind == "number" and (((value := _altitude_value(tokens, i)) is not None
-                                        and _bare_flight_level(value, expected) == int(expected))
+                                        and _bare_flight_level(value, expected) == int(expected)
+                                        and (value == int(expected) or not _after_airline(tokens, i)))
                                        or (t.text.isdigit() and len(t.text) == 2 and int(expected) >= 5000
                                            and int(t.text) * 100 == int(expected)))
                for i, t in enumerate(tokens)):
             found.append(int(expected))
+        elif tokens and tokens[0].kind == "number" and (value := _altitude_value(tokens, 0)) is not None \
+                and _bare_flight_level(value, expected) == int(expected):
+            found.append(int(expected))  # "One seven zero, Emirates 86": the level alone, said first (FL170)
     return found
 
 
@@ -257,6 +264,12 @@ def _int(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _after_airline(tokens: list[Token], i: int) -> bool:
+    before = [t.text for t in tokens[max(0, i - 2):i]]
+    return any(airlines.code_for(" ".join(before[k:])) for k in range(len(before))
+               if " ".join(before[k:]) != "level")  # ("Level" is an airline, and the word of "level 340")
 
 
 def cruise_altitudes(tokens: list[Token], expected: Any = None) -> list[int]:
@@ -333,6 +346,7 @@ def _with_to(text: str, expected: Any) -> bool:
 
 
 def frequencies(tokens: list[Token], expected: Any = None) -> list[float]:
+    tokens = _last_decimal_apart(tokens)
     found = []
     for i, token in enumerate(tokens):
         if token.kind != "number":
@@ -353,7 +367,64 @@ def frequencies(tokens: list[Token], expected: Any = None) -> list[float]:
             # "12.42" for 120.42: speech-to-text losing a digit of the very frequency ATC gave, every time it's said
             # ("confirm 120.42" went round and round). Taken as said.
             found.append(float(expected))
+    if not found and expected is not None and _in_pieces(tokens, expected):
+        found.append(float(expected))
     return found
+
+
+# What speech-to-text makes of the digits and the "decimal" between a frequency's numbers: "one to one the small 705"
+DIGITS_HEARD = {"to": "2", "too": "2", "for": "4", "ate": "8", "won": "1", "tree": "3", "fife": "5"}
+DECIMAL_HEARD = {"decimal", "small", "dismal", "decimals", "decimo", "point", "the", "a", "dec", "this"}
+NOT_FREQUENCY = ("squawk", "code", "runway", "maintain", "heading", "expect", "level", "climbing", "gate", "stand")
+
+
+def _in_pieces(tokens: list[Token], expected: Any) -> bool:
+    """The very frequency ATC gave, written down in pieces: "121, 705", "One to one the small 705" for 121.705. Both were
+    "read back the frequency". Only with every digit of it there, in order and nothing else between."""
+    try:
+        want = f"{float(expected):.3f}".replace(".", "")
+    except (TypeError, ValueError):
+        return False
+    bare = want.rstrip("0")
+    for i, token in enumerate(tokens):
+        if token.kind != "number" or (i > 0 and tokens[i - 1].text in NOT_FREQUENCY):
+            continue
+        digits = ""
+        for nxt in tokens[i:]:
+            text = nxt.text.replace(".", "")
+            if nxt.kind == "number" and text.isdigit():
+                digits += text
+            elif nxt.text in DIGITS_HEARD:
+                digits += DIGITS_HEARD[nxt.text]
+            elif nxt.text not in DECIMAL_HEARD:
+                break
+            if len(digits) >= len(bare) and digits.rstrip("0") == bare and len(digits) <= len(want):
+                return True
+            if not want.startswith(digits):
+                break
+    return False
+
+
+EIGHT_HEARD = {"a", "ate", "eight", "hate"}  # "decimal zero eight" written down "0A"
+
+
+def _last_decimal_apart(tokens: list[Token]) -> list[Token]:
+    """A frequency's last decimal written down on its own: "118.0, 8" and "118 decimal 0A" (its "eight" heard as "A")
+    are 118.08. (Barajas's tower handoff, read back right twice, was "read back the frequency", then "negative".)"""
+    out: list[Token] = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+        if token.kind == "number" and re.fullmatch(r"1\d\d\.0", token.text) and nxt is not None \
+                and ((nxt.kind == "number" and re.fullmatch(r"\d", nxt.text)) or (nxt.kind == "word" and nxt.text in EIGHT_HEARD)):
+            digit = nxt.text if nxt.kind == "number" else "8"
+            out.append(replace(token, text=token.text + digit))
+            i += 2
+            continue
+        out.append(token)
+        i += 1
+    return out
 
 
 def squawks(tokens: list[Token], expected: Any = None) -> list[str]:
@@ -453,7 +524,10 @@ def taxi_routes(tokens: list[Token], expected: Any = None) -> list[tuple[str, ..
         route: list[str] = []
         i = 0
         while i < len(tokens):
-            article = tokens[i].kind == "word" and tokens[i].text in ("a", "i")  # "a gate": taxiway A is "alpha"
+            article = tokens[i].kind == "word" and tokens[i].text in ("a", "i") \
+                and not (i + 1 < len(tokens) and tokens[i + 1].kind == "number"
+                         and f"{tokens[i].text}{tokens[i + 1].text}" in names)  # "a gate": taxiway A is "alpha";
+            # (but "I9" written by speech-to-text is the route's I9: Barajas's readback lost it and was "negative")
             if i not in skip and not article and _is_route_token(tokens[i], names) and not _callsign_letter(tokens, i):
                 taken, end = _route_at(tokens, i, names, filler=False)
                 if taken:

@@ -243,11 +243,12 @@ const SilentReadback = {
   },
 };
 $$("[data-silent-readback]").forEach((b) => (b.onclick = () => SilentReadback.go()));
-// The model's words turned away, the script's said instead (the same instruction): for the developer, not every pilot.
-const DEV_ONLY_ALERTS = new Set(["llm_rejected"]);
+// The model's words turned away, the script's said instead (the same instruction): never on screen, the pilot found
+// them a nuisance. They're in the flight's recording and its report.
+const QUIET_ALERTS = new Set(["llm_rejected"]);
 
 function addLine(l) {
-  if (l.kind === "alert" && DEV_ONLY_ALERTS.has(l.code) && !S.state?.dev_mode) return;
+  if (l.kind === "alert" && QUIET_ALERTS.has(l.code)) return;
   const log = $("#log");
   if (l.kind === "readback" && l.heard) {  // your last call, its frequency written as ATC took it ("Tower on 118.775")
     const yours = [...log.querySelectorAll(".line.pilot .body")].pop();
@@ -303,7 +304,6 @@ function addLine(l) {
   if (stick) log.scrollTop = log.scrollHeight;
   if (l.kind === "alert") { S.alerts.push(l); updateAlerts(); }
   // The model running out of time changes what ATC said: always shown, with where to give it longer.
-  if (l.kind === "alert" && l.code === "llm_rejected") toast(l.text, false, 8000);  // (dev mode only: above)
   if (l.kind === "alert" && l.code === "llm_timeout") toast(`${l.text}. ATC waits longer for it as it learns how quick it is on this PC.`, true, 12000);
 }
 
@@ -2547,7 +2547,7 @@ const Settings = {
             <div class="row"><label>Parked airliners at the gates<select id="s-traffic-gates">${[["auto", "Auto: as busy as the airport is at that hour, never every gate"],
               ["fixed", "Fixed: always the most below"], ["none", "None: the real aircraft only"]].map(([v, label]) =>
               `<option value="${v}" ${v === (t.gates || "auto") ? "selected" : ""}>${label}</option>`).join("")}</select></label>
-              <label>Up to<select id="s-traffic-max-gates">${pick(t.max_gates ?? 12, [5, 12, 20, 30, 40, 60, 80])}</select></label></div>
+              <label>Up to<select id="s-traffic-max-gates">${pick(t.max_gates ?? 30, [5, 12, 20, 30, 40, 60, 80])}</select></label></div>
             <span class="hint">Auto goes by the airport's size, the local time there (busy mornings and evenings, a quiet night) and how busy the live traffic shows it today.</span>
             <span class="hint">At the gates, Auto counts the real aircraft already there and always leaves a quarter of the gates free for the arrivals and you.</span>
             <span class="hint">LocalTC manages the real aircraft itself: how many by the sim's frame rate, and which by where you are, with arrivals, departures and the gates all kept in. Static aircraft cost frames too: fewer if it suffers. From the next flight.</span>

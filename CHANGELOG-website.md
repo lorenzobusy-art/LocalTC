@@ -6,6 +6,15 @@ Every version of localtc.tech, newest first. It carries the same version as Loca
 ## [0.6.4] - Upcoming
 
 ### Changed
+- **The Flight Tracker pauses when nobody's there:** after 30 minutes without a click, tap or key on the page it stops
+  following the flight and asks "Still watching?", and **Resume** picks it up again. A tracker in a tab you're not
+  looking at already let go.
+- **Three trackers on one flight at most** (the phone's and the website's together): a fourth closes the one opened
+  longest ago, which says "Opened on another device" and waits for **Resume**.
+- **Live Flights shows each aircraft where it is by now:** moved on from its last position by how old that is, so it
+  glides on without jumping back. The map asks for the flights every 30 seconds instead of 15.
+- **The Flight Tracker starts at once:** the aircraft is there as the page opens, not a few seconds later, and a call
+  typed on it goes out straight away (with the next version of LocalTC).
 - **X-Plane 12 beside MSFS 2020 and 2024 everywhere:** the headline ("Free AI ATC for MSFS and X-Plane, completely
   locally."), the page titles and descriptions, the install requirements, the status list (what works in X-Plane, and
   what's still MSFS's only: LocalTC's own traffic, the ground crew, the taxi arrows and the toolbar panel), the account

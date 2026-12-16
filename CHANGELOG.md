@@ -142,6 +142,8 @@ a new minor version adds features, a patch fixes them.
 - **Map switches the same in every window:** the Live Map's layers (airports, weather, zones), its legend and the
   frequencies folded, and the tuning mode are kept by LocalTC, not by each window: the main window, a view popped out
   and the sim's panel show them alike, change together, and keep them from one launch to the next.
+- **A quiet cruise looks further for traffic:** with five real flights or fewer around you up there, they're taken from
+  80, then 105 nautical miles out instead of 60, and back as it fills up or you start down.
 - **X-Plane 12 named beside MSFS 2020 and 2024:** in the installer's welcome page, the setup guide's "Load the aircraft"
   step (in all ten languages), the README (a badge, the requirements, and how X-Plane connects) and the banner.
 - **The centre offers a shortcut before giving it:** when a direct further down your route saves real miles, the
@@ -412,6 +414,109 @@ a new minor version adds features, a patch fixes them.
 - **A callsign no airline list knows is heard:** a virtual airline's "VND1128" said "Victor November Delta 1128", or
   typed "VND1128" / "vnd 1128", is the pilot's own. It was taken for another flight (or no callsign at all), and ATC
   asked "say again your callsign" after almost every call.
+- **Off the runway once:** LocalTC's arrivals could turn off at one arm of an exit, go round and back onto the runway by
+  its other arm, then leave at the next one (Heathrow's A9W): you were sent around on short final for an aircraft gone
+  by the time you got there, and the ones behind jammed at the exit. They turn off and stay off, and one making way for
+  another is never pushed back onto a runway.
+- **LocalTC's arrivals spaced all the way in:** two could turn onto the final together, a few hundred metres apart. Each
+  now keeps its distance behind the one ahead from the downwind on (more behind a heavy): slowed first, then its base
+  taken further out. One already down the final when you arrive simply lands, and none is flown round low and level.
+- **Nobody on the wrong runway:** LocalTC's aircraft get no runway until the airport's real ATIS is in (one was sent to
+  08 from the wind, seconds before the ATIS said 25R), and a departure still taxiing when the runways change goes to the
+  new one.
+- **The airport doesn't turn round on you:** a new real ATIS for the opposite direction waits until you've taken off, or
+  landed, once you're taxiing out or cleared for the approach (unless you'd have over 10 knots of tailwind). Everyone
+  else had begun landing straight at you.
+- **Less radio clutter:** traffic is called to another flight only when the two really come close, and now and then, not
+  five times in a row; a flight is given a climb or descent once, not every five minutes; "go around" is said once,
+  without "I say again"; and other flights are given the field's wind, not the wind up where you are.
+- **Missed the approach:** asking for vectors after flying through it gets you sent to approach and vectored back, not
+  "unable"; and a flight cleared for the approach but flying away from the airport is called.
+- **"Follow the A320":** tower names the aircraft right ahead of you and your real place in the line, not the one
+  nearest the runway.
+- **The ATIS letter with the first call:** the copilot gives it to delivery with the clearance request, as other flights
+  now do, and doesn't repeat it to ground. Told once, ground doesn't tell you it's current.
+- **Your readbacks shown and heard right:** taxiway A9W isn't written "A9, W" nor "H. B", and "121, 705" or "one to one
+  the small 705" is 121.705.
+- **"Can we get deboarding started?"** starts it, and the cabin crew say so, instead of "it's all yours, Captain".
+- **Fuller gates:** up to 30 aircraft parked at the gates instead of 12 (18 while the sim is below 20 frames a second).
+- **LocalTC's traffic made and taken away each second:** between 30 and 40 miles from the destination, the real flights
+  on its ground were put in the sim and removed over and over.
+- **The filed STAR flown:** where the sim's navdata has another cycle's revision of your STAR (VUTE4D for your VUTE3D),
+  ATC clears the one you filed and follows it, not another that goes round the other side of the airport: the live map
+  showed the wrong waypoints, and approach vectored you with the arrival's waypoints still ahead.
+- **Down the arrival without asking:** with nothing published holding you up any more, approach steps you down before you
+  level off, instead of leaving you at the arrival's last altitude until you ask.
+- **One speed on the approach:** "maintain 180 until five mile final" isn't followed by 160 sixteen seconds later, then
+  "slow to 160" while you're already slowing.
+- **Other flights get what you get on the radio:** traffic is called to them, their place in the landing order, the last
+  speed until five miles, the next centre as they leave one's airspace, and the taxiway to vacate onto. A flight
+  checks in with a centre only as it comes into its airspace, and with approach only before it's been spoken to; each
+  is sent on to the next controller once; and their readbacks are in figures on every frequency.
+- **"170" for FL170** is the readback ("read back the altitude"). A SID or STAR is shown in your readback as ATC gave it,
+  however speech-to-text heard it ("the DG1 pop-up departure" for DEGE1P), and "expect runway 32, climb 9,000" isn't
+  shown as the level to expect. A controller greets you once ("good morning, good day").
+- **The push with GSX, icing:** "start engines after the pushback is complete" as it begins. Once GSX only waits for the
+  good engine start, LocalTC picks "Stop here and complete pushback" at once; an aircraft creeping at half a knot was
+  taken as still being pushed, for over two minutes.
+- **The ground crew's gate:** the language model can't put in a gate, door or number of its own ("you'll see 'em at Gate
+  B7", parked at E67).
+- **The FlyByWire A380X's seat belt sign** is set by its own switch.
+- **Rejoining close in:** LocalTC restarted low near the destination (5,000 ft, 30 miles out) sends you to its
+  approach, not the centre (Reims Control then cleared a flight at 5,000 ft to "descend" to FL150).
+- **An answer said twice:** "can we get a runway 27R ILS?" was answered "expect ILS runway 27R approach, expect ILS
+  runway 27R approach"; an answer riding along with a reply isn't said again when the reply says it.
+- **Traffic behind you never turns back:** one of LocalTC's waiting in line behind you no longer goes "round" you by
+  turning round and driving off the way it came; it waits.
+- **The destination's parked aircraft:** none is made while you're flying in, only once you've landed; where they'll
+  stand is worked out 40 miles out, so ground never gives you a gate one is about to fill. The real flights on the
+  ground there (at the gates, taxiing out) are there before you land.
+- **The filed SID given:** where the sim's navdata has another cycle's revision of the SID you filed (RBO4N for your
+  RBO3N), you're cleared via the one you filed, not some other departure that passes the same fix.
+- **Your readbacks heard right:** a SID read back as speech-to-text mangles it ("Be not for November" for PINA4N) is
+  the SID when it's the flight's only one with that number and letter, or spelled out ("R B O three November"); "flip
+  by route" is "flight planned route"; in a taxi readback "Mic" is Mike, "I9" is taxiway I9 and "Alpha Zulu" is AZ (it
+  was "negative" for a readback that was right); a frequency's last decimal written apart ("118 decimal 0A") is read.
+- **Other flights on the radio as you are:** another aircraft's clearance now goes as yours does: "stand by for your
+  clearance", the clearance, its readback, then "readback correct, contact ground". Their readbacks are shown in
+  figures ("runway 14R"), not as they're said.
+- **The push with GSX:** "release parking brake" waits until GSX has asked which way and been told (it was said as GSX
+  raised the nose gear), and LocalTC opens GSX's menu for that question itself (you had to open it). In icing, where
+  GSX asks about de-icing, "cleared to start engines" comes after the push, as GSX says. "Pin's out, safe trip" waits
+  until GSX has finished, not as the tug starts coming off.
+- **No more cloud model warnings:** a cloud model that's out or resting, or a reply put in the script's words, isn't
+  shown on screen any more: the next model or service answers. They're still in the flight's recording and report.
+- **No taxi arrows warning:** LocalTC updates its arrows only while the sim is closed (put in under a running sim,
+  they showed none until a restart), so there's nothing to warn about.
+- **LocalTC's aircraft head on, again:** two coming down one taxiway at speed met nose to nose, the one to wait decided
+  too late, then pushed back down the very taxiway the other was coming along with the other creeping after it. Now
+  it's decided from over a kilometre off: the one to wait takes another way round, or pulls aside into the nearest
+  taxiway off the other's way and goes on once it's by. One pushed back clear goes into a side taxiway, the other
+  holding meanwhile. And LocalTC's traffic no longer taxis along a runway when there's another way (an Air China rolled
+  2 km down 14R after "cross runway 14R").
+- **ATC went silent on the way in:** an approach transition in the sim's navdata with a leg that has no position (a
+  course or an altitude to fly, not a fix) made ATC fail on every position from there on, on a restart too. Such legs
+  are skipped when ATC measures the transition.
+- **The taxi guidance's arrows were black:** the arrows and the stop bar showed in the sim, pointing the right way,
+  but drawn black, not amber and red: their models gave each corner's colour in a form the sim reads as "not a
+  number". They're coloured and glowing now (the arrows' package is version 1.2.0: LocalTC puts it in the sim's
+  Community folder when it starts, and the sim shows it from its next start).
+- **LocalTC's aircraft vanishing in front of you:** one on the gate you were given, one shown twice, or one stood on
+  a runway with no more reports was taken away wherever you were. Now one on your gate stays where you can see it
+  (ground gives you another gate, as with anyone's), a parked double waits until it's out of your sight, and one
+  lined up on a runway when its reports stopped takes off, flown by LocalTC; one stood any other way on a runway goes
+  once it's out of your sight, or after three minutes (a runway isn't kept blocked).
+- **Made on top of you:** when the traffic first comes on, a departure could be made at the holding point you were
+  standing on. Nothing's made within 90 m of you now.
+- **LocalTC's aircraft and the sim's own:** LocalTC's taxiing aircraft now line up behind the sim's own a proper gap
+  back, as behind their own, instead of driving up to them and taking a line at the holding point for something stuck
+  (going round it, pulling off, backing away). One of the sim's stood across the way is gone round after two minutes.
+- **Spaced by size:** a live aircraft standing too near another of LocalTC's wasn't made within a flat 30 m, so an
+  A380 could be made on a 747's tail and two Cessnas a stand apart weren't; it's by their two wingspans now.
+- **The same GA aircraft over and over:** the limit on one model per ramp was counted afresh each time the parked
+  aircraft were planned again, so an hour on the same TBM came back; it counts what's already standing there now.
+- **A departure sent in front of an arrival:** one held its longest at the holding point went whatever was on short
+  final if it wasn't LocalTC's own. It waits for the sim's own arrivals and the live ones too.
 - **LocalTC's aircraft nose to nose with each other (or you):** nothing decided between two of its own coming at
   each other down one taxiway, so both stopped, or drove into each other. Now one always goes first (the one further
   down the stretch, then a departure before an arrival, then the bigger), and the other waits short of the junction
@@ -500,6 +605,15 @@ a new minor version adds features, a patch fixes them.
   the window open with the reason, and the old version keeps working.
 - **Ollama only when you want it:** the setup guide's "Download now" and `Install LocalTC.cmd` ask before installing
   Ollama, the language model's engine (`-Ollama` / `-NoOllama` answer for the script).
+- **Your Discord profile shows the flight number and the aircraft type:** "AC 757 · CYYZ → KSAN · Cruise · B757".
+- **The live view of your flight uses one connection to LocalTC's server:** while somebody follows along (the phone away
+  from your Wi-Fi, or the website's Flight Tracker) the position went up as a request of its own every second. A flight
+  is now a single connection: the position shows the moment the tracker is opened, and a call typed there is
+  transmitted at once instead of within a couple of seconds. Where a network doesn't allow it, it works as before.
+- **Nothing sent that nobody sees:** with no one following, the miles to go counting down are no longer sent up every few
+  seconds.
+- **Live Flights every 30 seconds in a steady cruise**, and still every 10 in a climb, a descent, a turn and on the
+  ground. The map moves your aircraft on in between.
 
 ## [0.6.2] - 2026-12-08
 
