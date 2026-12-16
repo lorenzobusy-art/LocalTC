@@ -59,6 +59,7 @@ class Monitor:
         self.last: frozenset[tuple[str, str]] = frozenset()
         self.last_freq: dict[tuple[str, str], str] = {}
         self.last_weather: dict[str, tuple[str, str]] = {}
+        self.airborne = False  # taken off: the departure's ATIS or METAR isn't wanted any more
 
     # --- the windows ---
 
@@ -81,7 +82,7 @@ class Monitor:
     def weather_airports(self, now: float) -> list[tuple[str, str]]:
         """The airports whose ATIS or METAR is followed now: [(icao, "departure" | "arrival")]."""
         out = []
-        if self.origin and not self.departure_over(now):
+        if self.origin and not self.airborne and not self.departure_over(now):
             out.append((self.origin, "departure"))
         if self.destination and self.arrival_open(now):
             out.append((self.destination, "arrival"))

@@ -52,3 +52,15 @@ def test_the_frequency_asked_for_is_that_controller_s():
     picture = SimpleNamespace(engine=engine, cockpit=SimpleNamespace(own=SimpleNamespace(on_ground=True)),
                               turnaround_of=None)
     assert answer("What is the frequency to robust clearance?", picture) == "Otopeni Delivery is 121.955."
+
+
+def test_an_ils_in_the_navdata_counts_without_a_localizer_on_the_runway():
+    from localtc.atc_core.airport.geometry import AirportGeometry
+    from localtc.sim_api.airport import Airport, ApproachProcedure as Approach, Runway, RunwayEnd
+
+    runway = Runway(lat=53.89, lon=28.05, elev_ft=650, heading_true=318.8, length_m=3700, width_m=59,
+                    primary=RunwayEnd(number=31, designator="R"), secondary=RunwayEnd(number=13, designator="L"))
+    airport = Airport(icao="UMMS", name="Minsk-2", region="UM", lat=53.88, lon=28.03, elev_ft=650, magvar=0.0,
+                      runways=[runway], approaches=[Approach(kind="ils", runway="13L")])
+    geo = AirportGeometry(airport)
+    assert geo.end("13L").has_ils and not geo.end("31R").has_ils

@@ -29,15 +29,17 @@ class RunwayEndGeometry:
     threshold: tuple[float, float]  # local east/north meters
     ils_ident: str
     runway: "RunwayGeometry"
+    ils_approach: bool = False  # an ILS approach in the navdata, where the runway itself names no localizer
 
     @property
     def has_ils(self) -> bool:
-        return bool(self.ils_ident)
+        return bool(self.ils_ident) or self.ils_approach
 
 
 class RunwayGeometry:
-    def __init__(self, runway: Runway, frame: LocalFrame) -> None:
+    def __init__(self, runway: Runway, frame: LocalFrame, ils_approaches: frozenset[str] = frozenset()) -> None:
         self.runway = runway
+        self._ils_approaches = ils_approaches
         self.center = frame.to_xy(runway.lat, runway.lon)
         self.half_length = runway.length_m / 2
         self.half_width = runway.width_m / 2
@@ -51,7 +53,8 @@ class RunwayGeometry:
     def _end(self, ident: str, heading: float, ils: str) -> RunwayEndGeometry:
         ux, uy = unit(heading)
         threshold = (self.center[0] - ux * self.half_length, self.center[1] - uy * self.half_length)
-        return RunwayEndGeometry(ident=ident, heading_true=heading, threshold=threshold, ils_ident=ils, runway=self)
+        return RunwayEndGeometry(ident=ident, heading_true=heading, threshold=threshold, ils_ident=ils, runway=self,
+                                 ils_approach=ident in self._ils_approaches)
 
     @property
     def name(self) -> str:
@@ -138,7 +141,8 @@ class AirportGeometry:
         # The runways ATC uses: a seaplane base's water ones only where it has nothing else. (Honolulu's in the
         # lagoon, which the sim names "08/26", was the runway in use: "expect visual approach runway 08", in the water.)
         land = [r for r in airport.runways if not r.water] or list(airport.runways)
-        self.runways = tuple(RunwayGeometry(r, self.frame) for r in land)
+        ils = frozenset(a.runway for a in airport.approaches if a.kind == "ils")  # (Minsk's 13L: its CAT III, unnamed)
+        self.runways = tuple(RunwayGeometry(r, self.frame, ils) for r in land)
         self.hold_taxiways: dict[str, str] = {}  # runway end -> the taxiway its holding point is on (airport_fixes.toml)
 
     @property

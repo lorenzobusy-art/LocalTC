@@ -417,8 +417,7 @@ def test_engine_anti_ice_is_asked_for_in_icing_conditions():
 
 
 def test_no_anti_ice_question_when_warm_dry_or_already_on():
-    for temp, kw, sys_kw in ((14.0, {"in_cloud": True}, {}), (-5.0, {}, {}), (-50.0, {"in_cloud": True}, {}),
-                             (1.0, {"in_cloud": True}, {"eng_anti_ice": True, "anti_ice": True})):
+    for temp, kw, sys_kw in ((14.0, {"in_cloud": True}, {}), (-5.0, {}, {}), (-50.0, {"in_cloud": True}, {})):
         pm = crew()
         pm.observe(PhaseChanged(t=0.5, previous="DEPARTURE", phase="CRUISE"))
         pm.observe(systems(0.6, **sys_kw))
@@ -434,6 +433,29 @@ def test_wing_anti_ice_when_ice_builds_up_and_off_once_out_of_it():
     pm.observe(systems(60.0, eng_anti_ice=True, wing_anti_ice=True, anti_ice=True))
     words = said(fly(pm, _cruising(-3.0, 25, start=61.0)))
     assert "Out of icing conditions. Engine and wing anti-ice off?" in words
+
+
+def test_going_into_icing_and_out_is_said_with_the_anti_ice_already_on():
+    pm = crew()
+    pm.observe(PhaseChanged(t=0.5, previous="DEPARTURE", phase="CRUISE"))
+    pm.observe(systems(0.6, eng_anti_ice=True, anti_ice=True))
+    words = said(fly(pm, _cruising(-3.0, 5, in_cloud=True)))
+    assert any(w.startswith("Icing conditions,") and w.endswith("Engine anti-ice is on.") for w in words), words
+    pm.observe(systems(60.0))
+    words = said(fly(pm, _cruising(-3.0, 12, start=61.0)))
+    assert "Out of icing conditions." in words
+
+
+def test_on_the_final_and_still_with_approach_the_tower_is_said():
+    m = crew().monitor
+    tower = SimpleNamespace(controller="tower", station="Minsk Tower", mhz=118.3, airport="UMMS")
+    m.p.engine = SimpleNamespace(facilities=[tower], state=None, tracker=SimpleNamespace(context=SimpleNamespace(
+        final=SimpleNamespace(distance_nm=3.0))))
+    m.phase = "APPROACH"
+    st = SimpleNamespace(comms=SimpleNamespace(tuned=SimpleNamespace(controller="approach")), clearances=set(),
+                         flight=SimpleNamespace(destination="UMMS"))
+    m._tower_due(own(1.0, on_ground=False), st, 1.0)
+    assert [q.text for q in m.queue] == ["We should be with Minsk Tower on 118.3 now."]
 
 
 def test_on_the_ground_the_oat_and_fog_count():

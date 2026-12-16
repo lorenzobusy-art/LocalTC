@@ -1866,7 +1866,12 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             if info.source[0] != "real ATIS":
                 # LocalTC's own ATIS (the sim's weather, the METAR): its runway in use for this flight; the parallels
                 # it lists as well are for the traffic around (``runway_for``), so they aren't all on the one runway.
-                ends = [e for e in ends if e.ident == info.runway] or ends[:1]
+                # With one landing runway, a departure takes the one nobody lands on where there is one.
+                only = [e for e in ends if departing and len(ops.landing) == 1 and e.ident not in ops.landing]
+                main = [e for e in ends if e.ident == info.runway]
+                if any(e.ident == self.cfg.dep_runway for e in main):
+                    only = []  # the plan has the runway in use: that one
+                ends = only or main or ends[:1]
             planned = self.cfg.dep_runway if departing else self.cfg.arr_runway
             given = self.state.assignments.departure_runway if departing else self.state.assignments.arrival_runway
             mine = self._own_runway.get((icao, departing))

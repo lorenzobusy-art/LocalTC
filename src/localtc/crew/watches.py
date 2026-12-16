@@ -71,9 +71,10 @@ ICE_PCT = 5.0
 # ice). Held ICING_HOLD_S first (a wisp of cloud isn't icing conditions), and over ICING_CLEAR_S before "out of it".
 ICING_TAT_C = 10.0
 ICING_SAT_MIN_C = -40.0
+ICING_DESCENT_FPM = -500.0
 ICING_VIS_M = 1600.0
 ICING_HOLD_S = 20.0
-ICING_CLEAR_S = 180.0
+ICING_CLEAR_S = 60.0
 ICING_AGAIN_S = 900.0
 STEP_AHEAD_NM = 20.0
 STEP_BURN = 0.05  # of the weight, for 2,000 feet of optimum altitude (no steps in the plan)
@@ -359,16 +360,23 @@ class WatchMixin:
                 if t - clear >= ICING_CLEAR_S:
                     said.pop("icing:episode", None)
                     said.pop("icing:clear_t", None)
+                    said.pop("icing:eng", None)  # the next time in is asked again
+                    told = said.pop("icing:told", None)
                     on = [n for n, v in (("engine", s.eng_anti_ice), ("wing", s.wing_anti_ice)) if v]
-                    if on and self._quiet_enough(own, agl):
-                        self._call(f"icing:off:{t:.0f}", ROUTINE, t,
-                                   f"Out of icing conditions. {' and '.join(on).capitalize()} anti-ice off?")
+                    if (told or on) and self._quiet_enough(own, agl):
+                        off = f" {' and '.join(on).capitalize()} anti-ice off?" if on else ""
+                        self._call(f"icing:off:{t:.0f}", ROUTINE, t, f"Out of icing conditions.{off}")
             return
         if not self._quiet_enough(own, agl):
             return
         if not s.eng_anti_ice and not s.wing_anti_ice and s.engines_running:  # (after the engines' start)
             self._call("icing:eng", ROUTINE, t, f"Icing conditions, {why}. Engine anti-ice on?", again_s=ICING_AGAIN_S,
                        valid=lambda: self.c.systems is None or not self.c.systems.eng_anti_ice)
+            said["icing:told"] = 1.0
+        elif not said.get("icing:told"):  # going in is said even with nothing to switch on
+            said["icing:told"] = 1.0
+            on = " Engine anti-ice is on." if s.eng_anti_ice else ""
+            self._call(f"icing:in:{t:.0f}", ROUTINE, t, f"Icing conditions, {why}.{on}")
 
     def _quiet_enough(self: Any, own: OwnshipState, agl: float) -> bool:
         if own.on_ground:
@@ -1029,9 +1037,9 @@ def _taxiway_at(geo: Any, xy: tuple[float, float]) -> str:
 def icing_conditions(own: OwnshipState, mach: float) -> tuple[bool, str]:
     """Icing conditions now, and why in words ("TAT 3 in cloud"): the OAT on the ground, the TAT in flight (the OAT
     warmed by the speed: (SAT + 273.15) x (1 + 0.2 M^2)), 10 degrees or less, with visible moisture, not under a SAT of
-    -40."""
+    -40 except in the descent, where the engines' is needed however cold."""
     sat = own.temperature_c
-    if sat is None or sat < ICING_SAT_MIN_C:
+    if sat is None or sat < ICING_SAT_MIN_C and own.vs_fpm > ICING_DESCENT_FPM:
         return False, ""
     if own.on_ground:
         temp, name = sat, "OAT"

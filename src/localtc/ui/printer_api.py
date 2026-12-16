@@ -53,6 +53,7 @@ class PrinterRoutes:
         self.pro_note = ""  # the last unlock check's answer, for the page
         self._ofp_used = ""  # the OFP whose free use was taken (printed again: no second use)
         self._descent_printed = False
+        self._airborne = False  # taken off (the live check's departure weather)
 
     def routes(self) -> dict:
         get, post = "GET", "POST"
@@ -252,6 +253,7 @@ class PrinterRoutes:
         """The flight under way with its OFP: the live check on from now, by itself, if it's on and not running yet
         (Pro). With VATSIM or IVAO chosen, what's online along the route now is printed first (print at once on)."""
         self._descent_printed = False
+        self._airborne = False
         if self.licensed and self.cfg.live_updates and self.ofp is not None and self.monitor is None and self.matches_plan():
             asyncio.ensure_future(self._first_check())
 
@@ -413,6 +415,12 @@ class PrinterRoutes:
         if instruction_id and (instruction_id.startswith(DESCENT_IDS[:2]) or instruction_id in DESCENT_IDS[2:]):
             self.descent_started()
 
+    def airborne(self) -> None:
+        """Taken off: the departure's weather is followed no longer."""
+        self._airborne = True
+        if self.monitor is not None:
+            self.monitor.airborne = True
+
     def descent_started(self) -> None:
         if not self.licensed or self._descent_printed or self.ofp is None or not self.matches_plan():
             return
@@ -455,6 +463,7 @@ class PrinterRoutes:
         if self.ofp is None:
             return
         self.monitor = Monitor(self.ofp, self._windows())
+        self.monitor.airborne = self._airborne
         self.monitor.baseline(found, weather)
         self.monitor_network = network
         self.next_check = None

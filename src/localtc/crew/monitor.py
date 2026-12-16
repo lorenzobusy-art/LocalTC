@@ -103,6 +103,7 @@ APPROACH_CHECKLIST_AGL_FT = 2000.0  # the approach checklist offered with the ap
 # An altimeter setting in ATC's words: "altimeter 29.99" / "altimeter two niner niner niner" is in the display text
 # as figures; "QNH 1013".
 ALTIMETER_SAID = re.compile(r"\baltimeter (\d{2})\.?(\d{2})\b|\bQNH (\d{3,4})\b", re.IGNORECASE)
+TOWER_DUE_NM = 5.0  # this far out on the final, still with approach: tower said
 HANDOFF_LATE_S = 180.0  # not on the new frequency this long after a handoff: said (after a minute, it nagged)
 READBACK_LATE_S = 18.0
 TAXI_SPEED_MARGIN_KT = 5.0  # a knot or two over the taxi limit isn't worth a word
@@ -1649,6 +1650,22 @@ class Monitor(WatchMixin):
 
     # --- the radio, from the right seat --------------------------------------------------------------------------
 
+    def _tower_due(self, own: OwnshipState, st: Any, t: float) -> None:
+        """On the final, still with approach: "contact Tower when established" is nobody's handoff to chase, and
+        approach sends the flight around at the threshold."""
+        tracker = getattr(self.engine, "tracker", None)
+        final = tracker.context.final if tracker is not None else None
+        tuned = st.comms.tuned
+        if own.on_ground or final is None or final.distance_nm > TOWER_DUE_NM or tuned is None \
+                or tuned.controller != "approach" or self.phase not in ("APPROACH", "LANDING") or "landing" in st.clearances:
+            return
+        dest = (st.flight.destination or "").upper()
+        tower = next((f for f in getattr(self.engine, "facilities", ())
+                      if f.controller == "tower" and (f.airport or "").upper() == dest), None)
+        if tower is not None:
+            self._call(f"tower_due:{dest}", ROUTINE, t,
+                       f"We should be with {tower.station} on {speech.frequency_display(tower.mhz)} now.", again_s=120.0)
+
     def _radio(self, own: OwnshipState, t: float) -> None:
         st = self.engine.state if self.engine is not None else None
         if st is None:
@@ -1656,6 +1673,7 @@ class Monitor(WatchMixin):
         if getattr(self.engine, "online_muted", False):
             self.handoff = None  # with an online controller: LocalTC's handoffs are no reminders to give
             return
+        self._tower_due(own, st, t)
         if self.handoff is not None:
             when, facility = self.handoff
             tuned = st.comms.tuned

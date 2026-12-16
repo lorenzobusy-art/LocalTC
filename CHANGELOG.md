@@ -160,6 +160,14 @@ a new minor version adds features, a patch fixes them.
   empty).
 
 ### Fixed
+- **Icing conditions, going in and coming out:** the copilot says both, also with the anti-ice already on, and a
+  minute after leaving them instead of three. In the descent they count below -40 degrees too.
+- **Departures on the runway nobody lands on:** with LocalTC's own ATIS, one landing runway and a parallel, your takeoff is given
+  the one used for departures only, unless your flight plan names the other.
+- **An ILS the runway doesn't name** (Minsk's 13L, its CAT III) counts, so it's picked over a shorter parallel.
+- **"We should be with Tower":** on the final and still with approach, the copilot says the tower's frequency, before
+  the flight is sent around for having no landing clearance.
+- **The printer stops following the departure's ATIS or METAR at takeoff.**
 - **No emergency from a misheard readback:** "maintain 4,000" heard as "mayday, 1,000" while the readback was owed
   is taken as the readback (and corrected), not as a Mayday.
 - **A frequency asked of the copilot** ("what's the frequency for clearance?") is that controller's, not the one tuned.
