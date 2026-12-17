@@ -421,6 +421,10 @@ class PrinterRoutes:
         if self.monitor is not None:
             self.monitor.airborne = True
 
+    def landed(self) -> None:
+        """Down and rolled out: the live check has nothing left to print."""
+        self.stop_monitor("landed")
+
     def descent_started(self) -> None:
         if not self.licensed or self._descent_printed or self.ofp is None or not self.matches_plan():
             return

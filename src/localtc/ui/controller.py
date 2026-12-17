@@ -1069,6 +1069,8 @@ class AppController:
                 self.printer.descent_started()  # down without LocalTC's clearance (the network's): printed all the same
             if isinstance(ev, PhaseChanged) and ev.phase == "DEPARTURE":
                 self.printer.airborne()
+            if isinstance(ev, PhaseChanged) and ev.previous == "LANDING" and ev.phase == "TAXI_IN":
+                self.printer.landed()  # no more METAR/ATIS updates on the ground
             if isinstance(ev, RadioTuned) and ev.controller is None and not self.cfg.ground.enabled \
                 and not self._told_ramp_off and on_ramp(ev.frequency_mhz):
                 self._told_ramp_off = True

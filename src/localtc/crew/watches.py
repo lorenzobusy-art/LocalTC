@@ -1051,11 +1051,12 @@ def icing_conditions(own: OwnshipState, mach: float) -> tuple[bool, str]:
         temp, name = (sat + 273.15) * (1 + 0.2 * max(0.0, mach) ** 2) - 273.15, "TAT"
     if temp > ICING_TAT_C:
         return False, ""
-    if own.in_cloud:
+    raining = own.precip_rate_mm is None or own.precip_rate_mm > 0  # (the flag alone: "snow" at FL340, 0 mm/h)
+    if own.in_cloud and not own.on_ground:  # (on the ground the sim says so under a high base: fog is the visibility)
         moisture = "in cloud"
-    elif own.precip & 8:
+    elif own.precip & 8 and raining:
         moisture = "in snow"
-    elif own.precip & 4:
+    elif own.precip & 4 and raining:
         moisture = "in rain"
     elif own.visibility_m is not None and 0 < own.visibility_m < ICING_VIS_M:
         moisture = "in fog" if own.on_ground else "in low visibility"

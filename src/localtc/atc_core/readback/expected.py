@@ -38,7 +38,7 @@ EXPECTED: Final[dict[str, tuple[frozenset[str], frozenset[str]]]] = {
     "report_holding": (RADAR, frozenset({"CRUISE", "ARRIVAL", "APPROACH"})),
     "request_deviation": (RADAR, frozenset({"DEPARTURE", "CRUISE", "ARRIVAL", "APPROACH"})),
     "report_back_on_course": (RADAR, frozenset({"DEPARTURE", "CRUISE", "ARRIVAL", "APPROACH"})),
-    "request_vectors": (RADAR, frozenset({"DEPARTURE", "CRUISE", "ARRIVAL", "APPROACH"})),
+    "request_vectors": (RADAR | {"tower"}, frozenset({"DEPARTURE", "CRUISE", "ARRIVAL", "APPROACH"})),
     "request_star": (RADAR, frozenset({"CRUISE", "ARRIVAL", "APPROACH"})),
     "request_runway": (ANY_ROLE, frozenset({"PARKED", "PUSHBACK", "TAXI_OUT", "RUNWAY_HOLD", "CRUISE", "ARRIVAL",
                                             "APPROACH", "LANDING"})),

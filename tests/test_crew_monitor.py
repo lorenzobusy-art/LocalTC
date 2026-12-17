@@ -756,3 +756,16 @@ def test_the_descents_weather_is_the_arrival_briefing():
     briefing = [w for w in words if w.startswith("Arrival briefing.")]
     assert len(briefing) == 1 and "information Kilo" in briefing[0] and "runway 10R" in briefing[0], words
     assert "approach" in pm.monitor.f.briefed
+
+
+def test_no_icing_from_snow_with_nothing_falling_or_a_high_base_on_the_ground():
+    import msgspec
+
+    from localtc.crew.watches import icing_conditions
+
+    cold = own(1.0, on_ground=False, temperature_c=-58.0, vs_fpm=-4000, precip=8, precip_rate_mm=0.0)
+    assert icing_conditions(cold, 0.78) == (False, "")
+    assert icing_conditions(msgspec.structs.replace(cold, precip_rate_mm=0.4), 0.78)[0]
+    stand = own(1.0, on_ground=True, temperature_c=8.0, in_cloud=True, visibility_m=13000)
+    assert icing_conditions(stand, 0.0) == (False, "")
+    assert icing_conditions(msgspec.structs.replace(stand, visibility_m=800), 0.0) == (True, "OAT 8 in fog")

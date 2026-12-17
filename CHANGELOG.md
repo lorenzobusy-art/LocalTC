@@ -170,6 +170,12 @@ a new minor version adds features, a patch fixes them.
 - **"We should be with Tower":** on the final and still with approach, the copilot says the tower's frequency, before
   the flight is sent around for having no landing clearance.
 - **The printer stops following the departure's ATIS or METAR at takeoff.**
+- **The printer stops its live check once you've landed:** no more METAR or ATIS updates on the ground.
+- **Words half heard as "ready for departure" on the arrival** no longer send you to Tower from 40 miles out (and then
+  back to it on every call to Approach): you're asked to say again.
+- **Vectors asked of Tower** before you're on the final get you back to Approach, instead of "unable".
+- **False "icing conditions":** none from a high cloud base while on the ground, or from the sim's snow flag with
+  nothing falling.
 - **No emergency from a misheard readback:** "maintain 4,000" heard as "mayday, 1,000" while the readback was owed
   is taken as the readback (and corrected), not as a Mayday.
 - **A frequency asked of the copilot** ("what's the frequency for clearance?") is that controller's, not the one tuned.

@@ -323,6 +323,10 @@ def test_the_printer_takes_the_ofp_of_the_flights_plan_only_and_follows_the_flig
         page.flight_started()  # the live check with the flight
         await asyncio.sleep(0.05)
         assert page.monitor is not None
+        page.landed()  # down: nothing more to print
+        assert page.monitor is None
+        page.flight_started()
+        await asyncio.sleep(0.05)
         c.plan = SimpleNamespace(simbrief_id="", origin="LIMC", destination="EGLL")  # another plan typed in
         page.plan_changed()
         assert page.monitor is None and not page.state()["plan_matches"]

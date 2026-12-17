@@ -182,3 +182,16 @@ def test_the_flight_starts_from_the_plans_airport_while_the_aircraft_is_at_it():
     engine._origin_asked_t = own.t - 60.0
     engine._find_origin(own, near)
     assert engine.state.flight.origin == "KPAE"
+
+
+def test_an_arrival_is_never_sent_to_tower_to_take_off():
+    """"Cleared for takeoff" heard from an aircraft 9,000 ft up with approach: say again, no handoff."""
+    engine, own = parked_engine()
+    flying = msgspec.structs.replace(own, t=1, on_ground=False, alt_indicated_ft=9000, alt_msl_ft=9000,
+                                     alt_agl_ft=8900, gs_kt=250, ias_kt=250, parking_brake=False, com1_mhz=119.2)
+    engine.handle(flying)
+    approach = engine.facility("departure")  # (the radar controller here)
+    flying = msgspec.structs.replace(flying, t=2, com1_mhz=approach.mhz)
+    engine.handle(flying)
+    words = [o.text for o in transmissions(say(engine, flying, 3, "November one seven two lima tango, cleared for takeoff"))]
+    assert words and not any("Tower" in w for w in words), words

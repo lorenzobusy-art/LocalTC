@@ -6199,6 +6199,12 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if intent in unscripted:
             return unscripted[intent](interp, facility, t, own) or []
         target = REQUEST_CONTROLLER.get(intent or "")
+        if intent == "ready_for_departure" and own is not None and not own.on_ground \
+                and facility.controller in ("departure", "center", "approach"):
+            # Flying, nobody is ready for departure: words half heard ("cleared for takeoff" on the arrival) sent an
+            # aircraft 40 miles out to the tower, and every call to approach after that was "contact Tower".
+            self._schedule(t, "common.say_again", {}, facility)
+            return []
         if target in ("clearance", "ground") and own is not None and not own.on_ground \
                 and facility.controller in ("departure", "center", "approach", "tower"):
             # In the air, nobody is sent to the field's clearance delivery or ground: "increase altitude clearance to
@@ -6644,7 +6650,9 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             # back: tower sends them to approach, who has no clearance standing any more; the centre starts them back.
             self._drop_approach()
         if facility.controller == "tower" and own is not None and not own.on_ground and not self._vfr \
-                and "approach" not in st.clearances and (radar := self.facility("approach")) is not None:
+                and self.tracker.context.final is None and (radar := self.facility("approach")) is not None:
+            # Not on the final: tower sends them back to approach for it, cleared before or not.
+            self._drop_approach()
             self._handoff(t, "common.contact", facility, radar, delay=True)
             return
         if not self._airborne_controller(facility, own) or "approach" in st.clearances:
