@@ -205,6 +205,9 @@ EXTRA = ("Restricted, danger and prohibited areas", "{0} · {1} nm, {2} min", "{
          # The components' notes when they're missing (components.status: not on a PC that has them all).
          "Without it LocalTC understands you with its grammar only, or the cloud model.",
          "Without it LocalTC opens in your browser.", "Install it from ollama.com.",
+         # ... and on a PC with another graphics card than NVIDIA's.
+         "{0}: hears you on the graphics card, leaving the processor to the sim. With Whisper set to run on Automatic, "
+         "from the next flight.",
          # The logbook's totals (lower-case words in a plain string), and the updates' messages (ui/updates.py).
          "flights", "airports", "LocalTC {0} is the latest version.", "LocalTC {0} is out (you have {1}).",
          "Downloading LocalTC {0} ...", "The download failed: {0}",
@@ -310,7 +313,7 @@ def from_python() -> set[str]:
     from localtc.llm.cloud import PROVIDERS
 
     for platform, gpu in (("win32", ""), ("win32", "GPU"), ("darwin", "")):
-        for c in components.status(platform=platform, gpu=gpu):
+        for c in components.status(platform=platform, gpu=gpu, card=""):
             found.update(x for x in (c.label, c.detail) if x and "GPU:" not in x)
     found.update(p.note for p in PROVIDERS if p.note)
     from localtc.tts.accents import ACCENTS

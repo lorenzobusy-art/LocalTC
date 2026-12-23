@@ -7,6 +7,11 @@ a new minor version adds features, a patch fixes them.
 ## [0.6.4] - Upcoming
 
 ### Added
+- **Whisper on AMD and Intel graphics cards** (Settings > Models, **Install** under *Whisper on your graphics card*):
+  speech recognition runs on the card through Vulkan (whisper.cpp) instead of on the processor beside the sim, with
+  Whisper set to run on *Automatic*. The model you picked, in a compressed form, is downloaded at the next flight. It
+  loads when it fits on the card, with a warning in the log when little is left there for the sim; if anything goes
+  wrong, the call is heard on the processor as before. Nothing changes with an NVIDIA card.
 - **Checklist check key** (Settings > Copilot, keyboard or joystick): pressed, the line the copilot is waiting on is
   checked, with nothing to say.
 - **LocalTC on a tablet (EFB > Tablet):** turn on the tablet server and open its address in a tablet's or phone's

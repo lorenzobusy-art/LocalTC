@@ -1,12 +1,14 @@
 """What LocalTC uses beside its own package, installed from inside the app: Ollama (the local language model's
-engine), the CUDA libraries that put Whisper on an NVIDIA card, and Edge WebView2 (the app's window).
+engine), the CUDA libraries that put Whisper on an NVIDIA card (or, for another card, whisper.cpp built with Vulkan),
+and Edge WebView2 (the app's window).
 
 LocalTC-Setup.exe installs only LocalTC itself (Python and its packages, which it carries). These come after, from the
 setup guide or Settings, each when the pilot asks for it, with its progress shown. Windows only: elsewhere they
 are installed by hand (``status`` says so), and a git checkout's ``Install LocalTC.cmd`` still installs everything.
 
 Every download is over HTTPS from its maker (ollama.com, Microsoft, PyPI), and an installer only runs once Windows
-has checked its signature.
+has checked its signature. whisper.cpp publishes no Vulkan build, so that one comes from this build's own GitHub
+releases (``.github/workflows/whispercpp-vulkan.yml`` makes it from whisper.cpp's source).
 """
 
 import importlib.util
@@ -18,11 +20,12 @@ import sys
 import time
 import tomllib
 import urllib.request
+import zipfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from localtc import __version__
+from localtc import MOD_REPO, __version__
 from localtc.config import data_dir
 
 log = logging.getLogger(__name__)
@@ -33,6 +36,9 @@ OLLAMA_SETUP = "https://ollama.com/download/OllamaSetup.exe"
 WEBVIEW2_SETUP = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"  # the Evergreen bootstrapper
 # The CUDA 12 / cuDNN 9 libraries ctranslate2 needs (pyproject.toml's "cuda" extra, which is read when it's there).
 CUDA_PACKAGES = ("nvidia-cublas-cu12>=12", "nvidia-cudnn-cu12>=9,<10")
+WHISPERCPP_VERSION = "v1.9.6"  # with .github/workflows/whispercpp-vulkan.yml
+WHISPERCPP_URL = (f"https://github.com/{MOD_REPO}/releases/download/whispercpp-vulkan-{WHISPERCPP_VERSION}/"
+                  "whisper-vulkan-win-x64.zip")
 _WEBVIEW2_KEYS = (
     ("HKEY_LOCAL_MACHINE", r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
     ("HKEY_LOCAL_MACHINE", r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
@@ -52,8 +58,9 @@ class Component:
     supported: bool = True  # False: not installable from the app here (not Windows)
 
 
-def status(*, platform: str = sys.platform, gpu: str | None = None) -> list[Component]:
-    """Each component, and whether it's there. ``gpu``: the NVIDIA card's name ("" for none; None to look)."""
+def status(*, platform: str = sys.platform, gpu: str | None = None, card: str | None = None) -> list[Component]:
+    """Each component, and whether it's there. ``gpu``: the NVIDIA card's name ("" for none; None to look).
+    ``card``: with no NVIDIA one, the name of the graphics card there is ("" for none; None to look)."""
     windows = platform == "win32"
     if gpu is None:
         from localtc.models import _nvidia
@@ -69,6 +76,10 @@ def status(*, platform: str = sys.platform, gpu: str | None = None) -> list[Comp
     gpu_part = Component("gpu", "Whisper on your graphics card", cuda, bool(gpu), "about 1 GB",
                          f"{gpu}: hears you faster and more accurately." if gpu else "Needs an NVIDIA graphics card.",
                          supported=windows)
+    if windows and not gpu and (other := _other_card() if card is None else card):
+        gpu_part = Component("gpu", "Whisper on your graphics card", whispercpp_installed(), True, "about 40 MB",
+                             f"{other}: hears you on the graphics card, leaving the processor to the sim. With Whisper "
+                             "set to run on Automatic, from the next flight.")
     view = webview2_installed() if windows else True
     window = Component("webview2", "Microsoft Edge WebView2, the app's window", view, windows, "about 2 MB",
                        "" if view else "Without it LocalTC opens in your browser.", supported=windows)
@@ -87,7 +98,9 @@ def install(component: str, progress: Progress | None = None) -> bool:
     if component == "ollama":
         return install_ollama(say)
     if component == "gpu":
-        return install_cuda(say)
+        from localtc.models import _nvidia
+
+        return install_cuda(say) if _nvidia()[0] or not _other_card() else install_whispercpp(say)
     if component == "webview2":
         return install_webview2(say)
     raise ValueError(f"unknown component {component!r}")
@@ -194,6 +207,52 @@ def install_cuda(say: Progress) -> bool:
             say(line[:120], None)
     if proc.wait() != 0:
         say(f"pip failed: {tail[-1] if tail else 'no output'}", None)
+        return False
+    say("Whisper uses the graphics card from the next flight", 1.0)
+    return True
+
+
+def _other_card() -> str:
+    """The name of a graphics card that isn't NVIDIA's ("" for none): AMD, Intel Arc."""
+    from localtc.llm import vram
+
+    found = vram.card()
+    return found.name if found is not None and "nvidia" not in found.name.lower() else ""
+
+
+def whispercpp_dir() -> Path:
+    from localtc.stt import whispercpp
+    from localtc.stt.whisper import default_models_dir
+
+    return whispercpp.default_dir(default_models_dir())
+
+
+def whispercpp_installed() -> bool:
+    from localtc.stt import whispercpp
+
+    return whispercpp.find_server(whispercpp_dir()) is not None
+
+
+def install_whispercpp(say: Progress) -> bool:
+    """whisper.cpp's server and its libraries, into LocalTC's ``whispercpp`` folder. The model's file comes with the
+    next flight."""
+    from localtc.stt import whispercpp
+
+    try:
+        archive = _download(WHISPERCPP_URL, "whisper-vulkan-win-x64.zip", "Whisper for your graphics card", say)
+        folder = whispercpp_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(archive) as zf:
+            # Only the programs, by their bare names (never a path from the archive); the server last, so a
+            # half-unpacked folder isn't taken for an installed one.
+            wanted = [n for n in zf.namelist() if Path(n).name == n and n.lower().endswith((".exe", ".dll", ".txt"))]
+            if whispercpp.SERVER_NAME not in wanted:
+                raise RuntimeError(f"{whispercpp.SERVER_NAME} isn't in the download")
+            for name in sorted(wanted, key=lambda n: n == whispercpp.SERVER_NAME):
+                (folder / name).write_bytes(zf.read(name))
+        archive.unlink(missing_ok=True)
+    except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
+        say(f"Couldn't install it: {exc}", None)
         return False
     say("Whisper uses the graphics card from the next flight", 1.0)
     return True

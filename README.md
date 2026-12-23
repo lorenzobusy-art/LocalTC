@@ -242,10 +242,10 @@ Additional components are installed by the app from Quick Settings → Performan
 - Whisper models
 - Kokoro or Piper voices
 - The selected language model and Ollama
-- CUDA support for NVIDIA graphics cards
+- CUDA support for NVIDIA graphics cards, or whisper.cpp with Vulkan for AMD and Intel ones
 - Microsoft Edge WebView2, when Windows does not provide it
 
-Components come directly from their publishers over HTTPS. Windows verifies installer signatures before installation. The implementation is in `src/localtc/components.py`.
+Components come directly from their publishers over HTTPS (the Vulkan build of whisper.cpp, which has none of its own, from this repository's releases). Windows verifies installer signatures before installation. The implementation is in `src/localtc/components.py`.
 
 **Updates**
 

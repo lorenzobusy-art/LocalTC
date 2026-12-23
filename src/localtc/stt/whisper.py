@@ -5,6 +5,9 @@
 - ``device="auto"``: CUDA when ctranslate2 can see a GPU and load cuBLAS/cuDNN, else CPU. The
   CUDA libraries come from the ``nvidia-cublas-cu12`` / ``nvidia-cudnn-cu12`` pip packages on
   Windows; their DLL folders are added to the search path here.
+- Another card (AMD, Intel): with whisper.cpp's Vulkan server installed from the app, Whisper runs on it
+  (``stt.whispercpp``). Whatever goes wrong with it, the call is heard again on the CPU, as without it.
+  ``LOCALTC_STT_BACKEND`` = ``ctranslate2`` leaves it out, ``whispercpp`` uses it on any card.
 - Models live in a local folder (``localtc setup`` downloads them), so a flight never needs
   the network.
 """
@@ -19,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any
+
+from localtc.stt import whispercpp
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +43,7 @@ MAX_LENGTH = 448  # Whisper's: the prompt, the hotwords and the words it may say
 PROMPT_PART = MAX_LENGTH // 2 - 1  # faster-whisper keeps this much of the prompt, and of the hotwords
 SPECIAL_TOKENS = 8  # start of transcript, language, task, no timestamps (and room to spare)
 TEMPERATURES = (0.0, 0.3, 0.6)
+BACKEND_ENV = "LOCALTC_STT_BACKEND"  # "ctranslate2" or "whispercpp", over what would be chosen
 SIZES = ("tiny", "base", "small", "medium", "distil-large-v3", "large-v3")  # smallest first
 MODELS = ("tiny.en", "base.en", "small.en", "medium.en", "large-v3", "distil-large-v3")
 
@@ -107,6 +113,7 @@ LIGHT_PC_THREADS = 6  # fewer CPU threads than this: a small computer (the quick
 # goes straight to the CPU. Tried again by a flight restarted to apply a setting, the card's first words never came back
 # and the start hung at "Loading Whisper" until the app was closed.
 _CARD_FAILED = ""
+_VULKAN_FAILED = ""  # the same for whisper.cpp's server: the CPU from then on, not tried again at every restart
 # Models already loaded in this run, by (folder, device, compute type): a flight restarted uses the same one again
 # rather than loading it a second time (the newest few kept).
 _LOADED: dict[tuple[str, str, str], Any] = {}
@@ -244,14 +251,122 @@ class WhisperTranscriber:
         self.allow_download = allow_download
         self._model: Any = None
         self.stand_in_for = ""  # the model asked for, when it couldn't be downloaded and an installed one is used
+        self._request = (model, device, compute_type)  # as asked: to choose again if whisper.cpp has to be left
+        self._cpp: whispercpp.Server | None = None
+        self.vulkan = self._vulkan_program(device) is not None  # to run on a card through whisper.cpp
 
     @property
     def description(self) -> str:
+        if self.vulkan:
+            return f"Whisper {self.choice.model} on the graphics card (Vulkan)"
         return f"Whisper {self.choice.model} on {self.choice.device} ({self.choice.compute_type})"
 
-    def load(self) -> None:
-        if self._model is not None:
+    # -- whisper.cpp, for a card that isn't NVIDIA's ---------------------------------------------------------------
+
+    def _vulkan_program(self, device: str) -> Path | None:
+        """whisper.cpp's server, when it's the way to the graphics card here: installed, no CUDA, and the CPU not asked
+        for in the settings."""
+        backend = os.environ.get(BACKEND_ENV, "").strip().lower()
+        if backend == "ctranslate2" or _VULKAN_FAILED or device == "cpu":
+            return None
+        if self.choice.model not in whispercpp.GGML_MODELS:
+            return None
+        program = whispercpp.find_server(whispercpp.default_dir(default_models_dir()))
+        # ("NVIDIA GPU" picked in the settings with another card in: no CUDA there either)
+        if program is not None and backend != "whispercpp" and self.choice.device == "cuda" and cuda_available():
+            return None
+        return program
+
+    @property
+    def server_pid(self) -> int:
+        """whisper.cpp's process (0: none), for the app to put its work on the card below the sim's."""
+        return self._cpp.pid if self._cpp is not None else 0
+
+    def _load_cpp(self) -> None:
+        """whisper.cpp's server with the model, if the card has the room for it; else left to the CPU. Raises when it
+        can't start."""
+        program = self._vulkan_program(self._request[1])
+        if program is None:
+            self.vulkan = False
             return
+        file = self.models_dir / whispercpp.model_file(self.choice.model)
+        if not file.exists():
+            if not self.allow_download:
+                raise FileNotFoundError(f"{file.name} isn't installed in {self.models_dir}")
+            file = whispercpp.download_model(self.choice.model, self.models_dir, HUB_ENDPOINTS)
+        if whispercpp.running(file) is None and not self._vulkan_room(file):
+            self.vulkan = False
+            return
+        log_file = self.models_dir.parent / "logs" / "whispercpp.log"
+        self._cpp = whispercpp.serve(program, file, log_file=log_file)
+        self.choice = Choice(self.choice.model, "vulkan", "q5")
+
+    def _vulkan_room(self, file: Path) -> bool:
+        """Whether the model and a call fit on the card now. Not the sim's whole reserve, as with CUDA: a card the sim
+        has nearly filled never had that much free, and Whisper stayed on the CPU. Said when the reserve is eaten into."""
+        try:
+            memory = self.card_memory() if self.card_memory is not None else None
+        except Exception:  # noqa: BLE001 - a precaution: never in the way of hearing the pilot
+            memory = None
+        if memory is None:
+            return True
+        free, total = memory
+        left = free - file.stat().st_size - int(CARD_WORK_GB * GB)
+        if left < 0:
+            log.warning("Whisper on the CPU: the graphics card has only %.1f GB free of %.1f GB", free / GB, total / GB)
+            return False
+        if left < max(int(CARD_RESERVE_GB * GB), total // CARD_RESERVE_SHARE):
+            log.warning("Whisper on the graphics card with little left there for the sim (%.1f GB free of %.1f GB before "
+                        "it loads): if the sim stutters, lower its texture and terrain settings, or set Whisper to run on "
+                        "the CPU", free / GB, total / GB)
+        return True
+
+    def _leave_cpp(self, why: str) -> None:
+        """whisper.cpp failed: the CPU (or CUDA) from now on, as without it."""
+        global _VULKAN_FAILED
+        _VULKAN_FAILED = why
+        log.warning("Whisper on the graphics card (Vulkan) failed (%s); using the CPU from now on", why)
+        if self._cpp is not None:
+            whispercpp.stop(self._cpp.model)
+        self._cpp, self.vulkan = None, False
+        self.choice = choose(self.choice.model, self._request[1], self._request[2])
+
+    def _cpp_transcribe(self, audio, *, prompt: str, hotwords: str, language: str) -> SttResult:
+        started = time.monotonic()
+        # (no hotwords in whisper.cpp: they go before the prompt, which ends with the callsign)
+        text_prompt = " ".join(p for p in (hotwords.strip(), prompt.strip()) if p)
+        fields = {"language": "en" if self.choice.model.endswith(".en") else (language or "en"),
+                  "temperature": "0.0", "temperature_inc": "0.3", "no_timestamps": "true",
+                  "no_language_probabilities": "true", "beam_size": str(self.beam_size if self.beam_size > 1 else -1)}
+        if text_prompt:
+            fields["prompt"] = text_prompt[-whispercpp.PROMPT_CHARS:]
+        data = self._cpp.infer(audio, SAMPLE_RATE, fields)
+        segments = data.get("segments") or []
+        text = (data.get("text") or " ".join(str(s.get("text", "")).strip() for s in segments)).strip()
+        # (the server breaks its lines between segments)
+        text = " ".join(text.split())
+        logprobs = [float(s["avg_logprob"]) for s in segments if isinstance(s.get("avg_logprob"), int | float)]
+        logprob = sum(logprobs) / len(logprobs) if logprobs else (-10.0 if not text else -0.5)
+        no_speech = max((float(s.get("no_speech_prob", 0.0)) for s in segments), default=1.0 if not text else 0.0)
+        return SttResult(
+            text=text,
+            confidence=round(math.exp(min(logprob, 0.0)), 3),
+            no_speech=round(no_speech, 3),
+            latency_ms=round((time.monotonic() - started) * 1000, 1),
+            audio_s=round(len(audio) / SAMPLE_RATE, 2),
+        )
+
+    def load(self) -> None:
+        if self._model is not None or self._cpp is not None:
+            return
+        if self.vulkan:
+            try:
+                self._load_cpp()
+            except Exception as exc:  # noqa: BLE001 - never in the way of hearing the pilot
+                self._leave_cpp(str(exc) or type(exc).__name__)
+            if self._cpp is not None:
+                log.info("%s ready", self.description)
+                return
         path = model_path(self.choice.model, self.models_dir)
         if not (path / "model.bin").exists():
             if not self.allow_download:
@@ -340,6 +455,13 @@ class WhisperTranscriber:
             return "", 0.0
         try:
             self.load()
+            if self._cpp is not None:
+                data = self._cpp.infer(audio, SAMPLE_RATE, {"language": "auto", "detect_language": "true"})
+                probs = data.get("language_probabilities") or {}
+                if not probs:
+                    return "", 0.0
+                code = max(probs, key=probs.get)
+                return str(code), float(probs[code])
             code, probability, *_ = self._model.detect_language(audio)
             return code, float(probability)
         except Exception as exc:  # noqa: BLE001 - telling is a nicety: the words are still heard as English
@@ -350,6 +472,13 @@ class WhisperTranscriber:
         """``audio``: mono float32 samples at 16 kHz. ``language``: what's said in it (the radio English; the
         intercom the copilot's language, with a multilingual model). On the graphics card, a CUDA library that can't be
         loaded (it's found only at the first words) moves Whisper to the CPU, and the words are heard again there."""
+        if self.vulkan:
+            self.load()
+        if self._cpp is not None:
+            try:
+                return self._cpp_transcribe(audio, prompt=prompt, hotwords=hotwords, language=language)
+            except Exception as exc:  # noqa: BLE001 - the server died, hung or sent nonsense: this call again, on the CPU
+                self._leave_cpp(str(exc) or type(exc).__name__)
         try:
             return self._transcribe(audio, prompt=prompt, hotwords=hotwords, language=language)
         except (RuntimeError, OSError) as exc:

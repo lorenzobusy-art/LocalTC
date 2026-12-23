@@ -17,7 +17,8 @@ zip in Downloads. The zip is the most useful thing you can send back.
       *If not:* a screenshot, plus `%LOCALAPPDATA%\LocalTC\logs\`.
 - [ ] The app window opens; all five tabs load (ATC, Quick Settings, Live Map, Airport Lookup, Logbook).
 - [ ] The setup guide's **Your computer**: **Download now** installs Ollama first, then the models (language model,
-      Whisper, voice); with an NVIDIA card, **Install** under *Whisper on your graphics card* adds the CUDA libraries.
+      Whisper, voice); with an NVIDIA card, **Install** under *Whisper on your graphics card* adds the CUDA libraries;
+      with an AMD or Intel card it adds whisper.cpp with Vulkan (the flight's log: *on the graphics card (Vulkan)*).
       Quick Settings → Performance shows the same, and **Preview** speaks.
 - [ ] Windows asks once about the firewall for LocalTC (that's the companion app's port, 47800). Allow it on private networks.
 - [ ] The **Buy me a coffee** button in the header opens the page in your browser and then disappears for good,

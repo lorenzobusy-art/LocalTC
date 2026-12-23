@@ -1173,6 +1173,7 @@
 "{0}, {1}. {2} of {3} landings softer than 150 fpm.": "{0}, {1}. {2} atterrissages sur {3} plus doux que 150 fpm.",
 "{0}/{1} seats": "{0}/{1} sièges",
 "{0}: hears you faster and more accurately.": "{0} : t'entend plus vite et plus précisément.",
+"{0}: hears you on the graphics card, leaving the processor to the sim. With Whisper set to run on Automatic, from the next flight.": "{0} : vous entend sur la carte graphique et laisse le processeur au simulateur. Avec Whisper sur Automatique, dès le prochain vol.",
 "{0}: your most visited airport": "{0} : ton aéroport le plus visité",
 "{0}: {1} flight{2}{3}": "{0} : vols : {1}{3}",
 "{0}aviationweather.gov": "{0}aviationweather.gov",

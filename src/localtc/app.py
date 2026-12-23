@@ -1514,13 +1514,13 @@ def card_memory() -> tuple[int, int] | None:
     return (found.free, found.total) if found is not None else None
 
 
-def whisper_yields_to_sim() -> None:
-    """Whisper on the graphics card: this process's work there below the sim's (as Ollama's is), so a call heard
-    fills the gaps between the sim's frames rather than holding them up. Windows only; never fails."""
+def whisper_yields_to_sim(pid: int = 0) -> None:
+    """Whisper on the graphics card: its process's work there (``pid``: whisper.cpp's server; 0: this one) below the
+    sim's (as Ollama's is), so a call heard fills the gaps between the sim's frames rather than holding them up. Windows only; never fails."""
     from localtc.llm import priority
 
     try:
-        if priority.lower(os.getpid(), cpu=False):
+        if priority.lower(pid or os.getpid(), cpu=False):
             log.info("Whisper's work on the graphics card below the sim's")
     except Exception as exc:  # noqa: BLE001 - a precaution
         log.debug("Couldn't lower Whisper's priority on the graphics card: %s", exc)
@@ -1554,7 +1554,9 @@ async def start_voice(cfg: Config, bus: EventBus, source: SimSource, recorder, e
     log.info("%s ready (%.1f s)", transcriber.description, seconds, extra=CONSOLE)
     if "cuda" in (transcriber.choice.device, talked_to.choice.device):
         whisper_yields_to_sim()
-    if v.device == "cuda" and transcriber.choice.device != "cuda":
+    for pid in {transcriber.server_pid, talked_to.server_pid} - {0}:
+        whisper_yields_to_sim(pid)
+    if v.device == "cuda" and transcriber.choice.device not in ("cuda", "vulkan") and not transcriber.vulkan:
         # The graphics card picked, and Whisper on the CPU: said why, where the pilot reads it ("the settings say the
         # card, and it settles on the CPU" was all a pilot could tell).
         from localtc.stt.whisper import card_failed, cuda_libraries

@@ -14,7 +14,7 @@ import setup_env  # noqa: E402 - install/setup_env.py, the setup's environment s
 
 
 def test_each_component_is_listed_with_whether_it_is_worth_installing():
-    parts = {c.id: c for c in components.status(platform="win32", gpu="")}
+    parts = {c.id: c for c in components.status(platform="win32", gpu="", card="")}
     assert set(parts) == {"ollama", "gpu", "webview2"}
     assert parts["gpu"].needed is False  # no NVIDIA card: nothing to put Whisper on
     assert parts["ollama"].needed and parts["ollama"].supported

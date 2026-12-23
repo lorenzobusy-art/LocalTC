@@ -1767,6 +1767,7 @@
 "{0}. ATC waits longer for it as it learns how quick it is on this PC.",
 "{0}/{1} seats",
 "{0}: hears you faster and more accurately.",
+"{0}: hears you on the graphics card, leaving the processor to the sim. With Whisper set to run on Automatic, from the next flight.",
 "{0}: its controllers are looked up once the flight starts.",
 "{0}: your most visited airport",
 "{0}: {1} flight{2}{3}",

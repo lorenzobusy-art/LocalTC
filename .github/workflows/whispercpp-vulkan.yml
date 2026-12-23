@@ -1,0 +1,59 @@
+name: whisper.cpp (Vulkan)
+
+# Builds whisper.cpp's whisper-server with Vulkan, so LocalTC's Whisper runs on AMD and Intel graphics cards
+# (whisper.cpp publishes no Vulkan build), and publishes it as a release the app downloads from
+# (localtc.components.WHISPERCPP_URL). Push the tag whispercpp-vulkan-<version> to run it. The tag is not a version of
+# LocalTC, so the app's updater passes it by.
+
+on:
+  push:
+    tags: ["whispercpp-vulkan-*"]  # started by its tag, from any branch
+
+permissions:
+  contents: write
+
+env:
+  WHISPERCPP_VERSION: v1.9.6  # with localtc.components.WHISPERCPP_VERSION
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Get whisper.cpp
+        uses: actions/checkout@v4
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: ${{ env.WHISPERCPP_VERSION }}
+
+      - name: Install the Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          install_runtime: true
+          cache: true
+          stripdown: true
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DGGML_VULKAN=ON -DWHISPER_BUILD_SERVER=ON -DWHISPER_BUILD_TESTS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON
+          cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
+
+      - name: Collect the server and its libraries
+        shell: pwsh
+        run: |
+          $server = Get-ChildItem build -Recurse -Filter whisper-server.exe | Select-Object -First 1
+          if (-not $server) { throw "whisper-server.exe wasn't built" }
+          New-Item -ItemType Directory -Path out | Out-Null
+          Copy-Item $server.FullName out
+          Copy-Item (Join-Path $server.DirectoryName "*.dll") out
+          Copy-Item LICENSE out\LICENSE-whisper.cpp.txt
+          & .\out\whisper-server.exe -h  # a missing library shows here
+          if ($LASTEXITCODE -gt 1) { throw "whisper-server.exe doesn't start ($LASTEXITCODE)" }
+          Compress-Archive -Path out\* -DestinationPath whisper-vulkan-win-x64.zip
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$env:GITHUB_REF_NAME" whisper-vulkan-win-x64.zip --repo "$env:GITHUB_REPOSITORY" --latest=false --title "whisper.cpp $env:WHISPERCPP_VERSION with Vulkan (for AMD and Intel graphics cards)" --notes "whisper.cpp's whisper-server built with Vulkan. LocalTC downloads it from Settings, Models."
