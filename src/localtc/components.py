@@ -77,7 +77,7 @@ def status(*, platform: str = sys.platform, gpu: str | None = None, card: str | 
                          f"{gpu}: hears you faster and more accurately." if gpu else "Needs an NVIDIA graphics card.",
                          supported=windows)
     if windows and not gpu and (other := _other_card() if card is None else card):
-        gpu_part = Component("gpu", "Whisper on your graphics card", whispercpp_installed(), True, "about 40 MB",
+        gpu_part = Component("gpu", "Whisper on your graphics card", whispercpp_installed(), True, "about 15 MB",
                              f"{other}: hears you on the graphics card, leaving the processor to the sim. With Whisper "
                              "set to run on Automatic, from the next flight.")
     view = webview2_installed() if windows else True
