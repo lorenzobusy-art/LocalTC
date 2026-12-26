@@ -6,6 +6,7 @@ because the engine treated the COM TRANSMIT simvar as "mic keyed").
 """
 
 import json
+import re
 from pathlib import Path
 
 import msgspec
@@ -13,7 +14,7 @@ import pytest
 
 from localtc.airports import load_airport
 from localtc.atc_core.airport import AirportGeometry, TaxiGraph, select_runway
-from localtc.atc_core.engine import AtcEngine, EngineConfig
+from localtc.atc_core.engine import PTT_TIMEOUT_S, AtcEngine, EngineConfig
 from localtc.atc_core.phase.context import ContextBuilder
 from localtc.atc_core.phraseology import speech
 from localtc.atc_core.facilities import airport_facilities, center_facility
@@ -105,7 +106,7 @@ def test_live_recording_gets_an_answer(first_ownship):
             text = "Portland Ground, N738B, IFR to Boeing Field, ready to copy"
             replies += [o for o in engine.handle(Transcript(t=event.t, text=text)) if isinstance(o, AtcTransmission)]
     assert [(r.station, r.instruction_id) for r in replies] == [("Portland Ground", "common.contact")]
-    assert "contact Portland Clearance 120.125" in replies[0].text
+    assert re.search(r"contact Portland Clearance (?:on )?120\.125", replies[0].text)
     assert engine.state.flight.origin == "KPDX"
 
 
@@ -130,7 +131,7 @@ def test_stuck_push_to_talk_does_not_mute_atc_forever(first_ownship):
     engine.handle(Transcript(t=own.t + 1, text="Portland Clearance, N738B, IFR to Boeing Field, ready to copy"))
     engine.handle(PttPressed(t=own.t + 2))  # release never arrives
     assert not [o for o in engine.handle(msgspec.structs.replace(own, t=own.t + 20)) if isinstance(o, AtcTransmission)]
-    late = [o for o in engine.handle(msgspec.structs.replace(own, t=own.t + 40)) if isinstance(o, AtcTransmission)]
+    late = [o for o in engine.handle(msgspec.structs.replace(own, t=own.t + 2 + PTT_TIMEOUT_S + 1)) if isinstance(o, AtcTransmission)]
     assert [o.instruction_id.split("_")[0] for o in late] == ["clearance.standby", "clearance.ifr"]
 
 

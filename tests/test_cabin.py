@@ -331,9 +331,11 @@ def test_the_chime_and_the_music_are_the_real_recordings():
     from localtc.dsp.cabin import music_tracks
 
     tracks = music_tracks()
-    assert len(tracks) == 5 and "boarding.ogg" in tracks  # "Airport Lounge" and four more, one a flight
-    lengths = {round(len(music := boarding_music(rate, seed=i)) / rate) for i in range(len(tracks))}
-    assert len(lengths) == len(tracks) and min(lengths) > 100 and np.max(np.abs(music)) <= 0.51  # each a different one
+    assert len(tracks) == 10 and "boarding.ogg" in tracks  # "Airport Lounge" and nine more, one a flight
+    heard = [boarding_music(rate, seed=i) for i in range(len(tracks))]
+    # each a different one (two of the eleven are the same length to the second: told apart by what they play)
+    assert len({(len(m), round(float(np.abs(m[rate * 30: rate * 31]).sum()), 1)) for m in heard}) == len(tracks)
+    assert min(len(m) for m in heard) / rate > 100 and max(float(np.max(np.abs(m))) for m in heard) <= 0.51
 
 
 def test_no_clock_at_the_gate_nothing_happens_until_the_door_or_gsx_says():
@@ -646,3 +648,22 @@ def test_doors_to_manual_is_said_once_not_in_both_languages():
     out = flown(CabinCrew(CabinSettings(crew="claire"), lambda: facts(), seed=3))
     doors = [s for s in said(out, "pa") if "manual" in s.text.lower() or "manuel" in s.text.lower()]
     assert len(doors) == 1 and not doors[0].language, [s.text for s in doors]
+
+
+def test_a_yes_answers_their_boarding_offer_but_not_a_request_that_starts_with_one():
+    """"Yeah, can we speed up boarding just a tad bit?" to "we're still boarding, about six minutes more" was taken as
+    "start boarding": "boarding's starting right away"."""
+    from localtc.crew.cabin import _yes_to_boarding
+
+    offer = "Captain, we're ready for boarding whenever you are."
+    status = "Captain, it's Grace. We've reached our off-block time and we're still boarding, about six minutes more."
+    assert _yes_to_boarding("yes please start it", offer) and _yes_to_boarding("yeah go ahead", offer)
+    assert not _yes_to_boarding("yeah, can we speed up boarding just a tad bit?", status)
+    assert not _yes_to_boarding("yeah, can we speed up boarding just a tad bit?", offer)
+    assert not _yes_to_boarding("yes", status)  # (not an offer: nothing to say yes to)
+
+
+def test_a_domestic_flight_isnt_told_which_country_its_going_to():
+    portland, salt_lake, london = city_of(45.5887, -122.598), city_of(40.788, -111.978), city_of(51.47, -0.454)
+    assert describe(portland, salt_lake) == portland.name
+    assert describe(portland, london) == describe(portland) == f"{portland.name}, in the United States"

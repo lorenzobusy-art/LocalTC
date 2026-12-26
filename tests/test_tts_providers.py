@@ -21,6 +21,7 @@ from localtc.sim_api import AtcTransmission, AtisBroadcast, CrewSpeech, RadioCha
 from localtc.tts import kokoro
 from localtc.tts.aviation import digits_in, speakable
 from localtc.tts.kokoro import KokoroVoices
+from localtc.tts.library import alike, parts
 from localtc.tts.persona import Casting, persona_for
 from localtc.tts.player import Clip
 from localtc.tts.providers import PiperVoices, TtsError, VoiceChain, check_audio
@@ -247,7 +248,10 @@ def test_casting_gives_each_person_their_own_voice_while_there_are_enough():
     assert casting.cast(persona_for("Paine Tower"), pool) == cast[0]  # and each keeps theirs
     again = Casting()
     assert [again.cast(persona_for(s), pool) for s in stations] == cast  # the same flight, the same cast
-    assert casting.cast(persona_for("Boeing Tower"), pool) in pool  # a fifth shares
+    # A fifth: a new blend of the pool's voices, unlike the four (Spain's men are two Kokoro voices: Barajas Tower and
+    # Madrid Departure were one man)
+    fifth = casting.cast(persona_for("Boeing Tower"), pool)
+    assert fifth not in cast and "+" in fifth and {name for name, _ in parts(fifth)} <= set(pool)
 
 
 def test_the_pilots_own_pick_stands():
@@ -456,7 +460,8 @@ def test_the_copilots_voice_is_its_own_in_every_provider():
     chain = VoiceChain([voices])
     speak([CrewSpeech(t=1.0, text="Flaps two."), atc("cleared to land", t=2.0)], chain, crew_sex="F", crew_pick=0)
     assert voices.casting.given["pilot"] == "af_heart"  # the first of the female voices: the pilot's pick
-    assert voices.casting.given["Paine Tower"] != "af_heart"
+    tower = next(v for k, v in voices.casting.given.items() if k.startswith("Paine Tower"))
+    assert not alike(tower, "af_heart")  # (nor a blend with the copilot's voice in it)
 
 
 # --- replay: the same flight sounds the same ---------------------------------------------------------------------

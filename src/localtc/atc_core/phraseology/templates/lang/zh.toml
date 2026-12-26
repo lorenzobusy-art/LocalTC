@@ -6,7 +6,12 @@
 
 [[template]]
 id = "approach.descend"
-text = ["{callsign}, {station}, 下降到{altitude}保持, 预计{approach}进近。", "{callsign}, {station}, 预计{approach}进近, 下降到{altitude}。"]
+text = [
+    "{callsign}, {station}, 下降到{altitude}保持, 预计{approach}进近。",
+    "{callsign}, {station}, 预计{approach}进近, 下降到{altitude}。",
+    "{callsign}, {station}, 雷达看到, 下降到{altitude}, 预计{approach}进近。",
+    "{callsign}, {station}, 下降{altitude}, 预计{approach}进近。",
+]
 pilot_readback = "下降到{altitude}保持, 预计{approach}, {callsign_short}。"
 
 [[template]]
@@ -15,7 +20,11 @@ text = ["{callsign}, {station}, 预计{approach}进近。"]
 
 [[template]]
 id = "approach.checkin_roger"
-text = ["{callsign}, {station}, 收到。", "{callsign}, {station}, 你好。"]
+text = [
+    "{callsign}, {station}, 收到。",
+    "{callsign}, {station}, 你好。",
+    "{callsign}, {station}, 雷达看到。",
+]
 
 [[template]]
 id = "approach.checkin_vectors"
@@ -23,12 +32,18 @@ text = ["{callsign}, {station}, 收到, 预计雷达引导{approach}进近。"]
 
 [[template]]
 id = "approach.maintain"
-text = ["{callsign}, {station}, 保持{altitude}, 预计{approach}进近。"]
+text = [
+    "{callsign}, {station}, 保持{altitude}, 预计{approach}进近。",
+    "{callsign}, {station}, 雷达看到, 保持{altitude}, 预计{approach}进近。",
+]
 pilot_readback = "保持{altitude}, 预计{approach}, {callsign_short}。"
 
 [[template]]
 id = "approach.cleared"
-text = ["{callsign}, 可以{approach}进近, 联系{station}{frequency}。"]
+text = [
+    "{callsign}, 可以{approach}进近, 联系{station}{frequency}。",
+    "{callsign}, {approach}进近可以, 联系{station}{frequency}。",
+]
 pilot_readback = "可以{approach}进近, {station}{frequency}, {callsign_short}。"
 
 [[template]]
@@ -53,12 +68,21 @@ pilot_readback = "跑道航向, 上升到{altitude}保持, {callsign_short}。"
 
 [[template]]
 id = "approach.turn"
-text = ["{callsign}, {turn}转航向{heading}, 雷达引导{approach}进近。"]
+text = [
+    "{callsign}, {turn}转航向{heading}, 雷达引导{approach}进近。",
+    "{callsign}, 航向{heading}, 雷达引导{approach}进近。",
+    "{callsign}, {turn}转航向{heading}, 引导{approach}进近。",
+]
 pilot_readback = "航向{heading}, {callsign_short}。"
 
 [[template]]
 id = "approach.heading"
-text = ["{callsign}, {turn}转航向{heading}。", "{callsign}, 飞航向{heading}。"]
+text = [
+    "{callsign}, {turn}转航向{heading}。",
+    "{callsign}, 飞航向{heading}。",
+    "{callsign}, 航向{heading}。",
+    "{callsign}, {turn}转, 航向{heading}。",
+]
 pilot_readback = "航向{heading}, {callsign_short}。"
 
 [[template]]
@@ -72,7 +96,11 @@ pilot_readback = "保持现在航向, {callsign_short}。"
 
 [[template]]
 id = "approach.fly_heading"
-text = ["{callsign}, 飞航向{heading}。"]
+text = [
+    "{callsign}, 飞航向{heading}。",
+    "{callsign}, 航向{heading}。",
+    "{callsign}, 保持航向{heading}。",
+]
 pilot_readback = "航向{heading}, {callsign_short}。"
 
 [[template]]
@@ -122,7 +150,12 @@ pilot_readback = "{station}{frequency}, {callsign_short}。"
 
 [[template]]
 id = "approach.handoff_tower"
-text = ["{callsign}, 联系{station}{frequency}。", "{callsign}, 联系{station}{frequency}, 再见。"]
+text = [
+    "{callsign}, 联系{station}{frequency}。",
+    "{callsign}, 联系{station}{frequency}, 再见。",
+    "{callsign}, 现在联系{station}{frequency}。",
+    "{callsign}, {station}{frequency}, 再见。",
+]
 pilot_readback = "{station}{frequency}, {callsign_short}。"
 
 [[template]]
@@ -132,7 +165,11 @@ pilot_readback = "航向{heading}切入, {callsign_short}。"
 
 [[template]]
 id = "approach.speed"
-text = ["{callsign}, 减速到{speed}节。"]
+text = [
+    "{callsign}, 减速到{speed}节。",
+    "{callsign}, 速度{speed}节。",
+    "{callsign}, 减速{speed}节。",
+]
 pilot_readback = "{speed}节, {callsign_short}。"
 
 [[template]]
@@ -186,7 +223,11 @@ pilot_readback = "预计{approach}, {callsign_short}。"
 
 [[template]]
 id = "center.checkin"
-text = ["{callsign}, {station}, 你好。"]
+text = [
+    "{callsign}, {station}, 你好。",
+    "{callsign}, {station}, 雷达看到。",
+    "{callsign}, {station}, 雷达已识别。",
+]
 
 [[template]]
 id = "center.radar_contact"
@@ -195,7 +236,11 @@ pilot_readback = "上升到{altitude}保持, {callsign_short}。"
 
 [[template]]
 id = "center.checkin_level"
-text = ["{callsign}, {station}, 雷达已识别, 保持{altitude}。"]
+text = [
+    "{callsign}, {station}, 雷达已识别, 保持{altitude}。",
+    "{callsign}, {station}, 雷达看到, 保持{altitude}。",
+    "{callsign}, {station}, 你好, 雷达已识别, 保持{altitude}。",
+]
 
 [[template]]
 id = "center.checkin_ack"
@@ -225,7 +270,10 @@ text = ["{callsign}, {station}, 收到, 按{procedure}进场程序下降。"]
 
 [[template]]
 id = "center.descend"
-text = ["{callsign}, 下降到{altitude}保持, 预计{approach}进近。"]
+text = [
+    "{callsign}, 下降到{altitude}保持, 预计{approach}进近。",
+    "{callsign}, 下降{altitude}, 预计{approach}进近。",
+]
 pilot_readback = "下降到{altitude}保持, {callsign_short}。"
 
 [[template]]
@@ -346,7 +394,12 @@ text = ["{callsign}, 您是第{message}个放行, 稍等。"]
 
 [[template]]
 id = "common.contact"
-text = ["{callsign}, 联系{station}{frequency}。", "{callsign}, 联系{station}{frequency}, 再见。"]
+text = [
+    "{callsign}, 联系{station}{frequency}。",
+    "{callsign}, 联系{station}{frequency}, 再见。",
+    "{callsign}, 现在联系{station}{frequency}。",
+    "{callsign}, {station}{frequency}, 再见。",
+]
 pilot_readback = "{station}{frequency}, {callsign_short}。"
 
 [[template]]
@@ -398,11 +451,19 @@ text = ["呼叫{station}的电台, 请重复你的呼号。"]
 
 [[template]]
 id = "common.readback_correct"
-text = ["{callsign}, 复诵正确。"]
+text = [
+    "{callsign}, 复诵正确。",
+    "{callsign}, 正确。",
+    "{callsign}, 复诵正确, 谢谢。",
+]
 
 [[template]]
 id = "common.roger"
-text = ["{callsign}, 收到。", "{callsign}, 明白。"]
+text = [
+    "{callsign}, 收到。",
+    "{callsign}, 明白。",
+    "{callsign}, 好的。",
+]
 
 [[template]]
 id = "common.negative"
@@ -446,17 +507,28 @@ text = ["{callsign}, 不能。"]
 
 [[template]]
 id = "common.climb"
-text = ["{callsign}, 上升到{altitude}保持。"]
+text = [
+    "{callsign}, 上升到{altitude}保持。",
+    "{callsign}, 上升{altitude}。",
+    "{callsign}, 现在上升到{altitude}。",
+]
 pilot_readback = "上升到{altitude}保持, {callsign_short}。"
 
 [[template]]
 id = "common.descend"
-text = ["{callsign}, 下降到{altitude}保持。"]
+text = [
+    "{callsign}, 下降到{altitude}保持。",
+    "{callsign}, 下降{altitude}。",
+    "{callsign}, 现在下降到{altitude}。",
+]
 pilot_readback = "下降到{altitude}保持, {callsign_short}。"
 
 [[template]]
 id = "common.maintain"
-text = ["{callsign}, 保持{altitude}。"]
+text = [
+    "{callsign}, 保持{altitude}。",
+    "{callsign}, 继续保持{altitude}。",
+]
 pilot_readback = "保持{altitude}, {callsign_short}。"
 
 [[template]]
@@ -465,7 +537,11 @@ text = ["{callsign}, 请报告申请的高度。"]
 
 [[template]]
 id = "common.direct"
-text = ["{callsign}, 可以直飞{fix}。", "{callsign}, 直飞{fix}。"]
+text = [
+    "{callsign}, 可以直飞{fix}。",
+    "{callsign}, 直飞{fix}。",
+    "{callsign}, 现在直飞{fix}。",
+]
 pilot_readback = "直飞{fix}, {callsign_short}。"
 
 [[template]]
@@ -502,7 +578,10 @@ text = ["{callsign}, 收到, 谢谢你的报告。", "{callsign}, 谢谢, 我会
 
 [[template]]
 id = "common.traffic"
-text = ["{callsign}, 活动, {message}。"]
+text = [
+    "{callsign}, 活动, {message}。",
+    "{callsign}, 活动通报, {message}。",
+]
 
 [[template]]
 id = "common.check_altitude"
@@ -684,7 +763,12 @@ text = ["{callsign}, 是的, {message}。", "{callsign}, 你是{message}。"]
 
 [[template]]
 id = "departure.radar_contact"
-text = ["{callsign}, {station}, 雷达已识别, 上升到{altitude}保持。", "{callsign}, {station}, 雷达已识别, 上升到{altitude}, 按航路飞行。"]
+text = [
+    "{callsign}, {station}, 雷达已识别, 上升到{altitude}保持。",
+    "{callsign}, {station}, 雷达已识别, 上升到{altitude}, 按航路飞行。",
+    "{callsign}, {station}, 雷达看到, 上升到{altitude}。",
+    "{callsign}, 雷达已识别, 上升{altitude}。",
+]
 pilot_readback = "上升到{altitude}保持, {callsign_short}。"
 
 [[template]]
@@ -711,7 +795,10 @@ pilot_readback = "{station}{frequency}, {callsign_short}。"
 
 [[template]]
 id = "ground.taxi_out"
-text = ["{callsign}, 经由{taxi_route}滑行到跑道{runway}等待点。"]
+text = [
+    "{callsign}, 经由{taxi_route}滑行到跑道{runway}等待点。",
+    "{callsign}, 跑道{runway}, 经由{taxi_route}滑行到等待点。",
+]
 pilot_readback = "经由{taxi_route}滑行到跑道{runway}等待点, {callsign_short}。"
 
 [[template]]
@@ -736,12 +823,19 @@ pilot_readback = "原地等待, {callsign_short}。"
 
 [[template]]
 id = "ground.handoff_tower"
-text = ["{callsign}, 联系{station}{frequency}。"]
+text = [
+    "{callsign}, 联系{station}{frequency}。",
+    "{callsign}, 联系{station}{frequency}, 再见。",
+    "{callsign}, 现在联系{station}{frequency}。",
+]
 pilot_readback = "{station}{frequency}, {callsign_short}。"
 
 [[template]]
 id = "ground.taxi_in"
-text = ["{callsign}, 经由{taxi_route}滑行到停机位。"]
+text = [
+    "{callsign}, 经由{taxi_route}滑行到停机位。",
+    "{callsign}, 经由{taxi_route}滑行到机坪。",
+]
 pilot_readback = "经由{taxi_route}滑行到停机位, {callsign_short}。"
 
 [[template]]
@@ -756,7 +850,10 @@ pilot_readback = "经由{taxi_route}滑行到通用航空机坪, 跑道{hold_sho
 
 [[template]]
 id = "ground.taxi_to_gate"
-text = ["{callsign}, 经由{taxi_route}滑行到{gate}。"]
+text = [
+    "{callsign}, 经由{taxi_route}滑行到{gate}。",
+    "{callsign}, {gate}, 经由{taxi_route}滑行。",
+]
 pilot_readback = "经由{taxi_route}滑行到{gate}, {callsign_short}。"
 
 [[template]]
@@ -788,15 +885,28 @@ text = ["{callsign}, 滑行到停机位。"]
 
 [[template]]
 id = "ground.pushback"
-text = ["{callsign}, 可以推出开车, 机尾朝{turn}。", "{callsign}, 自行决定推出开车, 机尾朝{turn}。"]
+text = [
+    "{callsign}, 可以推出开车, 机尾朝{turn}。",
+    "{callsign}, 自行决定推出开车, 机尾朝{turn}。",
+    "{callsign}, 推出开车可以, 机尾朝{turn}。",
+]
 
 [[template]]
 id = "ground.pushback_straight"
-text = ["{callsign}, 可以推出开车。", "{callsign}, 自行决定推出开车。"]
+text = [
+    "{callsign}, 可以推出开车。",
+    "{callsign}, 自行决定推出开车。",
+    "{callsign}, 推出开车可以。",
+]
 
 [[template]]
 id = "ground.startup"
-text = ["{callsign}, 可以开车, 准备好滑行报告。", "{callsign}, 自行决定开车, 准备好滑行报告。"]
+text = [
+    "{callsign}, 可以开车, 准备好滑行报告。",
+    "{callsign}, 自行决定开车, 准备好滑行报告。",
+    "{callsign}, 可以开车。",
+    "{callsign}, 开车可以, 准备好滑行叫我。",
+]
 
 [[template]]
 id = "ground.cross_runway"
@@ -810,22 +920,32 @@ text = ["{callsign}, 注意, {message}停在你前方的滑行道上。"]
 [[template]]
 id = "ground.give_way"
 text = ["{callsign}, 原地等待, 避让{message}。", "{callsign}, 避让{message}, 然后继续滑行。"]
+pilot_readback = "让行，{callsign_short}。"
 
 [[template]]
 id = "ground.follow_close"
 text = ["{callsign}, 减速, 你在接近前方的飞机。"]
+pilot_readback = "减速，{callsign_short}。"
 
 [[template]]
 id = "ground.follow"
-text = ["{callsign}, 避让{message}, 然后跟随它。", "{callsign}, 跟随{message}。"]
+text = ["{callsign}, 跟随{message}。", "{callsign}, 跟随前方的{message}。"]
+pilot_readback = "跟随{message}，{callsign_short}。"
+
+[[template]]
+id = "ground.give_way_follow"
+text = ["{callsign}, 避让{message}, 然后跟随它。"]
+pilot_readback = "跟随{message}，{callsign_short}。"
 
 [[template]]
 id = "ground.continue_taxi"
 text = ["{callsign}, 继续滑行。"]
+pilot_readback = "继续滑行，{callsign_short}。"
 
 [[template]]
 id = "ground.traffic_holding"
 text = ["{callsign}, 继续滑行, {message}在等你。"]
+pilot_readback = "继续滑行，{callsign_short}。"
 
 [[template]]
 id = "ground.taxi_amended"
@@ -835,14 +955,17 @@ pilot_readback = "经{taxi_route}滑行, {callsign_short}。"
 [[template]]
 id = "ground.traffic_pulling_in"
 text = ["{callsign}, 原地等待, {message}正在滑入机位为你让路, 然后继续滑行。"]
+pilot_readback = "原地等待，{callsign_short}。"
 
 [[template]]
 id = "ground.traffic_pushing_back"
 text = ["{callsign}, 原地等待, {message}正被推出你的路线, 然后继续滑行。"]
+pilot_readback = "原地等待，{callsign_short}。"
 
 [[template]]
 id = "ground.traffic_rerouting"
 text = ["{callsign}, 继续滑行, {message}改走其他路线。"]
+pilot_readback = "继续滑行，{callsign_short}。"
 
 [[template]]
 id = "ground.traffic_give_way"
@@ -888,7 +1011,11 @@ pilot_readback = "RNAV到{fix}, 跑道{runway}, 可以起飞, {callsign_short}�
 
 [[template]]
 id = "tower.takeoff_sid"
-text = ["{callsign}, 跑道{runway}, 可以起飞。"]
+text = [
+    "{callsign}, 跑道{runway}, 可以起飞。",
+    "{callsign}, 可以起飞, 跑道{runway}。",
+    "{callsign}, 跑道{runway}, 可以起飞, 再见。",
+]
 pilot_readback = "跑道{runway}, 可以起飞, {callsign_short}。"
 
 [[template]]
@@ -908,7 +1035,10 @@ pilot_readback = "沿跑道{runway}反向滑行, 进跑道等待, {callsign_shor
 
 [[template]]
 id = "tower.luaw"
-text = ["{callsign}, 跑道{runway}进跑道等待。"]
+text = [
+    "{callsign}, 跑道{runway}进跑道等待。",
+    "{callsign}, 跑道{runway}, 进跑道等待。",
+]
 pilot_readback = "跑道{runway}进跑道等待, {callsign_short}。"
 
 [[template]]
@@ -923,12 +1053,21 @@ pilot_readback = "跑道{hold_short}外等待, 第{message}个, {callsign_short}
 
 [[template]]
 id = "tower.handoff_departure"
-text = ["{callsign}, 联系{station}{frequency}。", "{callsign}, 联系{station}{frequency}, 再见。"]
+text = [
+    "{callsign}, 联系{station}{frequency}。",
+    "{callsign}, 联系{station}{frequency}, 再见。",
+    "{callsign}, 现在联系{station}{frequency}, 祝您飞行愉快。",
+]
 pilot_readback = "{station}{frequency}, {callsign_short}。"
 
 [[template]]
 id = "tower.land"
-text = ["{callsign}, 风{wind}, 跑道{runway}, 可以落地。", "{callsign}, 跑道{runway}, 可以落地, 风{wind}。"]
+text = [
+    "{callsign}, 风{wind}, 跑道{runway}, 可以落地。",
+    "{callsign}, 跑道{runway}, 可以落地, 风{wind}。",
+    "{callsign}, 跑道{runway}, 可以落地, 地面风{wind}。",
+    "{callsign}, 可以落地, 跑道{runway}, 风{wind}。",
+]
 pilot_readback = "跑道{runway}可以落地, {callsign_short}。"
 
 [[template]]
@@ -937,7 +1076,10 @@ text = ["{callsign}, 继续进近跑道{runway}。", "{callsign}, 跑道{runway}
 
 [[template]]
 id = "tower.exit_vacate"
-text = ["{callsign}, 从{exit}向{side}脱离跑道, 联系{station}{frequency}。"]
+text = [
+    "{callsign}, 从{exit}向{side}脱离跑道, 联系{station}{frequency}。",
+    "{callsign}, 从{exit}脱离, 联系{station}{frequency}。",
+]
 pilot_readback = "从{exit}向{side}脱离, {station}{frequency}, {callsign_short}。"
 
 [[template]]
@@ -999,7 +1141,10 @@ pilot_readback = "跑道{hold_short}外等待, {callsign_short}。"
 
 [[template]]
 id = "tower.hold_short_runway"
-text = ["{callsign}, 跑道{hold_short}外等待。"]
+text = [
+    "{callsign}, 跑道{hold_short}外等待。",
+    "{callsign}, 跑道{hold_short}外等待, 等我通知。",
+]
 pilot_readback = "跑道{hold_short}外等待, {callsign_short}。"
 
 [[template]]
@@ -1126,6 +1271,10 @@ pilot_readback = "同意穿越, {altitude}或以下, wilco, {callsign_short}。"
 cross_fix = "过{fix}"
 cross_fix_altitude = "{altitude}过{fix}"
 backtrack_lead = "沿跑道{runway}反向滑行"
+cross_note = "穿越跑道{runway}"
+no_delay_note = "不要延误"
+cross_tower = "穿越请联系{station} {frequency}"
+cross_back = "穿越后联系{station} {frequency}"
 hold_fix = "在{fix}上空等待"
 altitude = "保持{altitude}"
 cruise = "预计{cruise}"
@@ -1155,6 +1304,7 @@ vectors_to_note = "{message}, 雷达引导到{fix}"
 unavailable = "不能, 没有这个信息"
 traffic_vacating = "{message}正在脱离跑道"
 landing_traffic = "落地飞机"
+runway_traffic = "跑道上有飞机"
 traffic_final = "五边{distance}海里有飞机"
 rejected_vacate = "收到, 可以时从{exit}脱离跑道, 准备好起飞报告"
 rejected_vacate_runway = "收到, 可以时脱离跑道, 准备好起飞报告"

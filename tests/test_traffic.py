@@ -3,6 +3,8 @@ own airline's model, the gates filled for the hour and kept clear for the user, 
 
 from dataclasses import replace
 
+import msgspec
+
 from localtc.sim_api import (
     AiLights,
     AiObjectAssigned,
@@ -239,6 +241,44 @@ def test_a_parked_one_on_the_gate_atc_gives_the_user_is_taken_away():
     assert RemoveAiAircraft(object_id=taken.object_id) in out and taken.key not in m.planes
 
 
+def test_beside_a_network_only_the_parked_ones_and_one_makes_room_for_its_pilots():
+    """Airports on VATSIM stand empty: the gates filled, nothing of LocalTC's moving, and a pilot of the network
+    taxiing onto a stand finds it free."""
+    m = manager(parked=True, gates="fixed", max_gates=4, parked_fill="fixed", static_only=True, beside_network=True,
+                ground_vehicles=True, replay_departures="on")
+    m.on_feed([flight(), flight("b2", "UAL9", lat=0.0, lon=0.004, ground=True, gs=12.0)], "adsb.lol", NOW)
+    out = []
+    for i in range(12):
+        tick = m.tick(NOW + i * PARKED_EVERY_S)
+        out += tick + assign(m, tick, NOW + i * PARKED_EVERY_S)
+    spawned = of(SpawnAiAircraft, out)
+    assert len(spawned) >= 3 and all(p.mode == "parked" and not p.callsign for p in m.planes.values())
+    plane = next(p for p in m.planes.values() if p.object_id is not None and p.spot[1] < 4)
+    lat, lon = m._spot_latlon(plane.spot)
+    passing = TrafficTarget(object_id=9001, atc_id="BAW1", airline="", flight_number="", atc_model="A320", lat=lat - 0.0006,
+                            lon=lon, alt_ft=100.0, hdg_true=90.0, gs_kt=12.0, on_ground=True)
+    later = NOW + 100
+    m.on_snapshot(TrafficSnapshot(t=1.0, targets=(passing,)))
+    assert not of(RemoveAiAircraft, m.tick(later))  # taxiing past behind it
+    m.on_snapshot(TrafficSnapshot(t=2.0, targets=(msgspec.structs.replace(passing, hdg_true=0.0),)))
+    assert RemoveAiAircraft(object_id=plane.object_id) in m.tick(later + 1)  # turning onto it
+    m.on_snapshot(TrafficSnapshot(t=3.0, targets=()))
+    again = [c for i in range(20) for c in of(SpawnAiAircraft, m.tick(later + 2 + i))]
+    assert all((c.lat, c.lon) != (lat, lon) for c in again)  # and not put back
+    assert m.status(later).note == ""
+
+
+def test_what_flies_beside_a_network_changes_in_flight():
+    m = manager(parked=True, gates="fixed", max_gates=4, parked_fill="fixed")
+    m.on_feed([flight()], "adsb.lol", NOW)
+    assign(m, m.tick(NOW + 1), NOW + 1)
+    ids = {p.object_id for p in m.planes.values() if p.object_id is not None}
+    assert ids and {c.object_id for c in of(RemoveAiAircraft, m.set_scope(True, static_only=True, beside_network=True))} == ids
+    m.tick(NOW + 2)
+    assert m.on and m.planes and all(not p.live for p in m.planes.values())
+    assert m.set_scope(True, static_only=True, beside_network=True) == [] and m.planes  # the same again: nothing touched
+
+
 def test_a_real_departure_coming_to_life_at_a_gate_replaces_the_one_parked_there():
     m = manager(parked=True, gates="auto")
     m.on_own(own(zulu_h=3.0))
@@ -449,26 +489,53 @@ def test_switched_off_everything_of_localtcs_goes_and_the_sims_own_traffic_is_no
     assert m.tick(NOW + 10) == []
 
 
-def test_a_busy_source_is_left_alone_and_the_sources_take_turns():
+def test_a_source_out_of_answers_is_left_alone_for_as_long_as_it_says():
+    """adsb.lol gives 500 a day. Out after two and a half hours, it was asked again every 90 seconds till midnight."""
     import urllib.error
 
-    asked = []
-    clock = [0.0]
+    asked, clock = [], [0.0]
 
     def fetch(url):
         asked.append(url.split("/")[2])
         if "adsb.lol" in url:
-            raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
+            raise urllib.error.HTTPError(url, 429, "Too Many Requests", {"x-ratelimit-reset": "7145"}, None)
         return {"ac": []}
 
     feed = LiveFeed(fetch, clock=lambda: clock[0])
-    for _ in range(4):
+    for k in range(800):
+        clock[0] = k * 8.0
         assert feed.around(1.0, 2.0, 40) == []
-    assert asked == ["api.adsb.lol", "opendata.adsb.fi", "opendata.adsb.fi", "opendata.adsb.fi", "opendata.adsb.fi"]
-    clock[0] = 200.0  # long after: asked again in its turn
+    assert asked.count("api.adsb.lol") == 1 and asked.count("opendata.adsb.fi") == 800
+    clock[0] = 7200.0
     feed.around(1.0, 2.0, 40)
-    feed.around(1.0, 2.0, 40)
-    assert "api.adsb.lol" in asked[5:]
+    assert asked[-1] == "api.adsb.lol"
+
+
+def test_both_sources_flights_are_shown_and_the_allowance_lasts_the_day(monkeypatch):
+    """Each hears some the other doesn't: together, never one or the other. And a day of it takes less than adsb.lol gives."""
+    from localtc.traffic import feed as module
+
+    clock, left = [0.0], [500]
+
+    def fetch(url):
+        lol = "adsb.lol" in url
+        if lol:
+            left[0] -= 1
+            module._QUOTA["api.adsb.lol"] = left[0], 86400.0 - clock[0]
+        return {"ac": [{"hex": "both", "lat": 1.0, "lon": 2.0, "alt_baro": 3000, "seen_pos": 9 if lol else 1},
+                       {"hex": "lol1" if lol else "fi1", "lat": 1.0, "lon": 2.0, "alt_baro": 3000, "seen_pos": 1}]}
+
+    monkeypatch.setattr(module, "_QUOTA", {})
+    feed = LiveFeed(fetch, clock=lambda: clock[0])
+    assert {f.hex for f in feed.around(1.0, 2.0, 40)} == {"both", "lol1", "fi1"} and feed.source == "adsb.fi + adsb.lol"
+    after_gate = None
+    while clock[0] < 86000.0:
+        clock[0] += 8.0
+        at_airport = clock[0] < 5400.0 or clock[0] > 80000.0  # an hour and a half at the gate, a long cruise, the way in
+        feed.around(1.0, 2.0, 40, eager=at_airport)
+        after_gate = left[0] if after_gate is None and not at_airport else after_gate
+    assert after_gate < 350  # asked often while it counts ...
+    assert left[0] > 0  # ... and never out of it
 
 
 def test_the_sims_own_parked_aircraft_are_noticed():
@@ -784,7 +851,7 @@ def test_on_the_ground_the_airports_own_come_first_and_the_arrivals_keep_a_share
     m.own = own()
     ground = [(0.1, _flight(i, 0.02, ground=True)) for i in range(60)]
     down = [(20.0 + i / 10, _flight(100 + i, 0.4, alt=9000.0, vs=-900.0, gs=250.0)) for i in range(50)]
-    up = [(15.0 + i / 10, _flight(200 + i, 0.3, alt=7000.0, vs=1500.0, gs=220.0)) for i in range(40)]
+    up = [(10.0 + i / 10, _flight(200 + i, 0.3, alt=7000.0, vs=1500.0, gs=220.0)) for i in range(40)]
     far = (30.0, _flight(300, 0.5, ground=True))
     chosen = m._choose(ground + down + up + [far])
     kinds = [k for _, _, k in chosen]
@@ -831,18 +898,26 @@ def test_the_number_follows_the_frame_rate():
 
     run(10.0, 100.0)
     assert m.live_limit == 75  # the sim still loading what it was just given
-    run(10.0, 70.0)
-    assert m.live_limit == 65  # struggling: fewer at once
-    run(25.0, 300.0)
-    assert m.live_limit == 55  # (the window it recovered in still low) then fine: as it is
-    run(60.0, 60.0)
-    assert m.live_limit == 55  # frames to spare, not for long enough yet
-    run(60.0, 60.0)
-    assert m.live_limit == 65
     run(10.0, 1000.0)
-    assert m.live_limit == 20  # never to nothing
+    assert m.live_limit == 75  # struggling: "cut the static aircraft. Not the live ones"
+    run(22.0, 60.0)
+    was = m.live_limit
+    run(22.0, 120.0)
+    assert m.live_limit > was  # 22 is all this sim gives: frames to spare, by its own best
     run(60.0, 5000.0)
     assert m.live_limit == 120  # the most
+
+
+def test_a_dip_while_boarding_doesnt_empty_the_airport_for_good():
+    """Dubai: a sim that gives 28 at its best, down to 8 for some minutes as the boarding started, then 22 for an hour.
+    Cut to 20 real and 10 parked by the dip, and never given any back (35 was asked for): "this seems so deserted"."""
+    m, now = TrafficManager(TrafficSettings()), 0.0
+    m.on = True
+    for fps, seconds in ((27.0, 400.0), (9.0, 240.0), (22.0, 900.0)):
+        for _ in range(int(seconds / 5)):
+            now += 5.0
+            m.on_frame_rate(fps, now)
+    assert m.live_limit >= 75
 
 
 def test_realistic_is_auto_and_its_old_number_goes():
@@ -866,7 +941,7 @@ def test_gear_that_should_be_down_and_isnt_is_told_again():
     from localtc.sim_api import AiLights, SetAiVar, TrafficSnapshot, TrafficTarget
     from localtc.traffic.manager import TrafficManager
 
-    plane = SimpleNamespace(object_id=7, lights=(True, False, True, True, False, True, False), gear_told_t=-1e9, callsign="JBU672", title="A320")
+    plane = SimpleNamespace(object_id=7, lights=(True, False, True, True, False, True, False), gear_told_t=-1e9, gear_tries=0, callsign="JBU672", title="A320")
     manager = SimpleNamespace(by_object={7: plane}, _gear_again=[])
 
     def target(gear, on_ground=True):
@@ -885,6 +960,15 @@ def test_gear_that_should_be_down_and_isnt_is_told_again():
     assert not manager._gear_again  # up, climbing away: meant to be
     TrafficManager._gear_seen(manager, TrafficSnapshot(t=40.0, targets=(target(0.0),)))
     assert manager._gear_again == [plane]  # on the ground it's down, whatever it was last told
+    manager._gear_again.clear()
+    for k in range(10):  # not told for ever: four times in all
+        TrafficManager._gear_seen(manager, TrafficSnapshot(t=50.0 + 6 * k, targets=(target(0.0),)))
+    assert len(manager._gear_again) == 2 and plane.gear_tries == 4
+    passive = SimpleNamespace(object_id=7, lights=plane.lights, gear_told_t=-1e9, gear_tries=0, callsign="",
+                              title="Asobo PassiveAircraft Phenom 100")
+    manager = SimpleNamespace(by_object={7: passive}, _gear_again=[])
+    TrafficManager._gear_seen(manager, TrafficSnapshot(t=10.0, targets=(target(0.0),)))
+    assert not manager._gear_again  # (the sim's passive models have no gear to set)
 
 
 def test_taxiing_out_past_a_parked_user_it_doesnt_wait_forever():
@@ -994,8 +1078,12 @@ def test_the_gates_have_their_own_fill_and_limit():
     assert _parked_at(m, gate=False) == 0  # the ramps off
     m = _gates_and_ramps(parked=False, gates="fixed", max_gates=20)
     assert _parked_at(m, gate=True) == 20
+    m = _gates_and_ramps(max_parked=30, parked_fill="fixed", gates="fixed", max_gates=12)
+    assert (_parked_at(m, gate=True), _parked_at(m, gate=False)) == (12, 18)  # the gates' own limit, the rest the ramps'
+    # The first "Up to" is every one of them, the ramps' and the gates' together: Kennedy had 30 on its ramps and 30 at its
+    # gates with 30 chosen ("are you sure the 'up to' static aircraft is actually applying??")
     m = _gates_and_ramps(max_parked=5, parked_fill="fixed", gates="fixed", max_gates=12)
-    assert (_parked_at(m, gate=True), _parked_at(m, gate=False)) == (12, 5)  # each its own limit
+    assert _parked_at(m, gate=True) + _parked_at(m, gate=False) == 5 and _parked_at(m, gate=True) >= 1
     m = _gates_and_ramps(max_parked=5, gates="none")
     assert _parked_at(m, gate=True) == 0
 
@@ -1047,3 +1135,277 @@ def test_another_flights_clearance_goes_as_the_pilots_does():
     readback = exchange[3]
     assert "8,000" in readback.text and "125.1" in readback.text and "eight thousand" in readback.spoken
     assert all(b.t > a.t for a, b in zip(exchange, exchange[1:]))
+
+
+# --- jetways ([traffic] jetways, MSFS 2024) --------------------------------------------------------------------------
+
+
+def _parked_by_sim(m, object_id, spot, *, by_sim=True, off_m=6.0):
+    """The sim's answer: where its ATC parked one (a few metres off the stand's point, as it does)."""
+    from localtc.sim_api import AiParkedBySim
+
+    return m.on_parked_by_sim(AiParkedBySim(t=0.0, request_id=0, object_id=object_id, lat=spot.lat - off_m / 111_320,
+                                            lon=spot.lon, hdg=spot.heading_true, by_sim=by_sim), NOW)
+
+
+def _gate_filled(**settings):
+    m = manager(parked=False, gates="fixed", max_gates=1, parked_fill="fixed", max_parked=0, jetways=True, **settings)
+    m.on_own(own(zulu_h=3.0))
+    out = []
+    for i in range(3):
+        tick = m.tick(NOW + i * PARKED_EVERY_S)
+        out += tick + assign(m, tick, NOW + i * PARKED_EVERY_S)
+    return m, out
+
+
+def test_with_jetways_the_gates_airliners_are_parked_by_the_sims_atc_on_the_stand_it_picks():
+    m, out = _gate_filled()
+    [spawn] = [s for s in of(SpawnAiAircraft, out) if s.kind == "parked_atc"]
+    assert spawn.airport == "KTST"
+    plane = next(p for p in m.planes.values() if p.jetway)
+    assert not of(AiTrack, out)  # never moved: where the sim puts it is where its jetway comes
+    other = next(g for g in GATES if (APT.icao, g.index) != plane.spot)
+    more = _parked_by_sim(m, plane.object_id, other)
+    assert plane.located and plane.spot == (APT.icao, other.index) and not of(AiTrack, more)
+    assert plane.sim_at[0] == other.lat - 6.0 / 111_320
+    track = m._track(plane, NOW + 10)
+    assert of(AiTrack, track)[0].lat == plane.sim_at[0]  # held where the sim put it, not on the stand's point
+
+
+def test_one_the_sim_parks_where_it_cant_stay_is_held_while_it_is_asked_again():
+    """The sim's ATC counts its own aircraft alone: it put three in a row on Phoenix's A26, where one of LocalTC's stood.
+    The one it put there is held while it's asked again (the stand then counts as taken), and goes once it's done."""
+    from localtc.traffic.manager import JETWAY_TRIES
+
+    m, _ = _gate_filled()
+    plane = next(p for p in m.planes.values() if p.jetway)
+    first = plane.object_id
+    m.on_own(own(lat=GATES[0].lat, lon=GATES[0].lon, zulu_h=3.0))  # the user standing at Gate A1
+    out = _parked_by_sim(m, first, GATES[0])
+    [again] = of(SpawnAiAircraft, out)
+    assert again.kind == "parked_atc" and not of(RemoveAiAircraft, out) and plane.held == [first]
+    out = m.on_assigned(AiObjectAssigned(t=0.0, request_id=again.request_id, object_id=501), NOW)
+    out = _parked_by_sim(m, 501, GATES[2])
+    assert RemoveAiAircraft(object_id=first) in out and plane.spot == (APT.icao, 2) and plane.jetway and not plane.held
+
+
+def test_one_the_sim_never_parks_where_it_can_stay_isnt_made_at_a_gate_without_its_jetway():
+    from localtc.traffic.manager import JETWAY_TRIES
+
+    m, _ = _gate_filled()
+    plane = next(p for p in m.planes.values() if p.jetway)
+    m.on_own(own(lat=GATES[0].lat, lon=GATES[0].lon, zulu_h=3.0))
+    made, out = [plane.object_id], _parked_by_sim(m, plane.object_id, GATES[0])
+    for i in range(JETWAY_TRIES):
+        [again] = of(SpawnAiAircraft, out)
+        m.on_assigned(AiObjectAssigned(t=0.0, request_id=again.request_id, object_id=600 + i), NOW)
+        made.append(600 + i)
+        out = _parked_by_sim(m, 600 + i, GATES[0])
+    assert sorted(c.object_id for c in of(RemoveAiAircraft, out)) == sorted(made)
+    assert not of(SpawnAiAircraft, out) and plane.key not in m.planes  # a filler: not made there at all
+
+
+def test_an_airliner_flying_under_its_registration_gets_a_jetway_too():
+    from localtc.traffic.manager import Plane
+
+    m = manager(jetways=True)
+    f = replace(flight(callsign="N9001F", ground=True, gs=0.0), registration="N9001F")
+    plane = Plane("live:a1", 1, "FSLTL_B738_ZZZZ", "", callsign="N9001F", flight=f)
+    assert m._wants_jetway(plane, "KTST", 0)
+    jet = Plane("live:a2", 2, "Asobo PassiveAircraft Phenom 100", "", flight=replace(f, type="E50P"))
+    assert not m._wants_jetway(jet, "KTST", 0)
+
+
+def test_the_sim_silent_or_msfs_2020_and_it_is_placed_by_localtc():
+    m = manager(parked=False, gates="fixed", max_gates=1, parked_fill="fixed", max_parked=0, jetways=True)
+    m.on_own(own(zulu_h=3.0))
+    first = m.tick(NOW) + m.tick(NOW + PARKED_EVERY_S)
+    assert [s.kind for s in of(SpawnAiAircraft, first)] == ["parked_atc"]  # never answered
+    [plane] = [p for p in m.planes.values() if p.jetway]
+    m.on_assigned(AiObjectAssigned(t=0.0, request_id=first[-1].request_id, object_id=444), NOW + 1)
+    assert RemoveAiAircraft(object_id=444) in m.tick(NOW + 30) and plane.key not in m.planes  # (a filler: not made)
+    m, _ = _gate_filled()
+    plane = next(p for p in m.planes.values() if p.jetway)
+    out = _parked_by_sim(m, plane.object_id, GATES[plane.spot[1]], by_sim=False)
+    assert not plane.jetway and of(AiTrack, out)
+
+
+def test_without_jetways_the_gates_are_filled_as_before():
+    m = manager(parked=False, gates="fixed", max_gates=1, parked_fill="fixed", max_parked=0)
+    m.on_own(own(zulu_h=3.0))
+    assert [s.kind for s in of(SpawnAiAircraft, m.tick(NOW) + m.tick(NOW + PARKED_EVERY_S))] == ["parked"]
+
+
+def test_a_departures_jetway_goes_back_before_its_push():
+    """Pushed with its jetway on, the jetway stays "attached" 30 m away: LocalTC's own copy is made beside it, the sim's
+    taken away (its jetway goes home), and the push waits for the jetway."""
+    from localtc.traffic.manager import JETWAY_OFF_S, TWIN_LOAD_S
+
+    m, _ = _gate_filled()
+    plane = next(p for p in m.planes.values() if p.jetway)
+    _parked_by_sim(m, plane.object_id, GATES[plane.spot[1]])
+    sims = plane.object_id
+    [copy] = of(SpawnAiAircraft, m._jetway_back(plane, NOW))
+    assert copy.kind == "parked" and copy.lat == plane.sim_at[0]
+    m.on_assigned(AiObjectAssigned(t=0.0, request_id=copy.request_id, object_id=999), NOW + 1)
+    assert m._jetway_back(plane, NOW + 2) == []  # (loading)
+    out = m._jetway_back(plane, NOW + 1 + TWIN_LOAD_S)
+    assert RemoveAiAircraft(object_id=sims) in out and plane.object_id == 999 and not plane.jetway
+    assert m._jetway_back(plane, NOW + 2 + TWIN_LOAD_S) == []  # the jetway going home
+    assert m._jetway_back(plane, NOW + 2 + TWIN_LOAD_S + JETWAY_OFF_S) is None  # pushes
+
+
+def test_an_arrival_landed_near_the_user_gets_a_copy_parked_by_the_sim_and_taxies_to_its_stand():
+    """At KPHX an ATC-parked A321 moved 70 m back and driven in at 5 kt had its jetway on 30 s after it stopped: the
+    arrival's copy is asked of the sim's ATC at touchdown, shown with it, and takes its place; it taxies to that stand."""
+    from localtc.traffic.manager import TWIN_LOAD_S, Local
+
+    m = manager(jetways=True)
+    m.on_feed([flight(lat=0.0, lon=0.01, alt=200, gs=140)], "adsb.lol", NOW)
+    assign(m, m.tick(NOW))
+    plane = m.planes["live:a1"]
+    plane.mode = "landing"
+    plane.local = Local(0.0, 0.01, 100.0, 90.0, 120.0, 0.0, True, runway=("KTST", "09"), owned=True)
+    m._ask_jetway_in(plane, m._geo("KTST"), NOW)
+    [ask] = [s for s in of(SpawnAiAircraft, m._pending) if s.kind == "parked_atc"]
+    assert ask.airport == "KTST"
+    m.on_assigned(AiObjectAssigned(t=0.0, request_id=ask.request_id, object_id=777), NOW + 1)
+    out = _parked_by_sim(m, 777, GATES[2])
+    [teleport] = of(AiTrack, out)
+    assert teleport.object_id == 777 and teleport.blend_s == 0.0 and abs(teleport.lon - plane.sent[1]) < 1e-9
+    assert plane.twin_stand == 2 and (GATES[2].lat, GATES[2].lon) in m._taken("KTST")
+    mirrored = m._mirrored([AiTrack(object_id=plane.object_id, lat=0.0, lon=0.011)])
+    assert [c.object_id for c in mirrored] == [plane.object_id, 777]  # the two shown as one
+    assert mirrored[0].sunk_ft == 0.0 and mirrored[1].sunk_ft > 100 and teleport.sunk_ft > 100  # ... the copy out of sight
+    first = plane.object_id
+    assert m._twins_due(NOW + 2 + TWIN_LOAD_S) == []  # not at 120 knots, one seen beside the other ("a duplicate Swiss")
+    plane.local.gs_kt = 20.0
+    out = m._twins_due(NOW + 2 + TWIN_LOAD_S)
+    assert out == [RemoveAiAircraft(object_id=first)] and plane.object_id == 777 and plane.jetway
+    assert m.by_object[777] is plane and first not in m.by_object
+    # Its stand still kept for it once the copy's taken its place (AAL1872 went to B20 with A23's jetway waiting)
+    assert plane.jetway_stand == 2 and (GATES[2].lat, GATES[2].lon) in m._taken("KTST")
+
+
+def test_an_arrivals_copy_the_sim_parks_on_the_users_gate_is_taken_away():
+    from localtc.traffic.manager import Local
+
+    m = manager(jetways=True)
+    m.on_feed([flight(lat=0.0, lon=0.01, alt=200, gs=140)], "adsb.lol", NOW)
+    assign(m, m.tick(NOW))
+    plane = m.planes["live:a1"]
+    plane.mode = "landing"
+    plane.local = Local(0.0, 0.01, 100.0, 90.0, 120.0, 0.0, True, runway=("KTST", "09"), owned=True)
+    m._ask_jetway_in(plane, m._geo("KTST"), NOW)
+    [ask] = [s for s in of(SpawnAiAircraft, m._pending) if s.kind == "parked_atc"]
+    m.on_assigned(AiObjectAssigned(t=0.0, request_id=ask.request_id, object_id=777), NOW + 1)
+    m.atc.reserved = lambda: [(GATES[1].lat, GATES[1].lon)]  # the user's gate
+    assert _parked_by_sim(m, 777, GATES[1]) == [RemoveAiAircraft(object_id=777)]
+    assert plane.jetway_tried and not plane.twin_kind and plane.twin_stand is None
+
+
+def test_a_new_layout_keeps_localtcs_aircraft_on_their_stands():
+    """Flightbeam's Phoenix installed after the default one was cached: the same stands, numbered differently."""
+    from msgspec.structs import replace as struct_replace
+
+    from localtc.traffic.manager import Plane
+
+    m = manager()
+    plane = Plane("parked:KTST:1", 1, "FSLTL_B738_ZZZZ", "", spot=("KTST", 1), mode="parked")
+    m.planes[plane.key] = plane
+    swapped = tuple(struct_replace(g, index=3 - g.index) for g in reversed(GATES)) + (RAMP,)
+    m.on_airport(struct_replace(APT, parking=swapped))
+    assert m.airports["KTST"].parking[plane.spot[1]].name == "GATE A 2"
+
+
+def test_auto_keeps_some_of_each_size_of_gate_free():
+    """Helsinki: filled nearest the user first, 13 of the 14 heavy gates round the user's A350 were taken ("where do
+    the live planes even taxi to?"). Each size keeps a quarter free, two at least."""
+    from msgspec.structs import replace as struct_replace
+
+    from localtc.traffic.manager import GATES_FREE_EACH
+
+    heavy = tuple(ParkingSpot(index=i, name=f"GATE S {i}", kind="gate_heavy", lat=0.006, lon=-0.004 + i * 0.001,
+                              heading_true=180.0, radius_m=35.0) for i in range(6))
+    medium = tuple(ParkingSpot(index=6 + i, name=f"GATE {i}", kind="gate_medium", lat=0.008, lon=-0.004 + i * 0.001,
+                               heading_true=180.0, radius_m=22.0) for i in range(20))
+    m = manager(gates="auto", max_gates=80)
+    m.on_airport(struct_replace(APT, parking=heavy + medium))
+    m.on_own(own(zulu_h=8.0))  # a busy morning
+    for i in range(3):
+        m.tick(NOW + i * PARKED_EVERY_S)
+    planned = [p.spot[1] for p in m.planes.values() if p.key.startswith("parked:")]
+    assert planned and sum(1 for i in planned if i < 6) <= 6 - GATES_FREE_EACH
+
+
+def test_a_stand_the_sim_picks_is_taken_whatever_its_radius_says():
+    """LAX: the scenery's radii (16 m at gates 31 to 84, 30 m at the heavy gates) took no 737 nor A350 by LocalTC's
+    rule, and the sim's every pick there was turned down five times. The sim's own size rules decide its picks."""
+    from localtc.traffic.manager import Plane
+
+    m, _ = _gate_filled()
+    plane = next(p for p in m.planes.values() if p.jetway)
+    plane.title = "FSLTL_FSPXAI_B789_UAL-United_NC"
+    plane.flight = flight(type_="B789", ground=True, gs=0.0)
+    out = _parked_by_sim(m, plane.object_id, GATES[3])  # 22 m: a 787 (60 m) "doesn't fit"
+    assert plane.located and plane.jetway and plane.spot == (APT.icao, 3) and not of(SpawnAiAircraft, out)
+
+
+def test_parked_fillers_make_room_as_real_ones_take_the_gates():
+    """"The static aircraft should despawn eventually to leave space for live aircraft": the gates' fill is "up to",
+    the hour's share counting the real ones, so as they come in one filler out of sight goes a minute."""
+    from localtc.traffic.manager import ROOM_EVERY_S, Plane
+
+    m = manager(gates="auto", max_gates=80)
+    m.on_own(own(zulu_h=8.0, on_ground=False, lat=1.0))  # far off: everything's out of sight
+    m._gate_share["KTST"], m._gates_here = 0.5, 4  # two of the four gates this hour
+    for i in range(2):
+        m.planes[f"parked:KTST:{i}"] = Plane(f"parked:KTST:{i}", 0, "FSLTL_B738_ZZZZ", "", spot=("KTST", i),
+                                             mode="parked", object_id=300 + i)
+    assert m._make_room("KTST", NOW) == []  # the plan's two, nobody real: as it is
+    for i in (2, 3):
+        m.planes[f"live:r{i}"] = Plane(f"live:r{i}", 0, "FSLTL_B738_ZZZZ", "", callsign=f"UAL{i}", spot=("KTST", i),
+                                       mode="parked", object_id=400 + i)
+    out = m._make_room("KTST", NOW + 1)
+    assert len(of(RemoveAiAircraft, out)) == 1 and m._make_room("KTST", NOW + 2) == []  # one a minute
+    assert len(of(RemoveAiAircraft, m._make_room("KTST", NOW + 2 + ROOM_EVERY_S))) == 1
+    assert m._make_room("KTST", NOW + 3 + 2 * ROOM_EVERY_S) == []  # back to two of four: the real ones
+
+
+def test_one_left_out_of_the_flights_for_a_poll_stays_in_the_sim():
+    """The feed going from source to source every poll ("adsb.lol is busy"): Finnair 1077 was out of the flights to
+    show, taken away, back in and made again every two seconds, thirteen times. It goes after UNCHOSEN_S out."""
+    from localtc.traffic.manager import UNCHOSEN_S
+
+    m = manager()
+    f = flight(lat=0.0, lon=0.01, alt=2000, gs=140)
+    m.on_feed([f], "adsb.lol", NOW)
+    assign(m, m.tick(NOW))
+    plane = m.planes["live:a1"]
+    m.live_limit = 0  # (left out of the ones to show, as a busy poll did)
+    out = m.tick(NOW + 2)
+    assert "live:a1" in m.planes and not of(RemoveAiAircraft, out)
+    m.live_limit = 10  # back in on the next poll: its clock starts again
+    m.tick(NOW + 4)
+    assert plane.unchosen_t is None
+    m.live_limit = 0
+    m.tick(NOW + 6)
+    assert RemoveAiAircraft(object_id=plane.object_id) in m.tick(NOW + 7 + UNCHOSEN_S)
+
+
+def test_an_arrival_doesnt_circle_on_top_of_another_circling():
+    """Dubai: "look at the holding pattern by the CPU, they are literally colliding": two of LocalTC's arrivals turning
+    round in the same place at the same height."""
+    from localtc.traffic.manager import Local, Plane
+
+    m = manager()
+    m._delay = lambda *a: "UAL1 ahead"
+    m._stretch = lambda *a: False
+    first = Plane("live:x1", 1, "FSLTL_B738_ZZZZ", "", callsign="UAL1", mode="approach")
+    first.local = Local(0.1, 0.1, 5000.0, 270.0, 210.0, 0.0, False)
+    second = Plane("live:x2", 2, "FSLTL_B738_ZZZZ", "", callsign="UAL2", mode="approach")
+    second.local = Local(0.11, 0.1, 5200.0, 270.0, 210.0, 0.0, False)
+    m.planes = {first.key: first, second.key: second}
+    assert m._turned_round(first, first.local, m._geo("KTST"), None, 10.0, 3000.0, 1.0) and first.local.orbit
+    assert m._turned_round(second, second.local, m._geo("KTST"), None, 10.0, 3000.0, 1.0)
+    assert not second.local.orbit and second.local.orbits == 1  # kept on instead, looked at again

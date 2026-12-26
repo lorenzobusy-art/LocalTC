@@ -18,7 +18,7 @@ WINGSPAN_M: dict[str, float] = {
     "B712": 28.4, "B732": 28.4, "B733": 28.9, "B734": 28.9, "B735": 28.9, "B736": 34.3, "B737": 35.8, "B738": 35.8,
     "B739": 35.8, "B37M": 35.9, "B38M": 35.9, "B39M": 35.9, "B3XM": 35.9, "B741": 59.6, "B742": 59.6, "B743": 59.6,
     "B744": 64.4, "B74F": 64.4, "B748": 68.4, "B752": 41.1, "B753": 41.1, "B762": 47.6, "B763": 50.9, "B764": 51.9,
-    "B772": 60.9, "B77L": 64.8, "B77W": 64.8, "B778": 64.8, "B779": 64.8, "B788": 60.1, "B789": 60.1, "B78X": 60.1,
+    "B772": 60.9, "B773": 60.9, "B77L": 64.8, "B77W": 64.8, "B778": 64.8, "B779": 64.8, "B788": 60.1, "B789": 60.1, "B78X": 60.1,
     "C17": 51.8, "MD11": 51.7, "DC10": 50.4, "MD82": 32.9, "MD83": 32.9, "MD88": 32.9, "MD90": 32.9,
     # Regional and turboprops
     "E170": 26.0, "E175": 26.0, "E75L": 26.0, "E75S": 26.0, "E190": 28.7, "E195": 28.7, "E290": 33.7, "E295": 35.1,
@@ -36,7 +36,9 @@ WINGSPAN_M: dict[str, float] = {
 FAMILY_M = {"A33": 60.3, "A34": 63.5, "A35": 64.8, "A38": 79.8, "A32": 35.8, "A31": 35.8, "B73": 35.8, "B74": 64.4,
             "B75": 41.1, "B76": 50.9, "B77": 64.8, "B78": 60.1, "E17": 26.0, "E19": 28.7, "CRJ": 24.9}
 # A sim's title or model words ("A330-300", "Boeing 777-300ER") to a designator.
-TITLE_TYPES = ((r"A330-?9|A339", "A339"), (r"A330-?8|A338", "A338"), (r"A330-?3|A333", "A333"),
+TITLE_TYPES = ((r"BELUGA ?XL|A330-?7(?:00)?L|A337", "A337"), (r"BELUGA|A300-?600 ?ST|A3ST", "A3ST"),
+               (r"A300|A306", "A306"), (r"A310", "A310"),
+               (r"A330-?9|A339", "A339"), (r"A330-?8|A338", "A338"), (r"A330-?3|A333", "A333"),
                (r"A330-?2|A332", "A332"), (r"A350-?10|A35K", "A35K"), (r"A350|A359", "A359"), (r"A380|A388", "A388"),
                (r"A340-?6|A346", "A346"), (r"A340-?5|A345", "A345"), (r"A340|A34\d", "A343"),
                (r"A321|A21N", "A321"), (r"A320|A20N", "A320"), (r"A319|A19N", "A319"), (r"A220|BCS", "BCS3"),
@@ -78,11 +80,9 @@ def designator(text: str) -> str:
 
 def wingspan_m(aircraft_type: str) -> float:
     """The wingspan in metres (0: not known)."""
-    code = designator(aircraft_type)
-    if code:
-        return WINGSPAN_M[code]
-    word = (aircraft_type or "").strip().upper()
-    return FAMILY_M.get(word[:3], 0.0)
+    code = designator(aircraft_type) or (aircraft_type or "").strip().upper()
+    # (A type known by its family only, "B77F", has no line of its own: a 777-300 in the feed stopped all the traffic.)
+    return WINGSPAN_M.get(code) or FAMILY_M.get(code[:3], 0.0)
 
 
 def code_letter(span_m: float) -> str:

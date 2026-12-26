@@ -18,6 +18,7 @@ import zlib
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from localtc.atc_core import local_words, personality
 from localtc.atc_core.phraseology import TemplateLibrary, speech
 from localtc.atc_core.values import Callsign, Phrase, Wind
 
@@ -37,6 +38,7 @@ SENDS_ON = ("common.contact", "approach.handoff_tower", "ground.handoff_tower", 
 # Traffic is called to another flight once in this many exchanges on a frequency at most: five in a row out of Phoenix was
 # "overdoing it, too much traffic alerts for the injected aircraft".
 TRAFFIC_EVERY = 8
+LOWEST_CLIMB_FT = 4000  # a departure's next level is never under this
 SAID_ONCE = ("common.traffic", "approach.sequence", "approach.speed_until")
 ARRIVAL_CHECKIN_NM = 18.0  # an arrival nearer the airport than this has been with approach a while: no check-in
 TERMINAL_NM = 80.0  # departure's flights come from within this, approach's are going to within it
@@ -145,6 +147,7 @@ class Scene:
     # The others still well out are held there too, stacked above it, as the pilot's flight was told.
     hold: dict[str, Any] | None = None
     taken: set[str] = field(default_factory=set)  # runway ends nobody else is cleared to use now
+    place: str = ""  # where the controller is (an airport's or FIR's identifier): a crew's word in its own language
 
 
 class Chatter:
@@ -192,9 +195,19 @@ class Chatter:
             self.held[other.callsign.ident] = (place, slots["number"], efc)
         cs = other.callsign
         slots = {**slots, "callsign": cs}
+        if iid in SENDS_ON and isinstance(slots.get("station"), str) and not self.library.language:
+            # "contact Rhein 120.92": as this controller names the next centre, to the pilot and to everyone
+            slots["station"] = personality.short_station(scene.station, slots["station"], icao=scene.icao_region)
         shown = cs.telephony + " " + cs.flight_number if cs.is_airline else cs.ident
         shown = f"{shown} {cs.weight}" if cs.weight else shown  # "American 3184 heavy"
-        atc = self.library.render(iid, slots, rng=self.rng)
+        # In this controller's way, as it speaks to the pilot (personality.wording): its habit, now and then another.
+        # (Drawn at random it was every controller sounding like every other, and the same line round and round.)
+        atc = self.library.render(iid, slots, choose=lambda n: personality.wording(scene.station, iid, n, rng=self.rng))
+        if not self.library.language and iid in SENDS_ON and \
+                (local := local_words.goodbye(scene.place, cs.ident, self.rng)) is not None:
+            # "Lufthansa 400, contact Rhein 120.92, tschüss": the crew's own language, as European controllers often do
+            atc = replace(atc, text=local_words.with_sign_off(atc.text, local[0]),
+                          spoken=local_words.with_sign_off(atc.spoken, local[1]))
         lines = []
         if kind == "checkin":  # the aircraft calls first: "Montreal Centre, Westjet 452, flight level 350"
             level = slots["level"] // 100
@@ -364,8 +377,8 @@ class Chatter:
                 return False
             if given is not None and iid in ("common.climb", "common.descend") and slots["altitude"] == given:
                 return False
-            if iid == "common.climb":
-                return slots["altitude"] > other.level_ft
+            if iid == "common.climb":  # ("Emirates 55V heavy, climb 2,000 feet": nobody's given that off a runway)
+                return slots["altitude"] > other.level_ft and slots["altitude"] >= LOWEST_CLIMB_FT
             if iid == "common.descend":
                 return slots["altitude"] < other.level_ft
             return True
@@ -423,11 +436,12 @@ class Chatter:
         if ident in self.held:
             place, said, efc = self.held[ident]
             number = hold["position"] + place  # behind the pilot's flight, each its place in the stack
-            if number >= said:
-                return []  # (nothing new to tell it)
+            if number >= said - 1:
+                return []  # (nothing new enough to tell it: a number told only every second place gained)
             return [("atc", "common.hold_update", {"efc": efc, "number": number,
                                                     "message": Phrase(f"number {number}", f"number {speech.number_words(number)}")})]
-        if other.final_nm is not None or other.out_nm is None or other.out_nm < HOLD_OTHERS_NM or other.level_ft < hold["altitude"]:
+        if other.final_nm is not None or other.out_nm is None or other.out_nm < HOLD_OTHERS_NM or other.level_ft < hold["altitude"] \
+                or len(self.held) >= HOLD_OTHERS_MAX:
             return None
         k = len(self.held) + 1
         altitude, number = hold["altitude"] + 1000 * k, hold["position"] + k
@@ -440,6 +454,9 @@ class Chatter:
 
 
 HOLD_OTHERS_NM = 25.0  # an arrival still this far out is held with the pilot's flight; nearer, it's vectored in
+# ... and no more than this many: the rest slowed and vectored ("this entire frequency is just holding patterns, and
+# that's not how it is in Dubai", eleven held in a row)
+HOLD_OTHERS_MAX = 3
 
 
 def _later_clock(efc: str, minutes: int) -> str:
@@ -495,6 +512,8 @@ def readback_words(iid: str, slots: dict[str, Any], cs: Callsign, shown: str, rn
         both(f"{f}, good day, {{cs}}", f"{fs}, good day, {{cs}}")
         both(f"Switching to {last.lower()}, {{cs}}", f"Switching to {last.lower()}, {{cs}}")
         both(f"{f}, {{cs}}, see ya", f"{fs}, {{cs}}, see ya")
+        both(f"{station} {f}, bye bye, {{cs}}", f"{station} {fs}, bye bye, {{cs}}")
+        both(f"{f}, {{cs}}, goodbye", f"{fs}, {{cs}}, goodbye")
     elif iid in ("common.climb", "common.descend") and "altitude" in slots:
         a = int(slots["altitude"])
         ad, as_ = speech.altitude_display(a), speech.altitude(a)
@@ -541,7 +560,8 @@ def readback_words(iid: str, slots: dict[str, Any], cs: Callsign, shown: str, rn
         both(f"Lining up {r}, {{cs}}", f"Lining up {rs}, {{cs}}")
     if not forms:
         return None
-    text, spoken = rng.choice(forms)
+    # Each crew its own way of reading back, most of the time (personality.wording, by the callsign as the station)
+    text, spoken = forms[personality.wording(cs.ident, iid, len(forms), rng=rng)]
     return text.replace("{cs}", shown), spoken.replace("{cs}", said_cs)
 
 

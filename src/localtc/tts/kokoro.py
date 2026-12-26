@@ -18,6 +18,7 @@ language's voices are Kokoro's (``languages.py``: ``"kokoro:<voice>"``), reading
 
 import hashlib
 import logging
+import re
 import time
 import urllib.request
 from pathlib import Path
@@ -25,8 +26,9 @@ from typing import Any
 
 import numpy as np
 
+from localtc.dsp.radio import resample
 from localtc.tts.accents import Accent, accent_for, accented
-from localtc.tts.library import voices_for
+from localtc.tts.library import parts, voices_for
 from localtc.tts.persona import Casting, Persona
 from localtc.tts.providers import TtsError
 from localtc.tts.synth import Speech
@@ -48,7 +50,6 @@ VOICES_FILE = "voices-v1.0.bin"
 SAMPLE_RATE = 24000
 USER_AGENT = "LocalTC (+https://localtc.tech)"
 
-BLEND = 0.6  # a blend "a+b": 60 % a
 PITCH = 0.01  # a person's pitch (persona.pitch, percent) moved this much a step: each a voice a little their own
 
 
@@ -110,6 +111,27 @@ def pool_for(persona: Persona) -> tuple[str, Accent | None, list[str]]:
     return lang, accent, list(voices_for(accent, persona.sex))
 
 
+def crew_pool(persona: Persona) -> tuple[list[str], int]:
+    """The crew's voices: their first pool (the copilot's pick is one of it, the cabin's and the ramp's first choice
+    too), then the controllers' others, for when the controllers have taken all of it; and how many are the first."""
+    accent = accent_for(persona.locale)
+    own = voices_for(accent, persona.sex, crew=True)
+    return [*own, *(v for v in voices_for(accent, persona.sex) if v not in own)], len(own)
+
+
+# Places (a centre's, a city's) espeak reads by English spelling, and how they're said. "ed-MON-ton" isn't Edmonton:
+# "it's pronounced ed-men-ten".
+PLACES = {
+    "Edmonton": "ˈɛdməntən", "Moncton": "mˈʌŋktən", "Kelowna": "kəlˈoʊnə", "Iqaluit": "ɪkˈæluːɪt", "Saguenay": "sˈæɡəneɪ",
+    "Reykjavik": "ɹˈeɪkjəvˌiːk", "Maastricht": "mˈɑːstɹɪkt", "Langen": "lˈɑːŋən", "Bremen": "bɹˈeɪmən", "Rhein": "ɹˈaɪn",
+    "Karlsruhe": "kˈɑːɹlzɹuːə", "Wien": "vˈiːn", "Warszawa": "vɑːɹʃˈɑːvə", "Beograd": "bˈeɪoʊɡɹˌɑːd", "Stavanger": "stəvˈæŋɚ",
+    "Dubai": "duːbˈaɪ", "Chennai": "tʃənˈaɪ", "Kolkata": "koʊlkˈɑːtə", "Fukuoka": "fˌuːkuːˈoʊkə", "Ho Chi Minh": "hˈoʊ tʃˈiː mˈɪn",
+    "Nadi": "nˈændi", "Ezeiza": "ɛzˈeɪzə", "Curitiba": "kˌʊɹɪtʃˈiːbə", "Recife": "ɹɛsˈiːfi", "Mazatlan": "mˌɑːzətlˈɑːn",
+    "Monterrey": "mˌɑːntəɹˈeɪ",
+}
+PLACE_NAMES = re.compile(r"\b(" + "|".join(PLACES) + r")\b")
+
+
 class KokoroVoices:
     id = "kokoro"
     name = "Kokoro"
@@ -123,6 +145,7 @@ class KokoroVoices:
         self.engine = engine
         self.casting = Casting()
         self._styles: dict[str, Any] = {}
+        self._read: dict[tuple[str, str], str] = {}  # a place (and the English) as espeak reads it: ``_places``
         self.load_s = 0.0
         self.error = ""
 
@@ -149,6 +172,9 @@ class KokoroVoices:
             options = ort.SessionOptions()
             if self.threads:
                 options.intra_op_num_threads = self.threads
+            # Its threads sleep between one step and the next instead of spinning: beside the sim, on the same cores, a
+            # line was made an eighth quicker, and the sim has the time they'd have burnt.
+            options.add_session_config_entry("session.intra_op.allow_spinning", "0")
             session = ort.InferenceSession(str(model_path(self.voices_dir, self.model)), options,
                                            providers=["CPUExecutionProvider"])
             self.engine = Kokoro.from_session(session, str(voices_path(self.voices_dir)))
@@ -161,15 +187,14 @@ class KokoroVoices:
     def style(self, voice: str) -> Any:
         """A voice's style vector (a blend's mixed from its two)."""
         if voice not in self._styles:
-            a, _, b = voice.partition("+")
-            style = self.engine.get_voice_style(a)
-            if b:
-                style = BLEND * style + (1 - BLEND) * self.engine.get_voice_style(b)
-            self._styles[voice] = style
+            self._styles[voice] = sum(share * self.engine.get_voice_style(name) for name, share in parts(voice))
         return self._styles[voice]
 
     def voice_for(self, persona: Persona) -> tuple[str, str]:
         lang, accent, pool = pool_for(persona)
+        if persona.crew:
+            pool, first = crew_pool(persona)
+            return lang, self.casting.cast(persona, pool, first)
         if persona.role == "chatter":
             # Another flight's pilot: from its accent's voices of either sex, so there's a free one before a
             # controller's is shared (a small accent's voices ran out, and Roma Radar spoke for KNE 660 too)
@@ -201,7 +226,20 @@ class KokoroVoices:
     def phonemes(self, text: str, persona: Persona) -> str:
         """The line's phonemes as the persona says them: its English, in its accent."""
         lang, accent, _ = pool_for(persona)
-        return accented(self.engine.tokenizer.phonemize(text, lang), accent)
+        return accented(self._places(text, self.engine.tokenizer.phonemize(text, lang), lang), accent)
+
+    def _places(self, text: str, phonemes: str, lang: str) -> str:
+        """The places its English reads wrong, as they're said (``PLACES``)."""
+        for place in PLACE_NAMES.findall(text):
+            if (key := (place, lang)) not in self._read:
+                self._read[key] = self.engine.tokenizer.phonemize(place, lang).strip()
+            right = PLACES[place]
+            if lang == "en-gb":
+                for us, gb in (("oʊ", "əʊ"), ("æ", "a"), ("ɚ", "ə"), ("ɑːɹ", "ɑː")):
+                    right = right.replace(us, gb)
+            if self._read[key]:
+                phonemes = phonemes.replace(self._read[key], right)
+        return phonemes
 
     def synthesize(self, text: str, persona: Persona) -> Speech:
         if persona.foreign and not self.foreign_voice(persona):
@@ -228,6 +266,6 @@ class KokoroVoices:
             audio, rate = self.engine.create(self.phonemes(text, persona), self.style(voice), speed=speed,
                                              is_phonemes=True)
         audio = np.asarray(audio, dtype=np.float32)
-        if shift != 1.0 and len(audio) > 1:
-            audio = np.interp(np.arange(0, len(audio) - 1, shift), np.arange(len(audio)), audio).astype(np.float32)
+        if shift != 1.0 and len(audio) > 1:  # (band-limited: straight lines between samples dulled the voice)
+            audio = resample(audio, rate, rate / shift)
         return Speech(audio, int(rate), (time.monotonic() - started) * 1000, "kokoro", voice)

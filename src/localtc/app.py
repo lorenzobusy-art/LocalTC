@@ -24,9 +24,11 @@ import msgspec
 
 from localtc.airports import AirportCache
 from localtc.bus import EventBus, Subscription, pump
-from localtc.config import AtcConfig, Config, ConfigError, FlightConfig, LlmConfig, data_dir
+from localtc.config import (AtcConfig, Config, ConfigError, FlightConfig, LlmConfig, data_dir, flown_network,
+                            static_traffic_only)
 from localtc.console import CONSOLE
 from localtc.gate_data import GateStore
+from localtc.own_radio import OwnRadio, inner
 from localtc.recorder import Recorder
 from localtc.recorder.format import AUDIO_DIR
 from localtc.replay import ReplaySource
@@ -150,7 +152,7 @@ async def language_model(cfg: Config, source: SimSource):
     llm = cfg.llm
     if llm.mode == "off" and not llm.phrasing:
         return None
-    if cfg.cloud.enabled and not (isinstance(source, ReplaySource) and llm.replay != "live"):
+    if cfg.cloud.enabled and not (isinstance(inner(source), ReplaySource) and llm.replay != "live"):
         return await cloud_model(cfg, source)
     if not llm.enabled:
         return None
@@ -164,31 +166,54 @@ def cloud_keys():
     return KeyStore(TokenStore())
 
 
-def cloud_routes(cfg: Config, keys: dict[str, str] | None = None):
-    from localtc.llm.cloud import custom_provider, routes
+def cloud_service_order(cfg: Config) -> list[str]:
+    from localtc.config import CHATGPT_SERVICE
+    from localtc.llm.cloud import CUSTOM
 
     c = cfg.cloud
-    return routes(c.order, cloud_keys().all() if keys is None else keys, c.models,
-                  custom=custom_provider(c.custom_url, c.custom_models, c.custom_name))
+    order = list(dict.fromkeys(c.order))
+    for provider in (CHATGPT_SERVICE, CUSTOM):
+        if provider not in order:
+            order.insert(0, provider)
+    return [provider for provider in order if provider not in c.disabled]
+
+
+def cloud_routes(cfg: Config, keys: dict[str, str] | None = None, *, subscription=None):
+    from localtc.config import CHATGPT_SERVICE
+    from localtc.llm.cloud import CUSTOM, custom_provider, routes
+
+    c = cfg.cloud
+    order = [pid for pid in cloud_service_order(cfg) if subscription is not None or pid != CHATGPT_SERVICE]
+    custom = custom_provider(c.custom_url, c.custom_models, c.custom_name) if CUSTOM in order else None
+    if keys is None:
+        keys = cloud_keys().all() if any(pid != CHATGPT_SERVICE and (pid != CUSTOM or custom) for pid in order) else {}
+    return routes(order, keys, c.models, custom=custom, subscription=subscription)
 
 
 async def cloud_model(cfg: Config, source: SimSource):
+    from localtc.config import CHATGPT_SERVICE
+    from localtc.llm.chatgpt_plan import ChatGPTBackend, Session, sign_in_problem, subscription_provider
     from localtc.llm.cloud import CloudBackend, discover
 
-    found = await asyncio.to_thread(lambda: discover(cloud_routes(cfg)))
     local = await local_model(cfg, source, behind_cloud=True) if cfg.cloud.local_fallback and cfg.llm.enabled else None
+    session = None
+    if CHATGPT_SERVICE in cloud_service_order(cfg):
+        try:
+            session = await asyncio.to_thread(Session)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+            log.warning("ChatGPT subscription unavailable: %s", sign_in_problem(exc))
+
+    subscription = subscription_provider(cfg.cloud.chatgpt_model) if session is not None else None
+    found = await asyncio.to_thread(lambda: discover(cloud_routes(cfg, subscription=subscription)))
     if not found:
-        log.warning("Cloud language models are on, but no service can be used (each needs a key in Settings > Cloud)%s",
-                    ": using the local model" if local is not None else "")
+        log.warning("Cloud language models are on, but no service is set up, so %s. A free Mistral key (Settings > Cloud, "
+                    "no card needed) turns them on.", "the model on this PC answers" if local is not None else
+                    "ATC and the copilot have the script's words only")
         return local
     services = list(dict.fromkeys(r.provider.name for r in found))
     log.info("Cloud language models: %s%s", ", ".join(services), ", then the local model" if local is not None else "")
-    if services == ["Pollinations"]:
-        # The one needing no key answers once every 45 s: about every other call fell to the local model (or to
-        # nothing), and the call waited for Pollinations first.
-        log.warning("The cloud has only Pollinations, which answers once every 45 seconds: most calls in a busy moment "
-                    "go to the %s. A free Mistral key (Settings > Cloud, no card needed) answers every call.",
-                    "local model instead, on this PC" if local is not None else "script instead", extra=CONSOLE)
+    if session is not None:
+        return ChatGPTBackend(session, cfg.cloud.chatgpt_atc_effort, fallback=local, routes=found)
     return CloudBackend(found, fallback=local)
 
 
@@ -226,6 +251,8 @@ def traffic_atc(engine) -> "AtcLink":
                 if "takeoff" not in c and engine.conditions.active("behind_landing", a.departure_runway) is not None:
                     continue  # lining up behind the landing traffic: that one's runway first (it was sent around for it)
                 return icao, a.departure_runway, "takeoff"
+        if (crossing := engine.crossing_now()) is not None:
+            return *crossing, "on"  # cleared across it and at its line: nobody rolls on it, as if they were on it
         return None
 
     def user_arrival() -> tuple[str, str] | None:
@@ -259,6 +286,9 @@ def traffic_atc(engine) -> "AtcLink":
     def managed(ids: set[int]) -> None:
         engine.managed_traffic = ids
 
+    def statics(ids: set[int]) -> None:
+        engine.static_traffic = ids
+
     def runway_in_use(icao: str) -> str | None:
         own = engine.state.aircraft
         end = engine.runway_in_use(icao, own) if own is not None else None
@@ -280,6 +310,9 @@ def traffic_atc(engine) -> "AtcLink":
 
     return AtcLink(user_runway=user_runway, reserved=reserved, say=say,
                    destination=lambda: engine.state.flight.destination or "", call=call, hears=hears, managed=managed,
+                   statics=statics, voices_behind=lambda: engine.voices_behind(),
+                   words_end=lambda callsign: engine.words_end(callsign.strip().upper(), engine.state.aircraft.t
+                                                               if engine.state.aircraft is not None else 0.0),
                    runway_in_use=runway_in_use, runway_for=runway_for, closed=closed,
                    runways_known=engine.runways_known,
                    user_callsign=lambda: str(engine.state.flight.callsign.ident) if engine.state.flight.callsign else "",
@@ -335,17 +368,22 @@ def start_traffic(cfg: Config, engine, source: SimSource, bus):
     from localtc.traffic.service import TrafficService
 
     t = cfg.traffic
-    settings = TrafficSettings(radius_nm=t.radius_nm, max_live=t.max_live, parked=t.parked, max_parked=t.max_parked,
+    settings = TrafficSettings(static_only=static_traffic_only(cfg), beside_network=bool(flown_network(cfg)),
+                               radius_nm=t.radius_nm, max_live=t.max_live, parked=t.parked, max_parked=t.max_parked,
                                parked_fill=t.parked_fill,
                                atc_control=t.atc_control and engine is not None, gates=t.gates, max_gates=t.max_gates,
-                               ground_vehicles=t.ground_vehicles, replay_departures=t.replay_departures,
+                               ground_vehicles=t.ground_vehicles, jetways=t.jetways,
+                               replay_departures=t.replay_departures,
                                live_delay_s=t.live_delay_s, yield_to_me=t.yield_to_me, standoff_s=t.standoff_s,
                                gap_m=t.gap_m)
     manager = TrafficManager(settings, traffic_atc(engine) if engine is not None else AtcLink(), seed=cfg.atc.seed)
     manager.replays.remember(data_dir() / "traffic" / "replayed_airports.json")
-    log.info("Traffic: LocalTC's own (live flights within %.0f nm, parked aircraft %s, ATC %s)",
-             t.radius_nm, "on" if t.parked else "off",
-             "on" if settings.atc_control else "off")
+    if settings.static_only:
+        log.info("Traffic: LocalTC's parked aircraft only, beside the network's")
+    else:
+        log.info("Traffic: LocalTC's own (live flights within %.0f nm, parked aircraft %s, ATC %s)",
+                 t.radius_nm, "on" if t.parked else "off",
+                 "on" if settings.atc_control else "off")
     service = TrafficService(manager, bus, source, book_path=data_dir() / "traffic" / "flights.json")
     if engine is not None:
         engine.route_of = service.book.route  # the other flights' routes: the levels they're given on the radio
@@ -358,15 +396,22 @@ def copilot_model(cfg: Config, backend):
     """The copilot's own language model. With the cloud on for it: a connection of its own to the same services (its
     rests and waits never hold up ATC's), the same local model behind it; with the cloud off for it: the local model
     only. Without the cloud, ATC's model."""
-    from localtc.llm.cloud import CloudBackend, Route
-
     if not getattr(backend, "rich", False):
         return backend
     local = backend.fallback
     if not cfg.cloud.copilot:
         return local
+    return crew_cloud_model(cfg, backend, fallback=local)
+
+
+def crew_cloud_model(cfg: Config, backend, fallback=None):
+    from localtc.llm.chatgpt_plan import ChatGPTBackend
+    from localtc.llm.cloud import CloudBackend, Route
+
     own = [Route(r.provider, r.model, r.key, json_mode=r.json_mode, dead=r.dead) for r in backend.routes]
-    return CloudBackend(own, fallback=local)
+    if isinstance(backend, ChatGPTBackend):
+        return ChatGPTBackend(backend.session, cfg.cloud.chatgpt_crew_effort, fallback=fallback, routes=own)
+    return CloudBackend(own, fallback=fallback)
 
 
 RAMP_STYLE = ("Ramp, catering, fuel and a GPU please. Pushback, nose left. Tail right. What's still outstanding? Cancel catering. "
@@ -444,9 +489,7 @@ def start_ground(cfg: Config, engine, source, bus, backend, get_cabin):
                     language=talked.code if talked is not None else "")
     model = None
     if g.llm != "scripted" and getattr(backend, "rich", False):  # a cloud model only: without one, the grammar
-        from localtc.llm.cloud import CloudBackend, Route
-
-        model = RampModel(CloudBackend([Route(r.provider, r.model, r.key, json_mode=r.json_mode, dead=r.dead) for r in backend.routes]),
+        model = RampModel(crew_cloud_model(cfg, backend),
                           g.llm, wait_s=cfg.cloud.timeout_s, language=talked.english if talked is not None else "")
     log.info("Ground crew: on %.3f, by %s, %s", RAMP_MHZ, adapter.name, "the cloud model too" if model else "the grammar", extra=CONSOLE)
     return GroundService(crew, adapter, bus, source, model=model, clock=source.clock.now, intercom=not cfg.crew.enabled)
@@ -458,17 +501,15 @@ COPILOT_RELAY = {"boarding_start": "Ramp's starting boarding.", "deboarding_star
 
 def cabin_model(cfg: Config, backend):
     """The cabin crew's language model: a connection of its own to the cloud services, or none (the script's words)."""
-    from localtc.llm.cloud import CloudBackend, Route
-
     if cfg.cabin.llm == "scripted" or not getattr(backend, "rich", False):
         return None
-    return CloudBackend([Route(r.provider, r.model, r.key, json_mode=r.json_mode, dead=r.dead) for r in backend.routes])
+    return crew_cloud_model(cfg, backend)
 
 
 async def local_model(cfg: Config, source: SimSource, *, behind_cloud: bool = False):
     llm = cfg.llm
     say = log.info if behind_cloud else log.warning  # behind the cloud, no Ollama is only no last resort
-    if isinstance(source, ReplaySource) and llm.replay != "live":
+    if isinstance(inner(source), ReplaySource) and llm.replay != "live":
         if llm.replay == "off":
             return None
         from localtc.atc_core.llm import RecordedBackend
@@ -616,6 +657,7 @@ def build_engine(cfg: Config, backend=None):  # noqa: C901
     """The ATC engine, with the language model when there is one."""
     from localtc.atc_core.engine import AtcEngine
     from localtc.atc_core.llm import LlmInterpreter, LlmPhraser
+    from localtc.llm.chatgpt_plan import ChatGPTBackend
 
     llm = cfg.llm
     interpreter = phraser = None
@@ -624,7 +666,7 @@ def build_engine(cfg: Config, backend=None):  # noqa: C901
     timeout_s = llm.timeout_s * slower
     budget_s = max(llm.budget_s, llm.timeout_s) * slower  # (a budget shorter than one call would cut every call short)
     if getattr(backend, "rich", False):  # the cloud: the call's time is shared out among its services
-        timeout_s = max(timeout_s, cfg.cloud.timeout_s)
+        timeout_s = max(timeout_s, 8.0 if isinstance(backend, ChatGPTBackend) else cfg.cloud.timeout_s)
         budget_s = max(budget_s, timeout_s)
     if backend is not None and llm.mode != "off":
         interpreter = LlmInterpreter(backend, mode=llm.mode, timeout_s=timeout_s,
@@ -633,7 +675,7 @@ def build_engine(cfg: Config, backend=None):  # noqa: C901
         phraser = LlmPhraser(backend, timeout_s=timeout_s, max_attempts=llm.max_attempts, budget_s=budget_s,
                              beyond_facts=llm.beyond_facts,
                              patience_s=llm.patience_s)
-    engine = AtcEngine(engine_config(cfg.flight, cfg.atc, own_traffic=cfg.traffic.enabled), interpreter=interpreter, phraser=phraser)
+    engine = AtcEngine(engine_config(cfg.flight, cfg.atc, own_traffic=cfg.traffic.enabled and not static_traffic_only(cfg)), interpreter=interpreter, phraser=phraser)
     from localtc.languages import radio_language
 
     engine.cfg.radio_language = radio_language(cfg)  # called in your language, ATC answers in it
@@ -703,6 +745,9 @@ async def run_session(
     """
     record = cfg.recorder.enabled if record is None else record
     source = make_source(cfg)
+    if cfg.atc.own_radio:
+        source = OwnRadio(source)  # LocalTC's radio as COM1; the aircraft's two left to VATSIM's or IVAO's client
+        log.info("LocalTC's own radio: on (the aircraft's COM1 and COM2 are left alone)", extra=CONSOLE)
     session = await source.start()
     log.info("Source ready: %s %s %s", session.source_kind, session.sim_product, session.sim_version)
 
@@ -731,8 +776,8 @@ async def run_session(
                 compress=cfg.recorder.compress,
             )
             await recorder.start()
-            if isinstance(source, ReplaySource):
-                _copy_audio(source, recorder)
+            if isinstance(inner(source), ReplaySource):
+                _copy_audio(inner(source), recorder)
             consumers.append(asyncio.create_task(recorder.consume(bus.subscribe())))
         if on_event is not None:
             consumers.append(asyncio.create_task(_dispatch(bus.subscribe(), on_event)))
@@ -842,8 +887,11 @@ async def run_session(
                 from localtc.crew.personalities import get as copilot_personality
 
                 crew_backend = copilot_model(cfg, backend)
+                from localtc.llm.chatgpt_plan import ChatGPTBackend
+
                 on_cpu = not getattr(crew_backend, "rich", False) and getattr(crew_backend, "cpu_only", False) is True
                 crew_wait = max(cfg.crew.timeout_s * (2.0 if on_cpu else 1.0),
+                                12.0 if isinstance(crew_backend, ChatGPTBackend) else
                                 cfg.cloud.timeout_s if getattr(crew_backend, "rich", False) else 0.0)
                 crew_model = (CrewModel(crew_backend, mode="off" if cfg.crew.llm == "off" else cfg.crew.mode,
                                         timeout_s=crew_wait,
@@ -889,6 +937,11 @@ async def run_session(
         speaker = await start_tts(cfg, bus) if cfg.tts.enabled and cfg.atc.enabled else None
         if speaker is not None:
             consumers.append(asyncio.create_task(speaker.service.run()))
+            # (The voices take as long to make as to say with the sim on every core: what's known early is made early)
+            engine.voices_behind = speaker.service.behind
+            engine.said_ahead = speaker.service.ahead
+            engine.copilot_ahead = lambda text: speaker.service.ahead(
+                Transcript(t=0.0, text=text, source="copilot", language=getattr(engine, "radio_language", "")))
         voice = None
         if cfg.voice.enabled:
             voice = await start_voice(cfg, bus, source, recorder, engine if cfg.atc.enabled else None, speaker=speaker)
@@ -906,6 +959,11 @@ async def run_session(
         if cfg.atc.enabled and cfg.session.auto_stop_at_gate and (session.source_kind == "live" or cfg.session.auto_stop_in_replay):
             arrived = asyncio.Event()
             consumers.append(asyncio.create_task(_stop_at_gate(bus.subscribe(FlightArrived, AircraftSystems, AircraftVars, ChecklistState), arrived, cfg.session.auto_stop_delay_s)))
+        if cfg.atc.enabled and isinstance(source, OwnRadio):
+            from localtc.own_radio import follow_handoffs
+            from localtc.sim_api import ReadbackEvaluated
+
+            consumers.append(asyncio.create_task(follow_handoffs(source, engine, atc_service, bus.subscribe(ReadbackEvaluated))))
         pump_task = asyncio.create_task(pump(source, bus))
         if on_ready is not None:
             on_ready(LiveSession(cfg=cfg, bus=bus, source=source, session=session, engine=engine, atc=atc_service,
@@ -1104,7 +1162,7 @@ class LiveSession:
         apply_plan(plan, flight)
         self.cfg.flight = flight
         if self.engine is not None:
-            self.engine.file_plan(engine_config(flight, self.cfg.atc, own_traffic=self.cfg.traffic.enabled))
+            self.engine.file_plan(engine_config(flight, self.cfg.atc, own_traffic=self.cfg.traffic.enabled and not static_traffic_only(self.cfg)))
         if self.crew is not None:
             self.crew.file_plan(flight.perf, flight.plan_source, flight.alternate)
         self.note(f"Flight plan filed: {plan.summary()}")
@@ -1473,7 +1531,8 @@ async def warm_whisper(transcriber, wait_s: float | None = None) -> float:
                 seconds = (step or transcriber.warm_up)()
                 result = lambda: done.done() or done.set_result(seconds)  # noqa: E731
             except BaseException as exc:  # noqa: BLE001 - handed to the flight's start
-                result = lambda: done.done() or done.set_exception(exc)  # noqa: E731
+                failed = exc  # (``exc`` is gone by the time it's called: the flight waited for words that never came)
+                result = lambda: done.done() or done.set_exception(failed)  # noqa: E731
             try:
                 loop.call_soon_threadsafe(result)
             except RuntimeError:

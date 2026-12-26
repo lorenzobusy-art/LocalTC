@@ -128,6 +128,13 @@ def shift_key(station: str, shift: int = 0) -> str:
     return f"{station} #{shift}" if shift else station
 
 
+def controller_key(station: str, frequency_mhz: float = 0.0, shift: int = 0) -> str:
+    """The voice of the controller on ``station``'s ``frequency_mhz``: each sector of a centre and each frequency of an
+    approach or a ground a person of their own, as in the real thing (one Denver Center voice from Utah to Kansas
+    wasn't); whoever is on shift there."""
+    return shift_key(f"{station} {frequency_mhz:.3f}" if frequency_mhz else station, shift)
+
+
 def speaker_for(key: str, count: int, speakers: tuple[int, ...] = SPEAKERS) -> int | None:
     """A stable speaker for a station ("Phoenix Tower") or role; None for a single-speaker voice."""
     if count <= 1:
@@ -151,7 +158,7 @@ class Delivery:
 
 DELIVERY: dict[str, Delivery] = {
     "clearance": Delivery(0.98, 0.62, 0.75),  # a long clearance, read steadily
-    "ground": Delivery(1.0, 0.72, 0.9),  # conversational
+    "ground": Delivery(0.95, 0.72, 0.9),  # conversational
     "tower": Delivery(1.08, 0.6, 0.6),  # quick and clipped: a busy runway
     "departure": Delivery(1.04, 0.64, 0.7),
     "approach": Delivery(1.02, 0.64, 0.72),
@@ -166,6 +173,15 @@ DELIVERY: dict[str, Delivery] = {
 KIND_DELIVERY = {"calm": (0.96, 0.0), "formal": (0.98, -0.05), "friendly": (1.0, 0.05), "strict": (1.03, -0.03),
                  "hurried": (1.08, 0.0), "dry": (1.01, -0.06), "conversational": (0.97, 0.06)}
 BUSY_PACE = 1.04  # a busy frequency: a little quicker still
+
+
+LONG_WORDS, LONG_PACE = 16, 0.84  # this many words to write down and read back: said this much slower
+
+
+def unhurried(text: str) -> float:
+    """The pace of one call to the pilot, times the controller's own: a taxi route or a clearance is said to be written
+    down (Dubai's ground read eight taxiways at 245 words a minute), "contact tower" isn't."""
+    return LONG_PACE if len(text.split()) >= LONG_WORDS else 1.0
 
 
 def delivery_for(key: str, kind: str) -> Delivery:

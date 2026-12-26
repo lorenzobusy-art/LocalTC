@@ -7,6 +7,7 @@ Scottish handing the flight back and forth, an A321 the sim put on the final aft
 crossed on the way in with no hold short, and a gate taken on arrival.
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -30,8 +31,9 @@ def replay() -> list[str]:
 
     cfg = with_recorded(load_config(), Recording(FLIGHT).header.config)
     scenario = Scenario(scenario=ScenarioMeta(recording=str(FLIGHT)), flight=cfg.flight, atc=cfg.atc)
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(engine, "DESCENT_LEAD_MIN", 5.0)
+    with pytest.MonkeyPatch.context() as patch:
+        # Cleared down when it was on the day: two minutes later the runway in use is the other one (the pilot landed 27L)
+        patch.setattr("localtc.atc_core.engine.DESCENT_LEAD_MIN", 6.0)
         return run(scenario, FLIGHT, recording=FLIGHT, recorded_pilot=True, copilot="full").lines
 
 
@@ -136,7 +138,7 @@ def test_the_taxi_in_is_to_a_stand_the_a350_fits(replay):
     """Gate 403 (a 26 m stand) was given to this A350-1000 (65 m across): a stand its wings fit instead. (Gate 403
     was across 09R: the hold short and the crossing timed as the runway is reached are kept by the KLAX tests' and
     test_taxi_route's crossings.)"""
-    taxi_in = next(line for line in replay if "ATC       Heathrow Ground" in line and "taxi to" in line)
+    taxi_in = next(line for line in replay if "ATC       Heathrow Ground" in line and re.search(r"taxi (?:to|via)", line))
     assert "Gate 403" not in taxi_in and "Gate 534" in taxi_in, taxi_in
     assert "hold short" not in taxi_in  # T5's stands: on this side of 27L, nothing to cross
 

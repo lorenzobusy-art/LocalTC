@@ -61,7 +61,10 @@ def run_app(*, config_path: str | None = None, port: int | None = None, browser:
                 from localtc import simpkg
 
                 if controller.cfg.ui.sim_panel:  # its button on the sim's toolbar (from the sim's next start)
-                    await asyncio.to_thread(simpkg.install_panel)
+                    # (An update waits for a start with the sim closed: it has the panel's files loaded)
+                    from localtc.app import msfs_running
+
+                    await asyncio.to_thread(simpkg.install_panel, sim_running=await asyncio.to_thread(msfs_running))
             except OSError as exc:
                 log.warning("The sim's LocalTC panel has no port %d (%s): it shows nothing", controller.cfg.ui.panel_port, exc)
                 panel = None
@@ -170,13 +173,14 @@ def _open_window(url: str, *, on_top: bool = False) -> bool:
                                        background_color="#1b1e22", on_top=on_top)
         window.events.shown += lambda: _set_icon(window)
         # The views popped out of it close with it: LocalTC ends when its own window does, not when the last is closed.
-        def close_others() -> None:  # (returning nothing: a list back made pywebview log "unhashable type: 'list'")
+
+        def close_popouts() -> None:  # (a list handed back was "unhashable" to pywebview, an error at every close)
             for w in list(webview.windows):
                 if w is not window:
                     w.destroy()
 
-        window.events.closed += close_others
-        webview.start(icon=str(ICON))
+        window.events.closed += close_popouts
+        webview.start(icon=str(ICON if sys.platform == "win32" else ICON.with_suffix(".png")))
         return True
     except Exception as exc:  # no WebView2 runtime, no GUI
         log.warning("No app window (%s): opening LocalTC in the browser", exc)

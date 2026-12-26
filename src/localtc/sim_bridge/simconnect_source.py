@@ -8,6 +8,7 @@ thread reconnects with back-off and reports ``ConnectionStatus`` events.
 
 import asyncio
 import logging
+import math
 import queue
 import re
 import struct
@@ -51,6 +52,8 @@ from localtc.sim_api import (
     RemoveAiAircraft,
     EnumerateModels,
     AiObjectAssigned,
+    AiGround,
+    AiParkedBySim,
     ModelList,
     TrafficIdentity,
     TrafficDetails,
@@ -114,8 +117,15 @@ REQ_TRAFFIC_IDENT, REQ_TRAFFIC_LIVERY, REQ_MODELS, REQ_AI_REMOVE = 9, 10, 11, 12
 DEF_TRAFFIC_IDENT, DEF_TRAFFIC_LIVERY = 12, 13
 DEF_AI_MOVE, DEF_AI_GROUND, REQ_AI_GROUND = 14, 15, 15  # LocalTC's traffic: moved, and the ground under it
 DEF_TRAFFIC_FLIGHT, REQ_TRAFFIC_FLIGHT = 16, 16  # what the sim's AI says of each aircraft (TrafficDetails)
+REQ_AI_STAND = 17  # where the sim's ATC parked one of LocalTC's (read through DEF_AI_MOVE)
 TRAFFIC_FLIGHT_EVERY_S = 5.0
-AI_GROUND_EVERY_S = 1.0
+AI_GROUND_EVERY_S = 0.5  # the ground under each of them taxiing, asked this often
+AI_GROUND_FAR_S, AI_GROUND_NEAR_NM = 2.0, 1.5  # ... further off than this: seldom
+AI_GROUND_HIGH_S = 10.0  # ... and under one coming down, still high up
+AI_ROLL_KT = 40.0  # this fast on the ground: landing or taking off, the ground under it told to the traffic too
+AI_GROUND_TRUE_NM = 0.5  # asked with the user this near: the ground as it's seen, not asked again
+AI_REST_FT = (1.0, 60.0)  # a model's height on its wheels, read as the sim made it: believed in this range
+AI_REST_WAIT_S = 3.0  # ... waited for this long at most before it's moved
 # Its nose wheel turned as it steers (-16383 left to 16383 right, full lock at STEER_LOCK_DEG): the sim's own steering,
 # and the rudder pedals a little with it. ("Does the traffic's nose gear not turn?")
 AI_STEER_EVENTS = (("AXIS_STEERING_SET", 1.0), ("AXIS_RUDDER_SET", 0.3))
@@ -365,7 +375,16 @@ class SimConnectSource:
         self._ai_tracks: dict[int, Track] = {}  # LocalTC's traffic, as it's being moved (AiTrack)
         self._ai_engines: dict[int, bool] = {}  # their engines as last started or shut down
         self._ai_spawned: dict[int, SpawnAiAircraft] = {}  # made, not there yet: held where it was made once it is
-        self._ai_ground_next = 0.0
+        # How high each model sits on its wheels (its altitude above the ground, as the sim made it on the ground), by
+        # its title: the ground plus this is where it's shown, not the ground plus its centre of gravity's height (an
+        # FSLTL 737 sat 8 ft into the ground at Madrid, an A20N floated 35 ft over it: "that 737 is below the ground")
+        self._ai_rest: dict[str, float] = {}
+        self._ai_titles: dict[int, str] = {}
+        self._ai_rest_wait: dict[int, float] = {}  # made on the ground, its height there being read: not moved yet
+        self._ai_physics_off: dict[int, bool] = {}  # LocalTC's traffic: whether the sim's own physics is off for it
+        self._ai_atc: dict[int, SpawnAiAircraft] = {}  # asked of the sim's ATC to park (parked_atc), not there yet
+        self._ai_stands: dict[int, int] = {}  # ... there: object id -> request id, its stand to be read
+        self._ai_stand_asks: list[int] = []  # ... object ids whose place is to be asked for
         self._marks: dict[str, int] = {}  # the taxi guidance's objects: key -> object id
         self._marks_made: dict[int, str] = {}  # ... asked for, not there yet: request id -> key
         self._marks_wanted: set[str] = set()
@@ -374,7 +393,7 @@ class SimConnectSource:
                            ("PLANE PITCH DEGREES", "degrees"), ("PLANE BANK DEGREES", "degrees"),
                            ("PLANE HEADING DEGREES TRUE", "degrees")):
             dll.add_to_data_definition(handle, DEF_AI_MOVE, name, unit, defs.F64)
-        for name in ("GROUND ALTITUDE", "STATIC CG TO GROUND"):
+        for name in ("GROUND ALTITUDE", "STATIC CG TO GROUND", "PLANE ALTITUDE"):
             dll.add_to_data_definition(handle, DEF_AI_GROUND, name, "feet", defs.F64)
         for define_id, datums in ((DEF_OWNSHIP, defs.OWNSHIP), (DEF_IDENTITY, defs.IDENTITY), (DEF_TRAFFIC, defs.TRAFFIC),
                                   (DEF_AIRCRAFT, defs.AIRCRAFT), (DEF_AIRCRAFT_EXTRA, defs.AIRCRAFT_EXTRA),
@@ -510,6 +529,7 @@ class SimConnectSource:
                 self._run_commands(dll, handle)
                 self._work_hands(dll, handle)
                 self._move_ai(dll, handle)
+                self._ask_stands(dll, handle)
                 self._nudge(dll, handle)
                 if self._nearest_to_fetch:
                     self._request_airport(dll, handle, self._nearest_to_fetch)
@@ -600,13 +620,22 @@ class SimConnectSource:
             else:  # gone by the time the sim made it (passed, a new route): taken away again
                 self._commands.put(RemoveAiAircraft(object_id=msg.object_id))
         elif isinstance(msg, AssignedObject):
+            if self._ai_atc.pop(msg.request_id, None) is not None:
+                self._ai_stands[msg.object_id] = msg.request_id  # where the sim put it: asked next, then said
+                self._ai_stand_asks.append(msg.object_id)
             if (spawned := self._ai_spawned.pop(msg.request_id, None)) is not None:
+                self._ai_titles[msg.object_id] = spawned.title
+                if spawned.on_ground and spawned.title not in self._ai_rest:
+                    self._ai_rest_wait[msg.object_id] = time.monotonic()
                 # Held where it was made, carried on at its speed, the moment it's there: left to the sim until the
                 # traffic's own word came, it flew off on its own, then slid back.
                 self._commands.put(AiTrack(object_id=msg.object_id, lat=spawned.lat, lon=spawned.lon,
                                            alt_ft=spawned.alt_ft, hdg=spawned.heading, gs_kt=spawned.airspeed_kt,
                                            on_ground=spawned.on_ground, pitch=0.0 if spawned.on_ground else 2.5))
             self._emit(AiObjectAssigned(t=t, request_id=msg.request_id, object_id=msg.object_id))
+            if spawned is not None and spawned.airport:  # (MSFS 2020: "parked" where it was meant, no jetway)
+                self._emit(AiParkedBySim(t=t, request_id=msg.request_id, object_id=msg.object_id, lat=spawned.lat,
+                                         lon=spawned.lon, hdg=spawned.heading, by_sim=False))
         elif isinstance(msg, ModelLivery) and msg.request_id == REQ_MODELS:
             self._models += list(msg.models)
             if msg.entry + 1 >= msg.out_of:
@@ -656,6 +685,12 @@ class SimConnectSource:
             elif isinstance(command, SetAiVar):
                 self._set_ai_var(dll, handle, command)
             elif isinstance(command, SpawnAiAircraft):
+                if command.kind == "parked_atc" and (self._sim_major < MSFS_2024 or not command.airport):
+                    command = replace(command, kind="parked")  # (MSFS 2020: placed where it was meant to be)
+                elif command.kind == "parked_atc":
+                    self._ai_atc[command.request_id] = command
+                    if len(self._ai_atc) > 200:
+                        self._ai_atc.pop(next(iter(self._ai_atc)))
                 if command.kind == "parked":
                     self._ai_spawned[command.request_id] = command
                     if len(self._ai_spawned) > 200:  # never answered: forgotten
@@ -666,7 +701,7 @@ class SimConnectSource:
                                   flight_number=command.flight_number, lat=command.lat, lon=command.lon,
                                   alt_ft=command.alt_ft, heading=command.heading, on_ground=command.on_ground,
                                   airspeed_kt=command.airspeed_kt, plan=command.plan, plan_position=command.plan_position,
-                                  **extra)
+                                  airport=command.airport, **extra)
                 except (SimConnectError, AttributeError) as exc:
                     log.warning("Traffic control couldn't create %s: %s", command.tail or command.title, exc)
             elif isinstance(command, SpawnVehicle):
@@ -681,7 +716,10 @@ class SimConnectSource:
                 self._light_ai(dll, handle, command)
             elif isinstance(command, RemoveAiAircraft):
                 self._ai_tracks.pop(command.object_id, None)
+                self._ai_physics_off.pop(command.object_id, None)
                 self._ai_engines.pop(command.object_id, None)
+                self._ai_titles.pop(command.object_id, None)
+                self._ai_rest_wait.pop(command.object_id, None)
                 try:
                     dll.ai_remove(handle, command.object_id, REQ_AI_REMOVE)
                 except (SimConnectError, AttributeError) as exc:
@@ -794,7 +832,7 @@ class SimConnectSource:
             log.warning("Copilot couldn't set %s: %s", command.name, exc)
 
     def _start_knob(self, dll: SimConnectApi, handle: int, command: TurnKnob) -> bool:
-        if not command.event and command.name.upper() not in self._input_events:
+        if not command.event and not command.counter and command.name.upper() not in self._input_events:
             log.warning("Copilot: this aircraft has no input event %s (its list is in the log)", command.name)
             return False
         try:
@@ -803,7 +841,7 @@ class SimConnectSource:
             log.warning("Copilot can't read %s to turn %s: %s", command.var, command.name, exc)
             return False
         turn = KnobTurn(command.name.upper(), command.target, command.step, command.wrap, learn=command.learn,
-                        div=command.div, mod=command.mod, burst=command.burst, flippable=bool(command.event))
+                        bulk=command.counter, div=command.div, mod=command.mod, burst=command.burst, flippable=bool(command.event))
         self._hand = (turn, define_id, command)
         log.info("Copilot: turning %s to %s", command.name, command.target)
         return True
@@ -852,7 +890,9 @@ class SimConnectSource:
             what = turn.due(now)
             if what == "step":
                 step = turn.pending.pop()
-                if command.event:
+                if command.counter:
+                    self._start_nudge(dll, handle, NudgeVar(name=command.name, deltas=(step,)))
+                elif command.event:
                     up, down = (command.down, command.up) if turn.flip else (command.up, command.down)
                     self._click(dll, handle, command.event, up if step > 0 else down)
                 else:
@@ -864,12 +904,21 @@ class SimConnectSource:
             log.warning("Copilot couldn't work %s: %s", getattr(self._hand[2], "name", "a control"), exc)
             self._hand = None
 
+    def _ask_stands(self, dll: SimConnectApi, handle: int) -> None:
+        """Where the sim's ATC parked LocalTC's (parked_atc), asked as soon as each is made."""
+        while self._ai_stand_asks:
+            oid = self._ai_stand_asks.pop()
+            try:
+                dll.request_data_on_sim_object(handle, REQ_AI_STAND, DEF_AI_MOVE, oid, Period.ONCE)
+            except SimConnectError as exc:
+                log.info("Traffic: couldn't ask where object %d was parked: %s", oid, exc)
+
     def _track_ai(self, dll: SimConnectApi, handle: int, c: AiTrack) -> None:
         """One of LocalTC's aircraft's new state: frozen against the sim's own physics the first time, then carried
         on from here (motion.py)."""
         now = time.monotonic()
         new = Track(c.object_id, c.lat, c.lon, c.alt_ft, c.hdg, c.gs_kt, c.vs_fpm, c.turn_dps, c.on_ground, c.pitch,
-                    c.bank, now, c.blend_s)
+                    c.bank, now, c.blend_s, sunk_ft=c.sunk_ft)
         track = self._ai_tracks.get(c.object_id)
         if track is None:
             self._ai_tracks[c.object_id] = track = new
@@ -879,7 +928,7 @@ class SimConnectSource:
                     dll.transmit_client_event(handle, c.object_id, self._event_id(dll, handle, name), 1,
                                               GROUP_PRIORITY_HIGHEST, EVENT_FLAG_GROUPID_IS_PRIORITY)
                 track.frozen = True
-                if c.on_ground:
+                if c.on_ground:  # (its physics still on: its height on its wheels is read as the sim made it)
                     dll.request_data_on_sim_object(handle, REQ_AI_GROUND, DEF_AI_GROUND, c.object_id, Period.ONCE)
             except SimConnectError as exc:
                 log.info("Traffic: couldn't take hold of object %d: %s", c.object_id, exc)
@@ -891,6 +940,13 @@ class SimConnectSource:
                     dll.request_data_on_sim_object(handle, REQ_AI_GROUND, DEF_AI_GROUND, c.object_id, Period.ONCE)
                 except SimConnectError:
                     pass
+        if self._ai_physics_off.get(c.object_id) != c.on_ground:
+            # On the ground the sim's own physics is switched off for it: between two of LocalTC's writes its gear
+            # sprang it up and down a foot (a 767 read 24.0 and 25.1 ft by turns, twenty times a second: "the takeoff
+            # roll doesn't stick to the ground, the plane becomes shaky"); in the air, back on
+            self._ai_physics_off[c.object_id] = c.on_ground
+            self._set_ai_var(dll, handle, SetAiVar(object_id=c.object_id, name="SIM DISABLED", unit="Bool",
+                                                    value=float(c.on_ground)))
         self._steer_ai(dll, handle, track, c.steer_deg if c.on_ground else 0.0)
 
     def _steer_ai(self, dll: SimConnectApi, handle: int, track: Track, steer_deg: float) -> None:
@@ -933,23 +989,57 @@ class SimConnectSource:
         if not self._ai_tracks:
             return
         now = time.monotonic()
-        ask_ground = now >= self._ai_ground_next
-        if ask_ground:
-            self._ai_ground_next = now + AI_GROUND_EVERY_S
         for oid, track in list(self._ai_tracks.items()):
             if now < track.next_write:
                 continue
+            if (made := self._ai_rest_wait.get(oid)) is not None:
+                if now - made < AI_REST_WAIT_S:
+                    continue  # (left as the sim made it, on its wheels, until its height there is read)
+                self._ai_rest_wait.pop(oid, None)
             lat, lon, alt, hdg, pitch, bank = track.at(now)
             track.next_write = now + track.interval(self._position, lat, lon)
             try:
                 # The sim's pitch and bank are the other way round: nose up and a right bank are negative (a KLM
                 # climbing out with its nose to the ground).
                 dll.set_data_on_sim_object(handle, DEF_AI_MOVE, oid, struct.pack("<6d", lat, lon, alt, -pitch, -bank, hdg))
-                if ask_ground and track.on_ground and (track.gs_kt > 1.0 or track.ground_ft is None):
+                if track.on_ground and not track.sunk_ft and now >= track.ground_next:
+                    self._ask_ground(dll, handle, track, lat, lon, now)
+                elif not track.on_ground and track.vs_fpm < -200 and now >= track.ground_next:
+                    # Coming down: what it will land on, asked more often the lower it is (its physics is on in the air)
+                    height = alt - track.ground_ft if track.ground_ft is not None else 0.0
+                    track.ground_next = now + (AI_GROUND_EVERY_S if height < 400 else 1.0 if height < 1500 else AI_GROUND_HIGH_S)
                     dll.request_data_on_sim_object(handle, REQ_AI_GROUND, DEF_AI_GROUND, oid, Period.ONCE)
             except SimConnectError as exc:
                 log.info("Traffic: object %d can't be moved (%s): let go", oid, exc)
                 self._ai_tracks.pop(oid, None)
+
+    def _ask_ground(self, dll: SimConnectApi, handle: int, track: Track, lat: float, lon: float, now: float) -> None:
+        """The ground under one of them, where it is now. With its physics off (SIM DISABLED) the sim never works that
+        out again: GROUND ALTITUDE stayed what it was where the physics went off, so one that taxied down a slope
+        sank into it or floated over it (Madrid: 5 km at 1,970 ft while the ground rose 36). Physics on, the question
+        and physics off, sent together, get the ground here and leave no frame for its gear to spring it up (measured
+        in the sim: not a hundredth of a foot). One standing is asked once where it stopped, and again as the user
+        comes nearer: far off the sim's ground is a coarse mesh (an A320 that parked at Hong Kong with the user twelve
+        miles out stood 67 ft up over its stand, Lantau's hills in it, until they taxied past)."""
+        moving = abs(track.gs_kt) > 1.0
+        away = facilities.haversine_nm(*self._position, lat, lon) if self._position is not None else 0.0
+        nearer = track.ground_asked_nm > AI_GROUND_TRUE_NM and away < track.ground_asked_nm * 0.6
+        if not moving and not nearer and track.ground_ft is not None and track.ground_at is not None \
+                and math.hypot((lat - track.ground_at[0]) * 111_320.0,
+                               (lon - track.ground_at[1]) * 111_320.0 * math.cos(math.radians(lat))) < 2.0:
+            track.ground_next = now + AI_GROUND_EVERY_S
+            return
+        off = self._ai_physics_off.get(track.object_id, False) and track.object_id not in self._ai_rest_wait
+        if off:
+            self._set_ai_var(dll, handle, SetAiVar(object_id=track.object_id, name="SIM DISABLED", unit="Bool", value=0.0))
+        try:
+            dll.request_data_on_sim_object(handle, REQ_AI_GROUND, DEF_AI_GROUND, track.object_id, Period.ONCE)
+        finally:
+            if off:
+                self._set_ai_var(dll, handle, SetAiVar(object_id=track.object_id, name="SIM DISABLED", unit="Bool", value=1.0))
+        track.ground_at, track.ground_asked_nm = (lat, lon), away
+        near = self._position is None or facilities.haversine_nm(*self._position, lat, lon) <= AI_GROUND_NEAR_NM
+        track.ground_next = now + (AI_GROUND_EVERY_S if near else AI_GROUND_FAR_S)
 
     def _watch_vars(self, dll: SimConnectApi, handle: int, names: tuple[str, ...]) -> None:
         """The profile's variables read every second from now (a new definition: they can't be taken out of one)."""
@@ -1196,10 +1286,25 @@ class SimConnectSource:
                 hand[0].on_value(struct.unpack_from("<d", msg.payload)[0], time.monotonic())
                 if hand[0].done:
                     log.info("Copilot: %s turned to %g", hand[0].name, struct.unpack_from("<d", msg.payload)[0])
-        elif msg.request_id == REQ_AI_GROUND and msg.define_id == DEF_AI_GROUND and len(msg.payload) >= 16:
+        elif msg.request_id == REQ_AI_STAND and len(msg.payload) >= 48:
+            if (request_id := self._ai_stands.pop(msg.object_id, None)) is not None:
+                lat, lon, _alt, _pitch, _bank, hdg = struct.unpack_from("<6d", msg.payload)
+                self._emit(AiParkedBySim(t=t, request_id=request_id, object_id=msg.object_id, lat=lat, lon=lon, hdg=hdg))
+        elif msg.request_id == REQ_AI_GROUND and msg.define_id == DEF_AI_GROUND and len(msg.payload) >= 24:
             if (track := self._ai_tracks.get(msg.object_id)) is not None:
-                ground, cg = struct.unpack_from("<2d", msg.payload)
-                track.ground_ft = ground + cg
+                ground, cg, alt = struct.unpack_from("<3d", msg.payload)
+                title = self._ai_titles.get(msg.object_id, "")
+                if self._ai_rest_wait.pop(msg.object_id, None) is not None and title and title not in self._ai_rest:
+                    rest = alt - ground
+                    if AI_REST_FT[0] <= rest <= AI_REST_FT[1]:
+                        self._ai_rest[title] = rest
+                        if abs(rest - cg) > 3.0:
+                            log.info("Traffic: %s sits %.1f ft up on its wheels (its centre of gravity says %.1f)",
+                                     title, rest, cg)
+                rest = self._ai_rest.get(title, cg)
+                track.ground_ft = ground + rest
+                if not track.sunk_ft and (not track.on_ground or abs(track.gs_kt) >= AI_ROLL_KT):
+                    self._emit(AiGround(t=t, object_id=msg.object_id, ground_ft=ground, rest_ft=rest))
         elif msg.request_id == REQ_WATCH and self._watch:
             n = min(len(self._watch), len(msg.payload) // 8)
             values = struct.unpack_from(f"<{n}d", msg.payload)

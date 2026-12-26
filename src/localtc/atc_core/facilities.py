@@ -1,7 +1,9 @@
 """ATC facilities (controllers) for a flight: who works which frequency, and what they're called on the radio."""
 
 import re
+import unicodedata
 import zlib
+from collections import Counter
 from dataclasses import dataclass, replace
 
 from localtc.atc_core.phraseology import speech
@@ -21,6 +23,9 @@ NOISE_WORDS = {
 # A ground frequency that's the apron's (or a ramp's): its own controller for the push and the start, then over to ground
 # for the taxi ("Incheon Apron", "Frankfurt Apron"). The US's ramp towers are the airlines' own, named "Ramp".
 APRON_WORDS = {"APRON": "Apron", "APN": "Apron", "RAMP": "Ramp"}
+# A frequency listed with ground's that's nobody's the flight talks to: who moves the towed aircraft about ("APRON TOW
+# COORDINATOR" at Toronto, which had the pilot "contact Tow Coordinator when ready") and the slots' ("A-CDM COORDINATOR").
+NOT_ATC = re.compile(r"\bTOW\b|\bTOWING\b|\bCDM\b|\bCOORDINAT", re.IGNORECASE)
 # Clearance delivery as each region calls it: "Boston Clearance" in the Americas' north, "Incheon Delivery" elsewhere.
 CLEARANCE_NAMED = ("K", "C", "P")
 # ... and the US's territories in the Caribbean, worked by the FAA: Puerto Rico (TJ) and the Virgin Islands (TI). San
@@ -112,6 +117,8 @@ def _named_first(freqs: list[Frequency], airport: Airport) -> list[Frequency]:
     """The airport's own frequencies first: named after it, not a sector of it ("DUBAI" before "AIR NORTH", the
     tower's north position) nor a neighbour's listed with it ("DUBAI ARRIVALS" before "MINHAD", the air base's)."""
     own = {w for w in re.split(r"[-/(]", airport.name.upper())[0].split() if w not in NOISE_WORDS}
+    if place := tower_place(airport):  # (Kingsford Smith's tower is Sydney: "SYDNEY" before "WALTON", the list's first)
+        own.add(place.split()[0].upper())
 
     def rank(f: Frequency) -> tuple[bool, bool]:
         words = set(re.split(r"[-/(]", f.name.upper())[0].split())
@@ -138,12 +145,51 @@ def for_runway(freqs: list[Frequency], runway: str | None) -> list[Frequency]:
     return sorted(freqs, key=lambda f: -works(f))
 
 
+def tower_place(airport: Airport) -> str:
+    """What the airport's tower is called, without the "Tower": "Sydney" at Kingsford Smith; "" where the frequencies
+    don't say (no tower, or named only "TOWER")."""
+    named = Counter()
+    for f in airport.frequencies:
+        if f.kind == "tower":
+            words = [w for w in re.split(r"[-/(]", f.name.upper())[0].split()
+                     if w not in NOISE_WORDS and w not in SECTOR_WORDS and w != airport.icao.upper()]
+            if words:
+                named[" ".join(words)] += 1
+    if not named:
+        return ""
+    most = max(named.values())
+    first = next(n for n in named if named[n] == most)
+    return " ".join(w.capitalize() for w in _unabbreviate(first.split(), airport))
+
+
+def known_as(airport: Airport, name: str) -> str:
+    """``name`` (the airport's own), or the place its tower is named after where the two share no word: a flight is
+    cleared to Sydney, not to "Kingsford Smith International", and to Helsinki, not "Vantaa". In the US and Canada an
+    airport goes by its name."""
+    from localtc.airports.world import world_airport
+
+    place = tower_place(airport)
+    if not place or north_american(airport.icao) or _stems(place) & _stems(name):
+        return name
+    known = world_airport(airport.icao)  # (Pico's tower is listed as Santa Maria's, another island's)
+    return place if known is None or _stems(place) & _stems(f"{known.city} {known.name}") else name
+
+
+def _stems(text: str) -> set[str]:
+    return {w[:4] for w in re.findall(r"\w+", fold(text))}
+
+
+def fold(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", text.lower()) if not unicodedata.combining(c))
+
+
 def _facility(airport: Airport, controller: str, kinds: tuple[str, ...], *, apron: bool | None = None,
               runway: str | None = None) -> Facility | None:
     """``apron``: for ground, only the apron's frequencies (True) or only the others (False); None all of them.
     ``runway``: the runway in use, its own frequency first where the names say which works it."""
     for kind in kinds:  # first kind that exists wins; all its frequencies belong to the facility
         freqs = for_runway(_named_first([f for f in airport.frequencies if f.kind == kind and _airband(f.mhz)
+                                         and not (kind == "ground" and NOT_ATC.search(f.name))
                                          and (apron is None or bool(apron_word(f, airport)) == apron)], airport), runway)
         if freqs:
             return Facility(

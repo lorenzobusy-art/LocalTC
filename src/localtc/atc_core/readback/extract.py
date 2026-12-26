@@ -9,6 +9,7 @@ import difflib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import Any
 
 from localtc.atc_core import airlines
@@ -204,7 +205,8 @@ def altitudes(tokens: list[Token], expected: Any = None) -> list[int]:
     found = []
     starts = _find_phrase(tokens, ("maintain",)) + _find_phrase(tokens, ("maintaining",)) + [
         i for word in ("climb", "descend", "descent")  # "climb to 3,200", "descend 3,000" (not "climbing 5,000": a check-in)
-        for i in _find_phrase(tokens, (word, "to")) + _find_phrase(tokens, (word,))
+        for i in _find_phrase(tokens, (word, "to")) + _find_phrase(tokens, (word,)) + _find_phrase(tokens, (word, "now", "to"))
+        + _find_phrase(tokens, (word, "now"))  # "descend now to FL110", "climb now FL240"
     ] + [  # "climbing to 8,000", "descending to 6,000", "down to 4,000": the readback as pilots say it
         i for phrase in (("climbing", "to"), ("descending", "to"), ("down", "to")) for i in _find_phrase(tokens, phrase)
     ] + [  # VFR limits: "at or below 4,500" (FAA), "not above 3,000 feet" (ICAO); China's "initial altitude 6,000"
@@ -389,6 +391,9 @@ def _in_pieces(tokens: list[Token], expected: Any) -> bool:
     for i, token in enumerate(tokens):
         if token.kind != "number" or (i > 0 and tokens[i - 1].text in NOT_FREQUENCY):
             continue
+        if len(token.text) == len(want) + 1 and token.text.isdigit() \
+                and any(token.text[:k] + token.text[k + 1:] == want for k in range(len(token.text))):
+            return True  # one digit too many to be any frequency, and this one without it: "1251025" for 121.025
         digits = ""
         for nxt in tokens[i:]:
             text = nxt.text.replace(".", "")
@@ -790,6 +795,20 @@ SAME_APPROACH = [{"ILS", "LOC", "LOC/DME"}, {"RNAV", "RNP", "GPS"}, {"VOR", "VOR
                  {"LOC BC", "LOC"}]
 
 
+def approach_letter(tokens: list[Token]) -> str:
+    """The letter of the approach asked for, with or without its runway ("the RNAV Zulu approach", "ILS Yankee 26"):
+    "Z"; "" for none."""
+    for i, word in enumerate(_words(tokens)):
+        if word not in APPROACH_KINDS and word not in ("nav", "s"):  # ("R nav", "I L S")
+            continue
+        for token in tokens[i + 1:i + 3]:
+            if token.text in ("w", "x", "y", "z"):
+                return token.text.upper()
+            if token.text not in ("approach", "gps", "rnp"):
+                break
+    return ""
+
+
 def same_approach(heard: str, expected: str) -> bool:
     return heard == expected or any(heard in group and expected in group for group in SAME_APPROACH)
 
@@ -860,17 +879,27 @@ def _compact_segments(tokens: list[Token]) -> list[str]:
     return segments
 
 
+@lru_cache(maxsize=256)
+def _telephony_forms(telephony: str) -> tuple[tuple[str, ...], ...]:
+    """The airline's radio name as the tokens may have it: as written, and as normalize() leaves it. "Delta" is a
+    letter of the spelling alphabet and comes out "d": no Delta flight's callsign was ever heard."""
+    written = tuple(telephony.lower().split())
+    heard = tuple(t.text.lower() for t in normalize(telephony))
+    return (written, heard) if heard and heard != written else (written,)
+
+
 def callsigns(tokens: list[Token], expected: Callsign | None = None) -> list[Callsign]:
-    if expected is None:
+    if not isinstance(expected, Callsign):
         return []
     words = _words(tokens)
     if expected.is_airline:
-        telephony = expected.telephony.lower().split()
-        n = len(telephony)
-        for i in range(len(words) - n + 1):
-            if words[i : i + n] == telephony and (_flight_number_end(tokens, i + n, expected.flight_number) is not None
-                                                  or ((num := _number(tokens, i + n)) and num.lstrip("0") == expected.flight_number.lstrip("0"))):
-                return [expected]
+        for telephony in _telephony_forms(expected.telephony):
+            n = len(telephony)
+            for i in range(len(words) - n + 1):
+                if tuple(words[i : i + n]) == telephony and (
+                        _flight_number_end(tokens, i + n, expected.flight_number) is not None
+                        or ((num := _number(tokens, i + n)) and num.lstrip("0") == expected.flight_number.lstrip("0"))):
+                    return [expected]
         if _code_and_number(tokens, expected) is not None:
             return [expected]
         return []
@@ -928,15 +957,17 @@ def without_callsign(tokens: list[Token], callsign: Callsign | None) -> list[Tok
         return tokens
     if callsign.is_airline:
         # "Air Canada 216, flight level 350": the flight number is not an altitude, a heading or a speed.
-        telephony = callsign.telephony.lower().split()
-        number = callsign.flight_number.lstrip("0")
         words = _words(tokens)
-        for i in range(len(words) - len(telephony)):
-            if words[i : i + len(telephony)] == telephony:
+        for telephony in _telephony_forms(callsign.telephony):
+            for i in range(len(words) - len(telephony)):
+                if tuple(words[i : i + len(telephony)]) != telephony:
+                    continue
                 end = i + len(telephony)
                 # (All of it: "via V, D, A, Emirates ninety-eight papa" left "98 P", read as taxiways A98 and P.)
-                end = _flight_number_end(tokens, end, callsign.flight_number) or end
-                return tokens[:i] + tokens[end:]
+                number_end = _flight_number_end(tokens, end, callsign.flight_number)
+                if number_end is None and all(len(name) == 1 for name in telephony):
+                    continue  # "via D5": the taxiway, not Delta without its number
+                return tokens[:i] + tokens[number_end or end:]
         if (span := _code_and_number(tokens, callsign)) is not None:
             return tokens[:span[0]] + tokens[span[1]:]
         if not AIRLINE_IDENT.fullmatch(callsign.ident):
@@ -987,6 +1018,25 @@ def clearance(*phrases: tuple[str, ...]) -> Extractor:
         return [True] if _has_any(tokens, *phrases) or (expected and CLEARED_WORDS & set(_words(tokens))) else []
 
     return extract
+
+
+_LINE_UP = phrase(("line", "up", "and", "wait"), ("line", "up", "wait"), ("lineup", "and", "wait"),
+                  ("lining", "up", "and", "wait"), ("lining", "up", "and", "waiting"),
+                  ("line", "up", "and", "waiting"), ("lining", "up", "wait"), ("lining", "up"),
+                  ("lined", "up", "and", "wait"), ("position", "and", "hold"))
+
+
+def line_up_and_wait(tokens: list[Token], expected: Any = None) -> list[bool]:
+    """ "Line up and wait", and the runway said in the middle of it as European controllers and crews do: "line up
+    runway 24 and wait", "lining up 24 and waiting"."""
+    if _LINE_UP(tokens, expected):
+        return [True]
+    words = _words(tokens)
+    for i in range(len(words) - 1):
+        if words[i] in ("line", "lining", "lined", "lineup") and (words[i + 1] == "up" or words[i] == "lineup"):
+            if {"wait", "waiting"} & set(words[i + 2:i + 8]):
+                return [True]
+    return []
 
 
 def destination(tokens: list[Token], expected: Any = None) -> list[str]:
@@ -1126,10 +1176,7 @@ ELEMENTS: dict[str, Extractor] = {
                                  ("clear", "for", "takeoff"), ("clear", "takeoff"), ("clear", "for", "take", "off"),
                                  ("great", "for", "takeoff"), ("clean", "for", "takeoff"), ("cleat", "for", "takeoff"),
                                  ("cleared", "for", "departure")),
-    "line_up_and_wait": phrase(("line", "up", "and", "wait"), ("line", "up", "wait"), ("lineup", "and", "wait"),
-                               ("lining", "up", "and", "wait"), ("lining", "up", "and", "waiting"),
-                               ("line", "up", "and", "waiting"), ("lining", "up", "wait"), ("lining", "up"),
-                               ("lined", "up", "and", "wait"), ("position", "and", "hold")),
+    "line_up_and_wait": line_up_and_wait,
     "cleared_to_land": clearance(("cleared", "to", "land"), ("cleared", "land"), ("clear", "to", "land"), ("cut", "to", "land"),
                               ("great", "to", "land"), ("clean", "to", "land"), ("cleat", "to", "land"), ("clear", "land"),
                               ("cleared", "for", "landing"), ("clear", "for", "landing")),

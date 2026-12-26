@@ -5,6 +5,7 @@ intercom comes through the copilot's service when there's a copilot (crew.servic
 
 import asyncio
 import logging
+import time
 import zlib
 from typing import Any
 
@@ -58,6 +59,7 @@ class GroundService:
         self._last_status: tuple | None = None
         self._last_status_t = -1e9
         self._t = 0.0
+        self._ramp_said_t = -1e9  # (monotonic) when the ramp last spoke: a call soon after needs no "ground to cockpit"
 
     def _now(self) -> float:
         return self.clock() if self.clock is not None else self._t
@@ -143,6 +145,11 @@ class GroundService:
             self.bus.publish(AtcAlert(t=t, kind="llm_rejected", detail=f"ground crew: {read.rejected}"))
             return crew.heard(text, t)
         if not read.asks:
+            return crew.heard(text, t)
+        if any(a.action == grammar.PUSH for a in asks) and not any(a.action == grammar.PUSH for a in read.asks):
+            # "Ground, request pushback and start up" read by the model as finishing the push and asking for a GPU (which
+            # came, and held the push up five minutes): the words name a push, the push it is.
+            log.info("Ramp: the model read no push in %r: the words' own reading", text)
             return crew.heard(text, t)
         out: list[Any] = []
         for ask in _together(read.asks):
@@ -243,6 +250,7 @@ class GroundService:
         for output in outputs:
             if isinstance(output, Send):
                 result = await self.adapter.trigger(output.service)
+                log.info("Ground crew called %s: %s", output.service, result.code or "ok")
                 if not result.ok:
                     log.info("Ground crew: %s refused: %s %s", output.service, result.code, result.message)
                     await self._out(self.crew.not_sent(output.service, result.code, self._now()))
@@ -271,7 +279,9 @@ class GroundService:
                     await self.source.send(output)
             else:
                 if isinstance(output, RampSpeech):
-                    output = _on_the_air(output)
+                    now = time.monotonic()
+                    output = _on_the_air(output, talking=now - self._ramp_said_t < TALKING_S)
+                    self._ramp_said_t = now
                     log.info("Ramp (%s): %s", output.channel, output.text)
                 self.bus.publish(output)
 
@@ -293,13 +303,29 @@ def _together(asks: Any) -> list[Any]:
 
 # ... and the ways it's said: the same opener on every call sounded like a recording.
 CALLS_AS_TOO = ("Ground to flight deck", "Cockpit, ground", "Flight deck, ground")
+TALKING_S = 45.0  # the ramp's last call this recent: the next goes on without who's calling whom
 _OPENERS = (CALLS_AS, *CALLS_AS_TOO)
 
 
-def _on_the_air(speech: RampSpeech) -> RampSpeech:
-    """Every call opens with who's calling whom, as on a real headset. In English: other languages keep their own wording.
-    Mostly "Ground to cockpit", now and then another way (the same for the same words, so a replay says it alike)."""
-    if speech.language or any(speech.text.lower().startswith(o.lower()) for o in _OPENERS):
+def _on_the_air(speech: RampSpeech, talking: bool = False) -> RampSpeech:
+    """A call opens with who's calling whom, as on a real headset. In English: other languages keep their own wording.
+    Mostly "Ground to cockpit", now and then another way (the same for the same words, so a replay says it alike).
+    ``talking``: the ramp spoke a moment ago, so it's one conversation and no call opens with it ("too many ground to
+    cockpit in a row": "Flight deck, ground. We're connected", "Ground to cockpit. Brakes released", "Ground to cockpit.
+    Engine start after the push" in nine seconds)."""
+    if speech.language:
+        return speech
+    opened = next((o for o in _OPENERS if speech.text.lower().startswith(o.lower())), None)
+    if talking:
+        if opened is None:
+            return speech
+        def strip(text: str) -> str:
+            rest = text[len(opened):].lstrip(" .,:")
+            return rest[:1].upper() + rest[1:]
+        return msgspec.structs.replace(speech, text=strip(speech.text),
+                                       spoken=strip(speech.spoken) if speech.spoken.lower().startswith(opened.lower())
+                                       else speech.spoken)
+    if opened is not None:
         return speech
     pick = zlib.crc32(speech.text.encode()) % 6
     opener = _OPENERS[pick] if pick < len(_OPENERS) else CALLS_AS

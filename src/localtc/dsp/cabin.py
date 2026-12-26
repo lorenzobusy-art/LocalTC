@@ -8,8 +8,9 @@ cabin crew are heard on the flight deck.
 - The **chimes** (``chime``): a real airliner's cabin chime (sounds/chime.ogg: "Airplane Chime Sound Effect" by
   Sharelk, CC0). ``pa`` and ``call`` are its high-low pair, ``seatbelt`` its low note alone, as the sign's is.
 - The **boarding music** (``boarding_music``): a different track each flight, all by Kevin MacLeod (incompetech.com),
-  licensed under Creative Commons: By Attribution 3.0: "Airport Lounge", "Lobby Time", "Bossa Antigua", "Smooth Lovin"
-  and "Easy Lemon" (sounds/boarding*.ogg), through the cabin speakers. ("Local Forecast - Elevator" went: lift music,
+  licensed under Creative Commons: By Attribution 3.0: "Airport Lounge", "Lobby Time", "Bossa Antigua", "Smooth Lovin",
+  "Easy Lemon", "Jazz Brunch", "George Street Shuffle", "Laid Back Guitars", "Cool Vibes" and "Breaktime"
+  (sounds/boarding*.ogg), through the cabin speakers. ("Local Forecast - Elevator" went: lift music,
   it didn't suit a cabin.)
 
 Both recordings come from ``tools/make_cabin_sounds.py`` and are decoded with PyAV (Whisper's own dependency); where
@@ -24,7 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
-from localtc.dsp.radio import bandpass, compress, resample
+from localtc.dsp.radio import bandpass, compress, fast_len, resample
 
 log = logging.getLogger(__name__)
 SOUNDS = Path(__file__).with_name("sounds")
@@ -97,8 +98,12 @@ def _echo(audio: np.ndarray, rate: int, *, seconds: float = 0.22, mix: float = 0
     n = int(rate * seconds)
     tail = rng.standard_normal(n) * np.exp(-np.linspace(0, 7, n))
     tail[0] = 0.0
-    wet = np.convolve(audio, tail / (np.sum(np.abs(tail)) or 1.0) * 6)[: len(audio)]
-    return audio + mix * wet
+    tail = tail / (np.sum(np.abs(tail)) or 1.0) * 6
+    # (The same convolution through the spectrum: directly, a quarter of a second's echo on an announcement's sentence
+    # was a fifth of a second's work)
+    size = fast_len(len(audio) + n)
+    wet = np.fft.irfft(np.fft.rfft(audio, size) * np.fft.rfft(tail, size), size)[: len(audio)]
+    return (audio + mix * wet).astype(np.float32)
 
 
 def pa_effect(audio: np.ndarray, rate: int) -> np.ndarray:

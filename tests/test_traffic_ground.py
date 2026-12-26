@@ -220,8 +220,8 @@ def test_a_departures_push_and_taxi_are_localtcs_and_it_goes_once_the_real_one_h
     assert pushing and all(c.gs_kt < 0 for c in pushing)  # pushed: backwards, the nose the other way
     kinds = [c["kind"] for c in calls]
     assert kinds[:3] == ["clearance", "pushback", "taxi_out"] and calls[2]["runway"] == "34R"
-    # A runway on its way out it's told to cross (Haneda's 04/22 from this gate), as it gets there
-    assert set(kinds[3:]) <= {"cross"}
+    # A runway on its way out it's told to cross (Haneda's 04/22 from this gate), as it gets there; then the tower
+    assert set(kinds[3:]) <= {"cross", "handoff_tower"} and kinds[-1] == "handoff_tower"
     for k in range(5):  # at the hold short, the real one still on the ground: it waits
         t += 1
         m.on_feed([real("05", "ANA5", gate.lat, gate.lon, gs=4.0, t=t)], "test", t)
@@ -268,7 +268,7 @@ def test_a_departure_moves_once_its_clearance_has_been_said_when_the_pilot_hears
                   local=Local(lat, lon, 20.0, end.heading_true, 0.0, 0.0, True, started=NOW, runway=("RJTT", "34R"),
                               stage="hold_short", stage_t=NOW), runway=("RJTT", "34R"))
     m.planes[plane.key] = plane
-    m._released_t = 0.0
+    m._released = dict.fromkeys((r.name for g in m._geometry.values() if g for r in g.runways), (0.0, ""))  # (no takeoffs meanwhile)
     t = NOW
     m.on_feed([real("08", "ANA8", 35.50, 139.70, ground=False, alt=3000.0, track=340.0, t=t)], "test", t)  # its real one's gone
     m._now_for_test = t
@@ -387,7 +387,7 @@ def test_taxiing_out_it_lines_up_behind_the_one_ahead():
                   local=Local(lat, lon, 20.0, loc.hdg, 0.0, 0.0, True, started=t, runway=("RJTT", "34R"),
                               stage="hold_short"))
     m.planes[ahead.key] = ahead
-    m._released_t = t + 1e6  # held there (another just went)
+    m._released = dict.fromkeys((r.name for g in m._geometry.values() if g for r in g.runways), (t + 1e6, ""))  # (no takeoffs meanwhile)  # held there (another just went)
     for k in range(1, 20):  # (it waits REROUTE_AFTER_S stopped before it looks for another way)
         m.on_feed([real("07", "ANA7", gate.lat, gate.lon, gs=4.0, t=t + k)], "test", t + k)
         m.tick(t + k)
@@ -458,7 +458,7 @@ def test_at_the_holding_point_it_goes_in_its_turn_when_the_real_one_is_slow():
                   local=Local(lat, lon, 20.0, end.heading_true, 0.0, 0.0, True, started=NOW, runway=("RJTT", "34R"),
                               stage="hold_short", stage_t=NOW), runway=("RJTT", "34R"))
     m.planes[plane.key] = plane
-    m._released_t = 0.0
+    m._released = dict.fromkeys((r.name for g in m._geometry.values() if g for r in g.runways), (0.0, ""))  # (no takeoffs meanwhile)
     m.on_feed([real("08", "ANA8", gate.lat, gate.lon, t=NOW)], "test", NOW)  # the real one still at its gate
     m.tick(NOW + 5)
     assert plane.mode == "taxi_out"  # waits for it a while
@@ -535,15 +535,21 @@ def test_a_line_goes_round_one_that_never_moves():
                   local=Local(lat, lon, 20.0, loc.hdg, 0.0, 0.0, True, started=t, runway=("RJTT", "34R"),
                               stage="hold_short"))
     m.planes[ahead.key] = ahead
-    m._released_t = t + 1e6
+    m._released = dict.fromkeys((r.name for g in m._geometry.values() if g for r in g.runways), (t + 1e6, ""))  # (no takeoffs meanwhile)
+    backwards = []
     for k in range(1, int(QUEUE_WAITING_STUCK_S) + 20):
         m.on_feed([real("07", "ANA7", gate.lat, gate.lon, gs=4.0, t=t + k)], "test", t + k)
-        m.tick(t + k)
+        out = m.tick(t + k)
+        backwards += [c for c in out if isinstance(c, AiTrack) and c.object_id == 702 and c.gs_kt < -0.1]
         if k in (30, int(QUEUE_STUCK_S) + 10):
             # in line behind it: one waiting its turn at the holding point is a queue, minutes on (Punta Cana's 787 went
             # round the A330 ahead of it after two, into it)
             assert loc.follow.gs_kt == 0.0
-    assert loc.follow.gs_kt > 0.0  # stood there far longer than any turn: gone round
+    # Stood there far longer than any turn: gone round another way, or (the only way round a U-turn on the taxiway, never
+    # taken: "send them on other ways on real taxiways and not an unreasonable U-turn") waiting on in the user's sight,
+    # taken away once out of it. Never backed down the taxiway ("you can't just push back like that").
+    assert not backwards
+    assert "live:07" not in m.planes or loc.follow.gs_kt > 0.0 or loc.standoff_t is not None
 
 
 def test_taken_over_rolling_out_it_doesnt_go_back_for_where_it_was():
@@ -691,3 +697,50 @@ def test_held_at_its_line_it_stops_there():
     for _ in range(120):
         lat, lon, hdg, gs = follower.step(lat, lon)
     assert gs == 0.0 and _metres(lat, lon, *points[8]) < 3.0
+
+
+def test_a_runway_crossing_is_called_before_it_gets_there_not_on_it():
+    """ "Finnair 5LA, cross runway 04R": "way too late, already did it". Seen only 40 m ahead of its nose (after a turn,
+    at the edge); along its route now: called from up to 200 m, stopped 50 m short if the call hasn't come."""
+    from localtc.sim_api.geo import haversine_nm
+
+    calls: list = []
+    m = manager(calls)
+    m.atc.runway_in_use = lambda icao: "34R"
+    geo = m._geo("RJTT")
+    taxied = [0.0]
+    told_at: list[float] = []
+
+    def call(**kw):
+        calls.append(kw)
+        if kw["kind"] == "cross":
+            told_at.append(taxied[0])
+        return ["said"]
+
+    m.atc.call = call
+    m.atc.say = lambda cs, kind, icao, rwy: ["said"]
+    m.routes = lambda cs: Route("RJTT", "RJCC", "Sapporo")
+    m.on_own(own_at(35.58, 139.80))
+    gate = next(p for p in RJTT.parking if p.kind.startswith("gate"))
+    t = NOW
+    m.on_feed([real("05", "ANA5", gate.lat, gate.lon, t=t)], "test", t)
+    for c in [c for c in m.tick(t) if isinstance(c, SpawnAiAircraft)]:
+        m.on_assigned(AiObjectAssigned(t=0.0, request_id=c.request_id, object_id=700), t)
+    plane = m.planes["live:05"]
+    last, on_at = None, None
+    for k in range(1, 2500):
+        t = NOW + k
+        m.on_feed([real("05", "ANA5", gate.lat - 0.0002, gate.lon, gs=4.0, t=t)], "test", t)
+        m.tick(t)
+        loc = plane.local
+        if loc is None:
+            continue
+        if last is not None:
+            taxied[0] += haversine_nm(*last, loc.lat, loc.lon) * 1852.0
+        last = (loc.lat, loc.lon)
+        if told_at and on_at is None and loc.stage == "taxi" and geo.runway_at(loc.lat, loc.lon, 0.0) is not None:
+            on_at = taxied[0]
+        if loc.stage == "hold_short":
+            break
+    assert told_at and on_at is not None
+    assert on_at - told_at[0] >= 60.0  # told well before it, not at its edge

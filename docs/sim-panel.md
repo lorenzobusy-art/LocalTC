@@ -21,3 +21,12 @@ headset off. It's how SayIntentions does it: a small Community package whose too
 
   That copies the build (`tools/sim_panel/Packages`, not committed) to `src/localtc/simpkg/localtc-panel`; commit it. From then on the app copies it into
   each sim's Community folder when it starts (MSFS 2024's and 2020's), and the button shows from the sim's next start.
+
+## Changing the panel
+
+After changing the panel's files, copy them to `tools/sim_panel/PackageSources` too (`tests/test_cyyz_ksan_fixes.py`
+checks) and raise the version in `manifest.json` and the package definition. The app puts a new version in with the sim
+closed.
+
+MSFS 2024's own LIDO and FAA charts were shown in the panel for a while (its documented charts API); they were taken out
+on 2026-12-13, the app having crashed with them. The EFB's charts are ChartFox's.

@@ -52,7 +52,8 @@ CALL_GAP_S = 4.0  # between the crew's own calls
 READ_AGAIN_S = 60.0  # one of GSX's questions isn't read out again sooner than this
 GATE_AGAIN_S = 60.0
 CALL_WAIT_S = 45.0  # a call that couldn't be said this long (ATC talking, the pilot keyed): dropped
-DOOR_AGAIN_S = 120.0
+FAREWELL_AFTER_S = 45.0  # the goodbye this long after the headset's off: the tug clear and the pin shown first
+DOOR_AGAIN_S = (0.0, 120.0, 300.0)
 BRAKE_AGAIN_S = 45.0  # "set parking brake" said again after this long, once ("bro chill with the brakes")
 ANSWER_LATER_S = 90.0  # an answer given with GSX's menu shut: put in if the question's back within this
 PUSH_STILL_S = 8.0  # stopped this long, well back from the stand: the push is done (GSX pauses on the way)
@@ -68,6 +69,7 @@ GOOD_START_ROW = ("good engine start", "good start", "confirm")
 # taking itself off again. "Tug connected" came with the tug still driving up, the brake let go too soon, and GSX never
 # moved until the pilot set it and let it go once more.
 TUG_ON = ("raising nose gear", "nose gear raised", "pushing back", "release parking brake", "release brake")
+NOSE_RAISE_S = 20.0  # ... the tug takes about this long to lift it: the brake stays on till it has
 TUG_OFF = ("lowering nose gear", "tug backing away", "removing bypass pin", "disconnect")
 PUSH_DONE = ("signaling clear", "signalling clear", "leaving")  # GSX's push done: the crew clear, its "safe trip"
 NOSE_UP = ("raising nose gear", "nose gear raised")  # GSX's tug on: it asks which way now, in its menu
@@ -118,6 +120,7 @@ DEICE_PAD_TAKE_S = 120.0  # GSX asked to de-ice at the pad and not started by th
 DEICED_FRESH_S = 20 * 60.0  # de-iced this recently: the pad's de-icing is done already
 # Called through GSX's menu rather than its Remote API's trigger when off its stands (``_send_next``).
 BY_MENU_OFF_STAND = ("DeIce",)
+DEICE_ROW_AGAIN, DEICE_ROW_AGAIN_S = 3, 6.0  # its row picked again this often at most, this long after the last time
 DEICE_PAD_OWN_S = 240.0  # the crew's own trucks (GSX can't de-ice there, or there's no GSX): this long
 
 
@@ -136,6 +139,7 @@ class Push:
     told: set[str] = field(default_factory=set)
     brake_said_t: float = 0.0
     release_t: float = 0.0  # when the pilot was told to release the brake
+    raise_t: float | None = None  # when GSX started lifting the nose gear
     start: tuple[float, float] | None = None  # where the aircraft stood as the push began
     still_since: float | None = None  # stopped since (a pause in the push isn't its end)
     t_nose: float | None = None  # when GSX had the nose gear up (it asks which way then)
@@ -172,6 +176,7 @@ class RampCrew:
         self._ours: dict[str, float] = {}  # the services the pilot asked for, and when
         self._menu_since: float | None = None  # since when GSX's menu has been up
         self._menu_tried = False  # the row picked for the service being called
+        self._deice_again, self._deice_row_t = 0, -1e9  # GSX's de-icing row picked again (its page back up), and when
         self._run: MenuRun | None = None
         self._run_after: tuple[str, str] | None = None  # what it was for: (kind, service)
         self._push: Push | None = None
@@ -193,6 +198,8 @@ class RampCrew:
         self._calls: list[tuple[float, int, str, dict]] = []
         self._call_t = -1e9
         self._door_t: dict[str, float] = {}
+        self._doors_told: dict[str, int] = {}  # how many times each was asked for
+        self._bye_t: float | None = None  # when the goodbye is due
         self._said_differs = False
         self._gate_told = False
         self._hurried: set[str] = set()  # sped up through GSX's settings: put back when the service is over
@@ -652,6 +659,10 @@ class RampCrew:
             if direction and not self._push.direction:
                 self._push.direction = direction
                 return [self._speech("direction", t, direction=self._said_direction(direction))]
+            if self._push_unseen():
+                # Called, and GSX never showed it: called again, through its menu. The crew had said "if nothing turns
+                # up, ask me again", and asked twice more it said "we're on the push already" each time (Los Angeles).
+                return [self._speech("push_ack", t), *self._push_by_menu(t)]
             return [self._speech("push_under_way", t)]
         svc = self._service("Departure")
         if svc is not None and svc.active:
@@ -692,6 +703,25 @@ class RampCrew:
         self._push.stage = "called"
         self._queue.insert(0, "Departure")
         return []
+
+    def _push_unseen(self) -> bool:
+        """The push called, nothing of it in GSX (neither its API nor its own variable), and no call of it on its way."""
+        push = self._push
+        if push is None or push.stage != "called" or self._run is not None or "Departure" in self._queue:
+            return False
+        if self._sending is not None and self._sending[0] == "Departure":
+            return False
+        svc = self._service("Departure")
+        return not (svc is not None and (svc.active or svc.state == "completed")) and not self._gsx_took("Departure")
+
+    def _push_by_menu(self, t: float) -> list[Any]:
+        """The push through GSX's menu, its own row: GSX took the API's call and did nothing with it."""
+        self._sending = ("Departure", t)
+        self._called_again = True
+        self._menu_tried = True
+        self._ours["Departure"] = t
+        log.info("Ground crew: the push never showed in GSX: picking its row in the menu")
+        return self._start_run((row_of("Departure"),), "call", "Departure", t)
 
     def _stop_push(self, t: float) -> list[Any]:
         push = self._push
@@ -780,10 +810,13 @@ class RampCrew:
             push.stage = "connecting"
         # The tug on: GSX says so (its status), or an older GSX that says nothing but "performing".
         tug_on = any(w in status for w in TUG_ON) or (svc.state == "performing" and not status)
+        if "raising nose gear" in status and push.raise_t is None:
+            push.raise_t = t
         if push.stage == "connecting" and "release" not in push.told and tug_on and "release" not in message \
                 and (way := self._way_first(push, status, t)) is not None:
             return out + way  # GSX asks which way first, with the nose gear up: "release" waits for the way picked
-        if push.stage == "connecting" and "release" not in push.told and ("release" in message or tug_on):
+        lifting = "raising nose gear" in status and push.raise_t is not None and t - push.raise_t < NOSE_RAISE_S
+        if push.stage == "connecting" and "release" not in push.told and ("release" in message or tug_on and not lifting):
             push.told.add("release")
             push.release_t = t
             if self.braked:
@@ -853,10 +886,23 @@ class RampCrew:
             side = SIDE.get(push.direction)
             out.append(self._speech("disconnecting" if side else "disconnecting_no_side", t, side=side or ""))
             # The tug off and the pin out: the crew's goodbye, the push done ("have a nice trip to Sint Maarten")
-            place = self.link.destination()
-            out.append(self._speech("farewell" if place else "farewell_no_place", t, place=place))
+            # (a little after: "Watch for my hand signal" and "Enjoy San Diego" came in the same breath)
+            self._bye_t = t + FAREWELL_AFTER_S
             self._push = None
         return out
+
+    def _goodbye(self, t: float) -> list[Any]:
+        own = self.own
+        if self._bye_t is None or own is None:
+            return []
+        if not own.on_ground or own.gs_kt > 15:
+            self._bye_t = None  # on its way already
+            return []
+        if t < self._bye_t and own.gs_kt < 2.0:
+            return []
+        self._bye_t = None
+        place = self.link.destination()
+        return [self._speech("farewell" if place else "farewell_no_place", t, place=place)]
 
     # ---- GSX's questions -------------------------------------------------------------------------------------------
 
@@ -886,6 +932,21 @@ class RampCrew:
                 and find(menu, run.wants[run._at].words).index is not None:
             return []  # the row the crew is going for is on it (GSX's "Select Position" page, de-icing off a stand)
         self._seen_question = menu
+        if find(menu, ("select from map",)).index is not None:
+            # GSX's parking page ("Select Position at CYYC? 1: Select from Map ... 9: Gate N"): never a question for the
+            # crew to read out. Up again with the de-icing asked for and not begun: GSX didn't take its row the first
+            # time, so that again (Calgary: its nine choices read out at the pad, and the pilot went into GSX for it).
+            deice = self._service("DeIce")
+            wanted = "DeIce" in self._ours and deice is not None and not deice.active and deice.state != "completed"
+            if wanted and self._deice_again < DEICE_ROW_AGAIN and (found := find(menu, row_of("DeIce").words)).index is not None:
+                self._seen_question = None
+                if t - max(self._ours["DeIce"], self._deice_row_t) < DEICE_ROW_AGAIN_S:
+                    return []  # (the row only just taken, the page not down yet)
+                self._deice_again, self._deice_row_t = self._deice_again + 1, t
+                log.info("Ground crew: GSX's %r page again: its de-icing again", menu.title)
+                return [Pick(found.index, menu.entries[found.index])]
+            log.info("Ground crew: GSX's %r page: left alone", menu.title)
+            return []
         if has_words(menu.title, "interrupt") and self._push_over()                 and (found := find(menu, COMPLETE_PUSH_ROW)).index is not None:
             # The aircraft back and stopped, GSX still on the push (waiting for the brakes or the good start) and asking
             # "Interrupt pushback?": "Stop here and complete pushback" ("that's a perfectly fine option"). Left, the
@@ -1160,13 +1221,13 @@ class RampCrew:
     def _message(self, text: str, t: float) -> list[Any]:
         low = text.lower()
         if low.startswith("waiting for your action"):
-            door = text.split(":", 1)[-1].strip()
-            if (m := re.match(r"(?i)(open|close)\s+(.+)$", door)) is not None:
-                # GSX's "open Forward Service": "open the forward service door", as someone would say it.
-                name = " ".join(w.lower() if w.isalpha() and len(w) > 2 else w for w in m.group(2).split())  # (R4 stays R4)
-                door = f"{m.group(1).lower()} the {name}{'' if 'door' in name else ' door'}"
-            if t - self._door_t.get(door, -1e9) >= DOOR_AGAIN_S:
+            door = doors_said(text.split(":", 1)[-1].strip())
+            told = self._doors_told.get(door, 0)
+            # (Said, then again after two minutes and after five more; then it's the pilot's: "open the aft cargo, open fwd
+            # cargo door" thirteen times, every two minutes, all through the boarding)
+            if told < len(DOOR_AGAIN_S) and t - self._door_t.get(door, -1e9) >= DOOR_AGAIN_S[told]:
                 self._door_t[door] = t
+                self._doors_told[door] = told + 1
                 self._calls.append((t, ROUTINE, "door", {"door": door}))
         elif low.startswith(PASSED_ON):
             return [self._speech("gsx_says", t, message=text)]
@@ -1233,6 +1294,7 @@ class RampCrew:
         self._t = t
         out: list[Any] = self._step_run(t)
         out += self._push_moves(t)
+        out += self._goodbye(t)
         out += self._engines_answer(t)
         out += self._once_braked(t)
         out += self._slots_open(t)
@@ -1245,6 +1307,10 @@ class RampCrew:
         out += self._gate_to_gsx(t)
         out += self._parked_elsewhere(t)
         out += self._deice_pad(t)
+        menu = self.state.menu
+        if menu is not None and self._seen_question is None and "DeIce" in self._ours \
+                and find(menu, ("select from map",)).index is not None:
+            out += self._question(menu, t)  # (still up since its row was picked: that again in a while)
         return out
 
     def _deice_pad(self, t: float) -> list[Any]:
@@ -1351,6 +1417,11 @@ class RampCrew:
                 self._sending = (service, t)
                 log.info("Ground crew: %s not taken yet, calling it again", service)
                 return [Send(service)]
+            elif service == "Departure" and self.state.menu is None and not self._menu_tried and t - sent >= RETRY_S \
+                    and (svc is None or svc.state == "available"):
+                # A push GSX hasn't shown at all, by its API or its own variable: a second call can't undo it, there's
+                # nothing to undo. Its row in the menu instead (the API's call was taken and nothing came of it).
+                return self._push_by_menu(t)
             elif t - sent >= (PICKED_S if self._menu_tried else SEND_S):
                 self._sending = None
                 self._ours.pop(service, None)
@@ -1367,8 +1438,11 @@ class RampCrew:
         self._sending = (service, t)
         self._called_again = False
         self._menu_tried = False
+        self._deice_again = 0 if service == "DeIce" else self._deice_again
         self._ours[service] = t
-        if service in BY_MENU_OFF_STAND and not self.state.parking:
+        # (At the pinned pad it's off a stand whatever GSX says: Helsinki's still said "Gate S 45" at the pad, its own
+        # call took the page's wrong row and the pilot was read "All Ramp positions? 1: Ramp Mil Combat")
+        if service in BY_MENU_OFF_STAND and (not self.state.parking or self._pad is not None):
             # Off GSX's stands (the de-icing pad): GSX's own call picks its menu's eighth row whatever page is up, and
             # on its "Select Position" page that was "Gate W", its ramp's gates read out twice at Montreal. The row
             # itself instead: "Request De-icing service here".
@@ -1414,6 +1488,24 @@ class SelectGate:
     """Tell GSX which stand this is."""
 
     gate: str
+
+
+DOOR_WORDS = {"fwd": "forward", "acft": "aircraft"}
+
+
+def doors_said(asked: str) -> str:
+    """GSX's doors as someone would say them: "open Forward Service" is "open the forward service door", and "open Aft
+    Cargo, open Fwd Cargo" "open the aft cargo and forward cargo doors"."""
+    parts = [re.match(r"(?i)(open|close)\s+(.+)$", p.strip()) for p in asked.split(",")]
+    if not parts or any(p is None for p in parts) or len({p.group(1).lower() for p in parts}) != 1:
+        return asked
+    names = [" ".join(DOOR_WORDS.get(w.lower(), w.lower() if w.isalpha() and len(w) > 2 else w) for w in p.group(2).split())
+             for p in parts]  # (R4 stays R4)
+    verb, last = parts[0].group(1).lower(), names[-1]
+    if len(names) == 1:
+        return f"{verb} the {last}{'' if 'door' in last else ' door'}"
+    names = [re.sub(r"\s*\bdoors?$", "", n) for n in names]
+    return f"{verb} the {', '.join(names[:-1])} and {names[-1]} doors"
 
 
 def _plain(entry: str) -> str:

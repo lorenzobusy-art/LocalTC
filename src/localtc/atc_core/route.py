@@ -88,14 +88,19 @@ class Route:
         return int(min(max(round(minutes), MINUTES_RANGE[0]), MINUTES_RANGE[1]))
 
     def descent_distance_nm(self, dest_lat: float, dest_lon: float, cruise_ft: int, elev_ft: float) -> float:
-        """How far from the destination the descent starts: the plan's top of descent, else 3 nm a thousand."""
+        """How far from the destination the descent starts: the plan's top of descent, else 3 nm a thousand. Flown lower than
+        it was planned from, it starts that much nearer in: Sydney's descent was given for the plan's FL390 to a flight
+        at FL330, eight minutes before it started down ("a bit too far away ... so we are never on our path")."""
         # Never nearer than 3 nm a thousand feet and the miles to slow down: the plan's top of descent, as the crow
         # flies from the field, comes after an FMS's own (ATC cleared late, the copilot said "about ten minutes" while
         # the Fenix was a minute from it). ATC and the copilot both go by this one.
         rule = max(30.0, (cruise_ft - elev_ft) / 1000 * TOD_NM_PER_1000FT + TOD_DECELERATION_NM)
         tod = self.top_of_descent
         if tod is not None:
-            return max(haversine_nm(tod.lat, tod.lon, dest_lat, dest_lon), rule)
+            planned = haversine_nm(tod.lat, tod.lon, dest_lat, dest_lon)
+            if tod.alt_ft and tod.alt_ft > cruise_ft + 1000:
+                planned -= (tod.alt_ft - cruise_ft) / 1000 * TOD_NM_PER_1000FT
+            return max(planned, rule)
         return rule
 
     def _along(self, first: int, last: int) -> float:

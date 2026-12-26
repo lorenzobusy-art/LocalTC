@@ -34,6 +34,7 @@
 """
 
 import math
+import re
 from collections import deque
 from dataclasses import dataclass
 from typing import Any
@@ -90,6 +91,7 @@ TAXI_END_M = 150.0  # this close to the route's end, nothing said about being of
 TAXI_OFF_S = 6.0
 DIVERT_NM = 150.0
 DIVERT_WAIT_S = 15.0
+WEATHER_PAST_NM = 60.0  # ... nor once it's this much further off than it has been: flown past, or turned away
 WEATHER_WITHIN_NM = 300.0  # the destination's weather said only this close to it (about the last 40 minutes)
 WEATHER_ABOVE_FT = 10000.0  # climbing out, the weather ahead said once above this (the sterile cockpit)
 SHORT_RUNWAY_FT = 7000
@@ -244,6 +246,8 @@ class WatchMixin:
         self.weather_said: dict[str, tuple[str, ...]] = {}
         self.tod_weather_due: float | None = None  # the destination's latest weather, said once the descent's cleared
         self.tod_weather_said = False
+        self.weather_told: dict[str, dict[str, str]] = {}  # by airport: the last said of its ceiling, visibility, gusts
+        self.dest_nearest = ("", math.inf)  # the destination, and the nearest the flight has been to it
         self.autobrake_seen: bool = False
         self.cruise_kt: float | None = None  # the groundspeed in the cruise, lately (a diversion's time)
         self.hold_said: tuple[float, str] | None = None  # the hold (issued, EFC) the fuel was last worked out for
@@ -593,9 +597,10 @@ class WatchMixin:
             self.f.said.pop("apu_in_cruise", None)
         if self.phase != "TAXI_IN" or not own.on_ground or not self.hands or "apu" in self.c.dead:
             return
-        stuck = self._said("apu_stuck")
+        stuck = self._said("apu_stuck") or "apu_pct" in self.c.profile.unread
         if stuck:
             self.f.said.pop("apu_seen", None)  # as good as an aircraft that never shows it
+            self.c.moved.discard("apu_pct")  # (nor is it "already running" when it's started)
         running = s is not None and s.apu_pct >= APU_RUNNING and not stuck
         if not self._said("apu_start"):
             # Coming up to the gate: with one given, as it's close; without, as the aircraft nears the stands. Never
@@ -855,9 +860,17 @@ class WatchMixin:
             return
         if self.phase == "DEPARTURE" and own.alt_indicated_ft < WEATHER_ABOVE_FT:
             return
-        if self.phase != "ARRIVAL" and (dest := world_airport(st.flight.destination or "")) is not None \
+        dest = world_airport(st.flight.destination or "")
+        if self.phase != "ARRIVAL" and dest is not None \
                 and haversine_nm(own.lat, own.lon, dest.lat, dest.lon) > WEATHER_WITHIN_NM:
             return  # (Haneda's ceiling, six times over China: "why would I need to know that"; said when it's near)
+        if dest is not None and self.phase != "DEPARTURE":
+            # Flown past it and going away (the pilot asleep: Heathrow's ceiling, over Sardinia and on to Libya): not news
+            miles = haversine_nm(own.lat, own.lon, dest.lat, dest.lon)
+            icao = st.flight.destination
+            self.dest_nearest = icao, min(self.dest_nearest[1], miles) if self.dest_nearest[0] == icao else miles
+            if miles > self.dest_nearest[1] + WEATHER_PAST_NM:
+                return
         for icao, role in ((st.flight.destination, "destination"), (self.alternate, "alternate")):
             info = self._atis(icao) if icao else None
             if info is None:
@@ -871,6 +884,12 @@ class WatchMixin:
             kinds = tuple(h.split(" ")[0] for h in hazards)  # visibility 3,600 then 3,400 metres: nothing new
             if not hazards or (before is not None and tuple(h.split(" ")[0] for h in before[1:]) == kinds):
                 continue
+            told = self.weather_told.setdefault(icao, {})
+            fresh = [h for h in hazards if _worse(h, told.get(_hazard_kind(h)))]
+            told.update({_hazard_kind(h): h for h in hazards})
+            if not fresh:
+                continue  # (the same ceiling a hundred feet up: told already. "Why did he repeat that")
+            hazards = tuple(fresh)
             with regions.speaking(regions.region_for(icao)):
                 name = self._name(icao)
             lead = f"Heads up, {name} is reporting" if role == "destination" else f"Our alternate, {name}, is reporting"
@@ -941,6 +960,23 @@ def visibility_words(miles: float, icao: str = "") -> str:
     if icao[:1] in ("K", "C", "P", ""):
         return f"{miles:g} miles"
     return f"{round(miles * 1609.34, -2):,.0f} metres"
+
+
+def _hazard_kind(hazard: str) -> str:
+    """ "ceiling 600 feet" is the ceiling, "low visibility" the visibility, "gusting 28" the gusts; the rest itself."""
+    return next((k for k in ("ceiling", "visibility", "gusting") if k in hazard), hazard)
+
+
+def _worse(hazard: str, told: str | None) -> bool:
+    """Worth saying, with ``told`` said of the same thing before: new, or a good deal worse than that."""
+    if told is None:
+        return True
+    now, was = (re.search(r"\d[\d,.]*", x) for x in (hazard, told))
+    kind = _hazard_kind(hazard)
+    if now is None or was is None:
+        return hazard != told and hazard == "low visibility"
+    a, b = (float(m.group().replace(",", "")) for m in (now, was))
+    return a >= b + 10 if kind == "gusting" else a <= b * 0.6 if kind in ("ceiling", "visibility") else False
 
 
 def _hazards(w: Any, icao: str = "") -> tuple[str, ...]:

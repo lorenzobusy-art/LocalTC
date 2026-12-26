@@ -88,6 +88,9 @@ class TurnKnob(SimCommand, tag="turn_knob"):
     div: float = 0.0
     mod: float = 0.0
     burst: int = 20  # steps at most between reads (the FSLabs's RMP knob speeds up after two)
+    # An encoder's counter instead (``name`` an L:var, the Fenix's L:E_FCU_ALTITUDE): the steps added to it at once, as
+    # many as the reading is away from the target (``burst`` at most).
+    counter: bool = False
 
 
 class ClickSequence(SimCommand, tag="click_sequence"):
@@ -131,11 +134,13 @@ class SetAiVar(SimCommand, tag="set_ai_var"):
 
 class SpawnAiAircraft(SimCommand, tag="spawn_ai_aircraft"):
     """Put an aircraft in the sim (LocalTC's traffic). ``kind`` "parked": a non-ATC aircraft where it's put, still
-    until ``AiTrack`` moves it; "enroute": flying ``plan`` (a .PLN path, without the extension) under the sim's own
-    AI. The sim answers with ``AiObjectAssigned``."""
+    until ``AiTrack`` moves it; "parked_atc": parked by the sim's own ATC at ``airport``, on a stand the sim picks, so
+    the stand's jetway comes to it (MSFS 2024: the bridge says where with ``AiParkedBySim``; elsewhere it's "parked" at
+    ``lat``/``lon``); "enroute": flying ``plan`` (a .PLN path, without the extension) under the sim's own AI. The sim
+    answers with ``AiObjectAssigned``."""
 
     request_id: int
-    kind: str  # parked, enroute
+    kind: str  # parked, parked_atc, enroute
     title: str
     livery: str = ""
     tail: str = ""
@@ -148,6 +153,7 @@ class SpawnAiAircraft(SimCommand, tag="spawn_ai_aircraft"):
     airspeed_kt: float = 0.0
     plan: str = ""
     plan_position: float = 0.0
+    airport: str = ""  # parked_atc: the airport (ICAO)
 
 
 class SpawnVehicle(SimCommand, tag="spawn_vehicle"):
@@ -190,6 +196,7 @@ class AiTrack(SimCommand, tag="ai_track"):
     bank: float = 0.0  # degrees, right positive
     blend_s: float = 3.0
     steer_deg: float = 0.0  # its nose wheel on the ground, degrees, right positive
+    sunk_ft: float = 0.0  # kept this far under where it is, out of sight (an arrival's copy loading beside it)
 
 
 class AiLights(SimCommand, tag="ai_lights"):

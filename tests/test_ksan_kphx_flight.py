@@ -9,6 +9,7 @@ was cleared for the approach on a downwind leg pointing away from the airport.
 
 import gzip
 import json
+import re
 from pathlib import Path
 
 import msgspec
@@ -91,7 +92,7 @@ def test_the_check_in_gets_radar_contact_and_the_climb(replay):
     answer = after(replay, "1300 feet climbing 5000 feet")[0]
     # Still climbing to the clearance's 5,000: radar contact, and the next step as it gets near (not 17,000 at once).
     assert "radar contact" in answer and "climb" not in answer, answer
-    climbs = [line for line in after(replay, "1300 feet climbing 5000 feet", 20) if "Departure" in line and "climb and maintain" in line]
+    climbs = [line for line in after(replay, "1300 feet climbing 5000 feet", 20) if "Departure" in line and re.search(r"climb (?:and )?maintain", line)]
     assert climbs, "departure gives the next step on the way up"
 
 
@@ -328,11 +329,13 @@ def test_the_clearance_expects_the_cruise_when_the_plan_reaches_it(planned):
     assert "expect FL350 one zero minutes after departure" in clearance, clearance
 
 
-def test_the_descent_is_cleared_before_the_aircraft_starts_down(planned):
-    """The FMS began the descent at t=3000, 106 nm out, and ATC only answered it. With the plan's top of
-    descent ATC clears it first: descend via the filed arrival, when the crew is ready."""
-    descent = next(line for line in planned if "descend via the HYDRR1 arrival" in line)
-    assert float(descent.split("]")[0].strip("[ ")) < 2990, descent
+def test_the_descent_is_cleared_as_the_aircraft_starts_down(planned):
+    """The FMS began the descent at t=3000, 106 nm out, 23 nm before the plan's top of descent. ATC clears it near the
+    plan's (five minutes ahead was "a bit too far away"), or as soon as it sees the flight start down by itself: never
+    "check altitude"."""
+    descent = next(line for line in planned if "descend via the HYDRR1" in line)
+    assert float(descent.split("]")[0].strip("[ ")) < 3015, descent
+    assert not [line for line in planned if "ATC" in line and "check altitude" in line]
 
 
 @pytest.mark.parametrize("said", [

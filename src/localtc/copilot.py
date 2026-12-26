@@ -41,9 +41,15 @@ from localtc.sim_api import (
 )
 
 CopilotMode = Literal["assist", "full"]
+RETUNE_S, RETUNE_EVERY_S = 120.0, 15.0  # the sim loaded the flight again: COM1 looked after this long, put back this often
 QUIET_S = 4.0  # radio silence before the copilot starts a call of its own
 READY_AGAIN_S = 300.0  # "ready for departure" said: not said again for this long (tower has it)
 VACATED_WAIT_S = 120.0  # landed and handed to ground: its call waits this long at most for the runway to be left
+# ATC's calls with no readback it waits for that a crew answers anyway
+ACKNOWLEDGED = frozenset({"ground.taxi_amended", "ground.give_way", "ground.follow", "ground.give_way_follow",
+                          "ground.follow_close",
+                          "ground.continue_taxi", "ground.traffic_holding", "ground.traffic_rerouting",
+                          "ground.traffic_pulling_in", "ground.traffic_pushing_back"})
 AFTER_PUSH_S = 45.0  # pushed back and stopped: this long (engines going) before "ready to taxi"
 STARTED_AT_GATE_S = 20.0  # started up at the gate without a push: this long after, "ready to taxi" all the same
 MAX_REPEATS = 2  # the same words twice in a row; a third time won't go better
@@ -175,7 +181,7 @@ class CallWords:
             values = {"where": "", "information": "", "callsign": self._callsign(), **fields}
             if f is not None:
                 values["station"] = tg.station(f.station)
-            transition = regions.CURRENT.get().transition_ft
+            transition = regions.CURRENT.get().levels_from
             values = {k: ((f"{tg.flight_level}{tg.sep or ' '}{v // 100:03d}" if v >= transition else f"{v} {tg.feet}")
                           if k in ("level", "cleared") and isinstance(v, int) else v) for k, v in values.items()}
             return tg.pilot[key].format(**values)
@@ -285,8 +291,7 @@ class CallWords:
 
     def _destination(self) -> str:
         dest = self.engine.state.flight.destination
-        geometry = self.engine.geometry(dest)
-        return speech.airport_name(geometry.airport.name, dest) if geometry and dest else (dest or "destination")
+        return self.engine._airport_name(dest) if dest and self.engine.geometry(dest) else (dest or "destination")
 
 
 class Copilot(CallWords):
@@ -325,6 +330,8 @@ class Copilot(CallWords):
         self._checked_in: tuple[float, Facility, int] | None = None  # a check-in waiting for ATC's word, and the tries
         self._last_tuned: Facility | None = None  # the frequency before the last handoff (to go back to)
         self._assigned: tuple[int | None, float] = (None, 0.0)  # the cleared altitude, and since when
+        self._retuned_t = -math.inf  # when COM1 was last put back after the sim loaded the flight again
+        self._checkin_owed: tuple[Facility, float] | None = None  # a check-in dropped as the pilot tuned away before it, and when it was due to be made
         self._joined_called: Facility | None = None  # LocalTC started in the air: the controller already called
         self._alts: list[tuple[float, float]] = []  # the last TREND_S of altitude: climbing or descending, overall
         self._when_established: tuple[Facility, float] | None = None  # "contact tower when established": who, since when
@@ -402,6 +409,8 @@ class Copilot(CallWords):
         kept = []
         for q in self._queue:
             if q.item is not None and q.item.cancelled:
+                if q.kind == "checkin" and q.item.cancelled.startswith("the pilot tuned") and self.mode == "full":
+                    self._checkin_owed = q.facility, q.created  # made after all if the pilot comes back to them
                 if q.once and q.item.cancelled.startswith(("ATC spoke first", "the phase")):
                     self._done.discard(q.once)
                 continue
@@ -454,6 +463,20 @@ class Copilot(CallWords):
             self._push("say", tx.t, text=self._own("looking") or f"Looking, {self._callsign()}")
             return
         pending = st.pending
+        if pending is None and tx.instruction_id in ACKNOWLEDGED and (issued := st.issued.get(tx.instruction_id)) is not None \
+                and self.engine.library.get(tx.instruction_id).pilot_readback:
+            # Nothing ATC waits for, and answered all the same, as on any frequency (a new route, "give way", "follow
+            # it", "continue taxi": four calls in a row at Toronto, and the copilot sat silent)
+            self._push("say", max(tx.t, self.engine.radio_busy_until),
+                       text=self.engine.library.pilot_readback(tx.instruction_id, issued.slots))
+            return
+        if tx.instruction_id == "center.off_course" and self.mode == "full" \
+                and getattr(self.engine, "radio_language", "") in ("", "en"):
+            # "Say intentions", and the copilot has the radios: answered, not left to be asked again every ten minutes
+            # (nine times over Canada, a direct flown in the aircraft's own route)
+            self._push("say", max(tx.t, self.engine.radio_busy_until),
+                       text=f"We're following the route in our flight management, {self._callsign()}")
+            return
         if tx.instruction_id == "common.how_read":
             # Asked after a handoff nobody read back: the readback is the answer (it went out along with "loud and
             # clear", both at once, over each other).
@@ -539,13 +562,31 @@ class Copilot(CallWords):
         tuned = st.comms.tuned
         phase = st.phase
         joined = getattr(engine, "joined_to", None)
+        if joined is not None and joined is self._joined_called and self.mode == "full" and phase != "PARKED" \
+                and self.deck.continuity.settling(t, RETUNE_S) and st.comms.expected is joined \
+                and (tuned is None or tuned.station != joined.station) \
+                and t - self._retuned_t >= RETUNE_EVERY_S:
+            # The sim and the aircraft set COM1 again as they finish loading (twice, 5 and 36 s after): put back
+            self._retuned_t = t
+            self._push("tune", t, facility=joined)
+            return
         if joined is not None and joined is not self._joined_called and self.mode == "full":
+            self._retuned_t = t
             # LocalTC started in the air: over to the controller the flight is with now, and the check-in there.
             self._joined_called = joined
             here = tuned is not None and tuned.station == joined.station
             after = None if here else self._push("tune", t, facility=joined).due
+            if getattr(engine, "joined_back", False):
+                return  # (the sim loaded the flight again, still with them: the frequency put back, no new check-in)
             self._push("checkin", t, facility=joined, after=after, pause=self._rng.uniform(*CHECKIN_AFTER_S))
             return
+        if self._checkin_owed is not None and tuned is not None and tuned.matches(self._checkin_owed[0].mhz):
+            # Off to another frequency a moment and back: nobody had called them, and nobody did (Albuquerque Center
+            # worked the flight for twenty minutes without a check-in).
+            (owed, since), self._checkin_owed = self._checkin_owed, None
+            if not self._still_checked_in(owed.station) and self._pilot_said_t <= since:
+                self._push("checkin", t, facility=owed, pause=self._rng.uniform(*CHECKIN_AFTER_S))
+                return
         if phase == "PARKED" and getattr(engine, "_landed", False):
             return  # in at the gate at the end of the flight: no clearance or taxi to ask for (it called "ready to taxi")
         if phase == "PARKED" and self._vfr() and self._vfr_needs_clearance() and "vfr_departure" not in st.clearances:
@@ -797,26 +838,34 @@ class Copilot(CallWords):
         own = st.aircraft or own  # the engine's reading: the flight level up high, whatever the altimeter says
         alt = int(round(own.alt_indicated_ft / 100.0) * 100)
         assigned = st.assignments.altitude_ft
+
+        def say(feet: int) -> str:  # ("level FL330", not "level 33,000", over the transition altitude)
+            with regions.speaking(self.engine.region):
+                return speech.altitude_display(feet).replace(" feet", "")
+
+        def at_level(feet: int) -> str:  # "flight level 330", not "level flight level 330"
+            return said if (said := say(feet)).startswith("FL") else f"level {said}"
+
         atis = self._with_atis(st.flight.destination) if f.controller == "approach" else ""
         if getattr(self.engine, "_going_around", False):
             # Sent back from tower: going around, and nothing about the ATIS (heard it once already).
             return self._own("going_around_level", f, level=alt) or \
-                f"{f.station}, {cs}, going around, {alt:,}" + (f" climbing {assigned:,}" if assigned and assigned > alt + 300 else "")
+                f"{f.station}, {cs}, going around, {say(alt)}" + (f" climbing {say(assigned)}" if assigned and assigned > alt + 300 else "")
         star = self.engine.cfg.star
         vs = self._trend_fpm(own.vs_fpm)
         if getattr(self.engine, "_via_floor", None) is not None and star and vs < -300:
             return (self._own("descending_via", f, level=alt, procedure=star) or
-                    f"{f.station}, {cs}, {alt:,} descending via the {star}") + atis
+                    f"{f.station}, {cs}, {say(alt)} descending via the {star}") + atis
         if assigned and abs(assigned - alt) > 300:
             if assigned > alt and vs < -300:  # going down below an old clearance: say what it's doing
-                return (self._own("descending_only", f, level=alt) or f"{f.station}, {cs}, {alt:,} descending") + atis
+                return (self._own("descending_only", f, level=alt) or f"{f.station}, {cs}, {say(alt)} descending") + atis
             stale = self._t - self._assigned[1] > LEVEL_STALE_S
             if stale and ((assigned > alt and vs < 300) or (assigned < alt and vs > -300)):
                 # Cleared higher and still level (five hours of "35,000 climbing 37,000" at 35,000): as it is.
-                return (self._own("level", f, level=alt) or f"{f.station}, {cs}, level {alt:,}") + atis
+                return (self._own("level", f, level=alt) or f"{f.station}, {cs}, {at_level(alt)}") + atis
             verb = "climbing" if assigned > alt else "descending"
-            return (self._own(verb, f, level=alt, cleared=assigned) or f"{f.station}, {cs}, {alt:,} {verb} {assigned:,}") + atis
-        return (self._own("level", f, level=alt) or f"{f.station}, {cs}, level {alt:,}") + atis
+            return (self._own(verb, f, level=alt, cleared=assigned) or f"{f.station}, {cs}, {say(alt)} {verb} {say(assigned)}") + atis
+        return (self._own("level", f, level=alt) or f"{f.station}, {cs}, {at_level(alt)}") + atis
 
     def _trend_fpm(self, now: float) -> float:
         """Feet a minute over the last TREND_S, not this instant's: "33,500 descending" was said to Milano climbing to
@@ -849,6 +898,10 @@ class Copilot(CallWords):
                                      ttl=max(STALE_S, item.due - t + STALE_S), again=again)
         self._queue.append(item)
         self._queue.sort()
+        if kind == "say" and text:
+            ahead = getattr(self.engine, "copilot_ahead", None)
+            if ahead is not None:
+                ahead(text)  # known before it's due: its voice made meanwhile
         return item
 
     def _fire(self, item: _Queued, t: float) -> list[Action]:

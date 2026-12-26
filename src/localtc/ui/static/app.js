@@ -90,6 +90,10 @@ function connect() {
   on("radio_history", (lines) => { clearLog(); lines.forEach(addLine); });
   on("trail", (points) => MapView.setTrail(points));
   on("radio", addLine);
+  on("radio_repeat", (r) => {  // the same warning again: counted on its line
+    const row = [...document.querySelectorAll("#log .line.system")].reverse().find((x) => x.dataset.text === r.text);
+    if (row) row.querySelector(".times").textContent = ` (${r.count})`;
+  });
   on("own", setOwn);
   on("traffic", (t) => { S.traffic = t; MapView.traffic(t); });
   on("network_traffic", (t) => { S.networkTraffic = t; MapView.network(t); });
@@ -292,7 +296,8 @@ function addLine(l) {
     case "note":
       body = `<span class="body">&#9873; ${esc(l.text)}</span>`; break;
     default:
-      body = `<span class="body">${l.kind === "phase" ? "&mdash; " : ""}${esc(l.text)}</span>`;
+      if (l.kind === "system") row.dataset.text = l.text;
+      body = `<span class="body">${l.kind === "phase" ? "&mdash; " : ""}${esc(l.text)}<span class="times">${l.count > 1 ? ` (${l.count})` : ""}</span></span>`;
   }
   // A play button where the audio was kept: everyone who spoke (Settings → ATC voice → Play buttons).
   const play = l.audio ? `<button class="play" data-audio="${esc(l.audio)}" data-kind="${esc(l.kind)}" title="Play it again" aria-label="Play">&#9654;</button>` : "";
@@ -375,6 +380,10 @@ function setOwn(o) {
   S.own = o;
   S.ownAt = Date.now();
   $("#com1").textContent = mhz(o.com1);
+  // LocalTC's own radio (Settings > ATC): COM1 here is LocalTC's, not the aircraft's; the aircraft's two are the network's.
+  const own = !!S.state?.online?.own_radio;
+  $("#pick-com1 .rlabel").textContent = own ? "LocalTC" : "COM1";
+  $("#pick-com1").title = own ? "LocalTC's own radio: click a frequency to set it, or type one in" : "Transmit on COM1";
   FreqTable.now();
   $("#com2").textContent = o.com2 ? mhz(o.com2) : "OFF";
   $("#com1").classList.toggle("active", o.tx !== 2);
@@ -398,10 +407,13 @@ setInterval(zulu, 1000);
 
 /* The plan's off-block time beside it, while the flight's at the gate: "2300Z +12" (late), "2300Z -8" (to go); its on-block
    time after that. A plan hours from the sim's clock isn't held to (crew.turnaround), and isn't shown. */
-function blockTime(box, label, when, zulu) {
-  const secs = ((when % 86400) - zulu + 129600) % 86400 - 43200;
-  const m = Math.round(-secs / 60), of = Math.floor((when % 86400) / 60);
-  label.textContent = `${String(Math.floor(of / 60)).padStart(2, "0")}${String(of % 60).padStart(2, "0")}Z ${m > 0 ? "+" : ""}${m}`;
+function blockTime(box, label, when, zulu, near = 0) {
+  // The sim's clock is only a time of day: the day is the one that puts it nearest to ``near`` seconds to go (a flight of
+  // more than 12 hours was "+610" late at its on-block time as it left the gate).
+  const secs = ((when % 86400) - zulu - near + 129600 + 86400) % 86400 - 43200 + near;
+  const m = Math.round(-secs / 60), of = Math.floor((when % 86400) / 60), far = Math.abs(m);
+  const off = far < 60 ? String(far) : `${Math.floor(far / 60)}:${String(far % 60).padStart(2, "0")}`;
+  label.textContent = `${String(Math.floor(of / 60)).padStart(2, "0")}${String(of % 60).padStart(2, "0")}Z ${m > 0 ? "+" : m < 0 ? "-" : ""}${off}`;
   box.classList.toggle("late", m > 0);
   return secs;
 }
@@ -419,7 +431,11 @@ function offBlock() {
   const secs = out && known && !gone ? blockTime(box, $("#offblock-time"), out, own.zulu) : null;
   box.hidden = secs == null || Math.abs(secs) > 3 * 3600;
   if (!box.hidden) S.offBlockHeld = out;  // the sim's clock is on the plan's: its on-block time means something too
-  const inSecs = into && known && gone && S.offBlockHeld === out ? blockTime(inBox, $("#onblock-time"), into, own.zulu) : null;
+  // Leaving the gate it's the whole flight off; from then on, as far off as it was a moment ago
+  if (!gone || S.inFor !== into) { S.inFor = into; S.inSecs = null; }
+  const inSecs = into && known && gone && S.offBlockHeld === out
+    ? blockTime(inBox, $("#onblock-time"), into, own.zulu, S.inSecs ?? into - out) : null;
+  S.inSecs = inSecs;
   inBox.hidden = inSecs == null;
 }
 setInterval(offBlock, 5000);
@@ -601,10 +617,20 @@ $("#ap-freqs").addEventListener("click", (e) => {
 
 async function tune(f) {
   const radio = S.own?.tx === 2 ? 2 : 1;
-  try { await api("radio/tune", { mhz: f, radio }); toast(radio === 2 ? `COM2 ${mhz(f)}` : `COM1 ${mhz(f)}`); } catch (e) { fail(e); }
+  const name = S.state?.online?.own_radio ? "LocalTC" : radio === 2 ? "COM2" : "COM1";
+  try { await api("radio/tune", { mhz: f, radio }); toast(`${name} ${mhz(f)}`); } catch (e) { fail(e); }
 }
 for (const radio of [1, 2]) {
   $(`#pick-com${radio}`).onclick = async () => {
+    if (S.state?.online?.own_radio) {
+      if (radio !== 1) return;  // the aircraft's COM2 is the network's: nothing of LocalTC's to transmit on
+      const typed = prompt("LocalTC's radio: frequency (118.000-136.990)", S.own?.com1 ? S.own.com1.toFixed(3) : "");
+      const f = Number(String(typed || "").replace(",", "."));
+      if (typed && f >= 118 && f <= 137) {
+        try { await api("radio/tune", { mhz: f, radio: 1 }); toast(`LocalTC ${mhz(f)}`); } catch (e) { fail(e); }
+      } else if (typed) toast(`${typed} isn't a COM frequency`);
+      return;
+    }
     try { await api("radio/select", { radio }); } catch (e) { fail(e); }
   };
 }
@@ -2034,7 +2060,8 @@ $("#wrapped-back").onclick = () => {
 /** LocalTC's traffic now, in a line or two (Settings). */
 function trafficStatus(s) {
   if (!s || s.mode === "off") return "";
-  const parts = [`${s.live} real flights`, `${s.parked} parked`];
+  const still = s.static ?? 0, gates = Math.max(0, s.parked - still);  // (only there to fill a stand, and real ones at theirs)
+  const parts = [`${s.live + gates} real flights (${gates} at their gates)`, `${still} static`];
   if (s.source) parts.push(`positions from ${s.source}`);
   parts.push(s.fsltl ? "FSLTL models" : "the sim's models (FSLTL isn't installed)");
   if (s.light_models === 0) parts.push("no light aircraft or business jet models installed, so the GA ramps stay empty");
@@ -2070,8 +2097,9 @@ const Settings = {
   },
   async save(section, key, value) {
     try {
-      const r = await api("settings", { settings: { [section]: { [key]: value } } });
-      if (S.settings) S.settings.settings[section][key] = value;
+      const changes = typeof key === "string" ? { [key]: value } : key;
+      const r = await api("settings", { settings: { [section]: changes } });
+      if (S.settings) Object.assign(S.settings.settings[section], changes);
       if ($("#restart-bar")) $("#restart-bar").hidden = !r.restart;
       if ($("#saved-note")) {
         $("#saved-note").textContent = "Saved";
@@ -2088,21 +2116,71 @@ const Settings = {
   // Cloud language models: optional, off by default, recommended for quality. Keys go to the system's credential
   // store through the app and never come back to the page.
   hasCloud(st) {
-    return !!st.cloud?.enabled && (S.cloud?.providers || []).some((p) => p.key === "none" || p.has_key);
+    if (!st.cloud?.enabled) return false;
+    return (S.cloud?.providers || []).some((p) => this.cloudServiceEnabled(st, p) && this.cloudServiceReady(p));
+  },
+  cloudServiceEnabled(st, p) {
+    return !st.cloud.disabled.includes(p.id) && (p.subscription || p.custom || st.cloud.order.includes(p.id));
+  },
+  cloudServiceReady(p) {
+    if (p.subscription) return S.cloud.chatgpt?.state === "connected";
+    return p.custom ? p.set_up : p.has_key;
+  },
+  chatgptControls(chatgpt, cloud) {
+    const state = chatgpt.state;
+    const busy = ["signing-in", "cancelling", "disconnecting"].includes(state);
+    const ready = state === "connected";
+    const efforts = [["model", "Model default"],
+      ["none", "None"], ["minimal", "Minimal"], ["low", "Low"], ["medium", "Medium"], ["high", "High"],
+      ["xhigh", "Extra high"], ["max", "Maximum"]];
+    const effortOptions = (selected) => efforts.map(([value, label]) =>
+      `<option value="${value}" ${value === selected ? "selected" : ""}>${esc(label)}</option>`).join("");
+    const statuses = {
+      connected: "Connected", disconnected: "Not connected", consent: "Plan usage needs approval",
+      unreadable: "Saved connection unavailable", unsupported: "Available on Windows",
+      "signing-in": "Finish signing in in your browser…", cancelling: "Cancelling…", disconnecting: "Disconnecting…",
+    };
+    return `<div id="cloud-chatgpt">
+        <div class="small muted">Use your ChatGPT plan for eligible AI requests.</div>
+        <div class="small" role="status">${esc(statuses[state] || "Not connected")}${chatgpt.detail ? ` · ${esc(chatgpt.detail)}` : ""}</div>
+        <div class="cloud-key">
+          ${(!busy && ["connected", "disconnected", "consent"].includes(state)) ? `<button class="btn small" data-chatgpt-action="sign-in">${ready ? "Sign in again" : "Sign in with ChatGPT"}</button>` : ""}
+          ${state === "signing-in" ? '<button class="btn small" data-chatgpt-action="cancel">Cancel</button>' : ""}
+          ${ready ? '<button class="btn small" data-cloud-test="chatgpt-plan">Test connection</button>' : ""}
+          ${["connected", "consent", "unreadable"].includes(state) ? '<button class="btn small" data-chatgpt-action="disconnect">Disconnect</button>' : ""}
+          ${state !== "unsupported" ? '<a class="small" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a>' : ""}
+        </div>
+        <div class="small cloud-test" id="cloud-test-chatgpt-plan" role="status"></div>
+        ${state === "unsupported" ? "" : `<form class="chatgpt-model-settings" id="chatgpt-model-settings">
+          <div class="chatgpt-model-fields">
+            <label class="chatgpt-model-name">Model name<input id="chatgpt-model" value="${esc(cloud.chatgpt_model)}" maxlength="200" spellcheck="false" required></label>
+            <label class="chatgpt-effort">ATC effort<select id="chatgpt-atc-effort">${effortOptions(cloud.chatgpt_atc_effort)}</select></label>
+            <label class="chatgpt-effort">Copilot / crew effort<select id="chatgpt-crew-effort">${effortOptions(cloud.chatgpt_crew_effort)}</select></label>
+            <button type="submit" class="btn small">Save settings</button>
+            ${ready ? '<button type="button" id="chatgpt-load-models" class="btn small" aria-controls="chatgpt-model-picker" aria-expanded="false">Load available models</button>' : ""}
+          </div>
+          <label class="chatgpt-model-picker" id="chatgpt-model-picker" hidden>Available models<select id="chatgpt-models" size="6"></select></label>
+        </form>
+        <div class="small muted" id="chatgpt-model-status" role="status">Save to apply from the next flight. Test connection uses the saved settings.</div>`}
+      </div>`;
   },
   cloudCard(st) {
     const c = S.cloud;
     if (!c) return "";
     const on = !!st.cloud?.enabled;
-    const kinds = { none: ["No key", "ok"], free: ["Free key", ""], required: ["Paid key", "muted"], optional: ["Your own", ""] };
-    const ready = (p) => (p.custom ? p.set_up : p.key === "none" || p.has_key);
+    const chatgpt = c.chatgpt || { state: "unsupported" };
+    const kinds = { free: ["Free key", ""], required: ["Paid key", "muted"], optional: ["Your own", ""] };
+    const enabled = (p) => this.cloudServiceEnabled(st, p);
+    const ready = (p) => enabled(p) && this.cloudServiceReady(p);
     const live = Object.fromEntries((c.live || []).map((r) => [r.route.split("/")[0], r]));
     const state = (p) => {
       const r = live[p.id];
+      if (!enabled(p)) return '<span class="mstatus muted">disabled</span>';
       if (r?.dead) return `<span class="mstatus missing">${esc(r.dead)}</span>`;
       if (r?.resting_s) return `<span class="mstatus missing">resting ${r.resting_s} s</span>`;
       if (r?.ok) return `<span class="mstatus ok">&#10003; ${r.ok} answers</span>`;
       if (ready(p)) return '<span class="mstatus ok">ready</span>';
+      if (p.subscription) return '<span class="mstatus muted">needs ChatGPT sign-in</span>';
       return p.custom ? '<span class="mstatus muted">needs an address and a model</span>' : '<span class="mstatus muted">needs a key</span>';
     };
     return `<div class="card" id="cloud-card" data-section="models">
@@ -2110,27 +2188,27 @@ const Settings = {
         <p class="muted small">A large model in the cloud understands your calls and words ATC's and the copilot's replies far
           better than one small enough to run beside the sim, and it's given the whole flight (the route, every clearance,
           the ATIS, what was said) where the model on this PC gets only the essentials. Off unless you turn it on: while it's
-          on, what you say and your flight's details go to the service answering. Mistral is tried first (the most generous free
-          limits), Pollinations (no key) last; one that's busy, out of allowance or down steps aside and the next answers.</p>
+          on, what you say and your flight's details go to the service answering. One that's
+          busy, out of allowance or down steps aside and the next answers.</p>
         <label class="check-row"><input type="checkbox" id="s-cloud" ${on ? "checked" : ""}> Use cloud language models (from the next flight)</label>
         <label class="check-row"><input type="checkbox" id="s-cloud-local" ${st.cloud?.local_fallback ? "checked" : ""}> When every cloud service fails, the model on this PC answers (if Ollama is running)</label>
         ${c.via ? `<p class="small">This flight's last answer came from <b>${esc(c.via)}</b>.</p>` : ""}
         <details class="cloud-services" ${this.cloudOpen?.has("_all") ? "open" : ""} data-cloud-fold="_all">
           <summary><b>Services</b> <span class="muted small">${c.providers.filter(ready).length} of ${c.providers.length} ready</span></summary>
         <div class="cloud-list">${c.providers.map((p) => `<details class="cloud-row" data-provider="${p.id}" data-cloud-fold="${p.id}" ${this.cloudOpen?.has(p.id) ? "open" : ""}>
-          <summary class="cloud-name"><b>${esc(p.name)}</b> <span class="cloud-kind ${kinds[p.key][1]}">${kinds[p.key][0]}</span> ${state(p)}</summary>
+          <summary class="cloud-name"><b>${esc(p.name)}</b> ${p.subscription ? '<span class="cloud-kind">Subscription</span>' : `<span class="cloud-kind ${kinds[p.key][1]}">${kinds[p.key][0]}</span>`} ${state(p)}</summary>
           <div class="cloud-body">
-            ${p.custom ? this.customCloud(p) : `<div class="small muted">${esc(p.note)} ${p.signup && p.key !== "none" ? `<a href="${esc(p.signup)}">Get a key</a>` : ""}</div>
+            <label class="check-row"><input type="checkbox" data-cloud-enabled="${esc(p.id)}" ${enabled(p) ? "checked" : ""} ${p.subscription && chatgpt.state === "unsupported" ? "disabled" : ""}> Use ${esc(p.name)} for cloud requests</label>
+            ${p.subscription ? this.chatgptControls(chatgpt, st.cloud) : `${p.custom ? this.customCloud(p) : `<div class="small muted">${esc(p.note)} ${p.signup ? `<a href="${esc(p.signup)}">Get a key</a>` : ""}</div>
             <div class="small muted">Models, in order: ${p.models.map(esc).join(", ")}</div>`}
-          <div class="cloud-key">${p.key === "none" ? "" : `<input type="password" autocomplete="off" spellcheck="false"
+          <div class="cloud-key"><input type="password" autocomplete="off" spellcheck="false"
               placeholder="${p.has_key ? "Key saved: paste a new one to replace it" : p.id === "cloudflare" ? "ACCOUNT_ID:API_TOKEN" : p.custom ? "Its API key, if it needs one" : "Paste your API key"}" data-key="${p.id}">
-            <button class="btn small" data-key-save="${p.id}">Save</button>${p.has_key ? `<button class="btn small" data-key-clear="${p.id}">Remove</button>` : ""}`}
+            <button class="btn small" data-key-save="${p.id}">Save</button>${p.has_key ? `<button class="btn small" data-key-clear="${p.id}">Remove</button>` : ""}
             <button class="btn small" data-cloud-test="${p.id}" ${ready(p) ? "" : "disabled"}>Test</button></div>
-          <div class="small cloud-test" id="cloud-test-${p.id}"></div></div></details>`).join("")}</div>
+          <div class="small cloud-test" id="cloud-test-${p.id}"></div>`}</div></details>`).join("")}</div>
         </details>
-        <p class="muted small">Qwen Chat's, Qoder's and OpenCode's own unlimited free use is only for their own apps, so LocalTC
-          can't use them. The order and each
-          service's models can be changed in the settings file ([cloud] order, models).</p>
+        <p class="muted small">Service changes apply from the next flight. Only enabled services can answer or act as a fallback.
+          Change the provider order and configured models in the settings file ([cloud] order, models).</p>
       </div>`;
   },
   // Your own service speaking the OpenAI chat-completions API: its address, its models and a name (the key below, kept
@@ -2263,7 +2341,128 @@ const Settings = {
   },
   bindCloud() {
     const on = (id, ev, fn) => $(id)?.addEventListener(ev, fn);
+    this.chatgptPickerEvents?.abort();
+    this.chatgptPickerEvents = null;
     on("#s-cloud", "change", (e) => this.save("cloud", "enabled", e.target.checked));
+    on("#chatgpt-model-settings", "submit", async (event) => {
+      event.preventDefault();
+      const button = event.submitter || $("#chatgpt-model-settings button[type=submit]");
+      const input = $("#chatgpt-model");
+      const status = $("#chatgpt-model-status");
+      const model = input.value.trim();
+      if (!model || /\s/.test(model)) {
+        status.textContent = "Enter a model name without spaces.";
+        input.focus();
+        return;
+      }
+      button.disabled = true;
+      if (await this.save("cloud", { chatgpt_model: model, chatgpt_atc_effort: $("#chatgpt-atc-effort").value,
+        chatgpt_crew_effort: $("#chatgpt-crew-effort").value })) {
+        input.value = model;
+        status.textContent = "Model settings saved. Test the connection now or use them from the next flight.";
+        $("#cloud-test-chatgpt-plan").textContent = "";
+      }
+      button.disabled = false;
+    });
+    const picker = $("#chatgpt-model-picker"), modelsButton = $("#chatgpt-load-models");
+    const list = $("#chatgpt-models"), modelStatus = $("#chatgpt-model-status");
+    const closePicker = (message = "Save to apply from the next flight. Test connection uses the saved settings.") => {
+      this.chatgptPickerEvents?.abort();
+      this.chatgptPickerEvents = null;
+      picker.hidden = true;
+      modelsButton.setAttribute("aria-expanded", "false");
+      modelStatus.textContent = message;
+    };
+    const chooseModel = () => {
+      if (!list.value) return;
+      const input = $("#chatgpt-model");
+      input.value = list.value;
+      closePicker("Model selected. Save settings to apply it.");
+      input.focus();
+    };
+    on("#chatgpt-models", "click", (event) => {
+      // Native listboxes can dispatch clicks to the select itself. Leave its scrollbar alone.
+      if (event.target.tagName === "OPTION" || event.clientX < list.getBoundingClientRect().left + list.clientLeft + list.clientWidth) {
+        chooseModel();
+      }
+    });
+    on("#chatgpt-models", "keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        chooseModel();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        closePicker();
+        modelsButton.focus();
+      }
+    });
+    on("#chatgpt-load-models", "click", async () => {
+      if (!picker.hidden) { closePicker(); return; }
+      const button = modelsButton, status = modelStatus;
+      button.disabled = true;
+      status.textContent = "Loading models…";
+      try {
+        const { models } = await api("cloud/chatgpt/models", {});
+        if (!list.isConnected) return;
+        list.replaceChildren(...models.map(({ label, slug }) => new Option(label === slug ? slug : `${label} (${slug})`, slug)));
+        list.selectedIndex = -1;
+        list.size = Math.max(2, Math.min(6, models.length));
+        status.textContent = models.length ? `${models.length} available. Choose a model or enter its name.` : "No models were listed for this account.";
+        if (models.length) {
+          picker.hidden = false;
+          button.setAttribute("aria-expanded", "true");
+          this.chatgptPickerEvents = new AbortController();
+          const dismissOutside = (event) => {
+            if (!picker.contains(event.target) && !button.contains(event.target)) closePicker();
+          };
+          document.addEventListener("click", dismissOutside, { signal: this.chatgptPickerEvents.signal });
+          document.addEventListener("focusin", dismissOutside, { signal: this.chatgptPickerEvents.signal });
+          list.focus();
+        }
+      } catch (err) { status.textContent = err.message; }
+      finally { button.disabled = false; }
+    });
+    const renderCloud = () => {
+      if ($("#cloud-card")) {
+        const restart = $("#restart-bar")?.hidden === false;
+        this.render();
+        if (restart) $("#restart-bar").hidden = false;
+      }
+    };
+    let savingService = false;
+    $$('[data-cloud-enabled]').forEach((input) => (input.onchange = async () => {
+      if (savingService) { input.checked = !input.checked; return; }
+      savingService = true;
+      const id = input.dataset.cloudEnabled;
+      const { disabled, order } = S.settings.settings.cloud;
+      const changes = { disabled: input.checked ? disabled.filter((pid) => pid !== id) : [...new Set([...disabled, id])] };
+      if (input.checked && !order.includes(id) && id !== "chatgpt-plan" && id !== "custom") changes.order = [...order, id];
+      if (await this.save("cloud", changes)) renderCloud();
+      else input.checked = !input.checked;
+      savingService = false;
+    }));
+    const refreshChatgpt = (status) => {
+      S.cloud.chatgpt = status;
+      renderCloud();
+    };
+    const pollChatgpt = () => {
+      if (this.chatgptPoll || !["signing-in", "cancelling", "disconnecting"].includes(S.cloud?.chatgpt?.state)) return;
+      this.chatgptPoll = setTimeout(async () => {
+        try {
+          const status = await api("cloud/chatgpt");
+          if (status.state !== S.cloud.chatgpt.state || status.detail !== S.cloud.chatgpt.detail) refreshChatgpt(status);
+        } catch (err) { fail(err); return; }
+        finally { this.chatgptPoll = null; }
+        if ($("#cloud-chatgpt")) pollChatgpt();
+      }, 1000);
+    };
+    pollChatgpt();
+    $$("[data-chatgpt-action]").forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      try { refreshChatgpt(await api("cloud/chatgpt", { action: b.dataset.chatgptAction })); }
+      catch (err) { fail(err); }
+      finally { b.disabled = false; }
+    }));
     const ttsRefresh = async (v) => { S.tts = v || await api("tts"); this.render(); };
     on("#s-kokoro-get", "click", async () => {
       try { await api("models/install", { kinds: ["kokoro"] }); toast("Downloading the voice library ..."); } catch (e) { fail(e); }
@@ -2308,7 +2507,7 @@ const Settings = {
       const id = b.dataset.cloudTest, out = $(`#cloud-test-${id}`);
       b.disabled = true; out.textContent = "Asking ...";
       try {
-        const { results } = await api("cloud/test", { provider: id });
+        const { results } = id === "chatgpt-plan" ? await api("cloud/chatgpt/test", {}) : await api("cloud/test", { provider: id });
         out.innerHTML = results.length ? results.map((r) => r.ok
           ? `<span class="ok">&#10003; ${esc(r.route)} answered in ${(r.ms / 1000).toFixed(1)} s</span>`
           : `<span class="bad">&#10007; ${esc(r.route)}: ${esc(r.detail)}</span>`).join("<br>") : "Nothing to test: it needs a key.";
@@ -2473,7 +2672,7 @@ const Settings = {
         <label class="check-row"><input type="checkbox" id="s-cabin-interphone" ${st.cabin.interphone ? "checked" : ""}> Calls to the flight deck: boarding complete, cabin secure for takeoff and landing</label>
         <label class="check-row"><input type="checkbox" id="s-cabin-chime" ${st.cabin.chime ? "checked" : ""}> Cabin chime: before an announcement, and when the seatbelt sign changes</label>
         <label class="check-row"><input type="checkbox" id="s-cabin-music" ${st.cabin.boarding_music ? "checked" : ""}> Boarding music: quietly in the cabin while people get on and off</label>
-        <span class="hint" translate="no">Music: "Airport Lounge", "Lobby Time", "Bossa Antigua", "Smooth Lovin", "Easy Lemon", Kevin MacLeod (incompetech.com), licensed under Creative Commons: By Attribution 3.0. Chime: "Airplane Chime Sound Effect" by Sharelk (CC0).</span>
+        <span class="hint" translate="no">Music: "Airport Lounge", "Lobby Time", "Bossa Antigua", "Smooth Lovin", "Easy Lemon", "Jazz Brunch", "George Street Shuffle", "Laid Back Guitars", "Cool Vibes", "Breaktime", Kevin MacLeod (incompetech.com), licensed under Creative Commons: By Attribution 3.0. Chime: "Airplane Chime Sound Effect" by Sharelk (CC0).</span>
         </div>
       </div>
 
@@ -2518,6 +2717,7 @@ const Settings = {
             where it's from and how old it is. Takes effect on the next flight.</span></label></div>
         <label class="check-row"><input type="checkbox" id="s-online" ${st.atc.online_integration ? "checked" : ""}> VATSIM/IVAO controller integration: on the ATC tab you choose Only LocalTC, VATSIM hybrid or IVAO hybrid for each flight. With a network, its controllers on your route are looked up each minute, the copilot tells you when one covers your airspace and the frequency to set on COM1, and LocalTC's ATC stays quiet while you're on theirs. Where nobody covers you, LocalTC's ATC takes over again. The choice can be changed in flight too, and applies at once</label>
         <div class="hint small muted">On VATSIM, who works which sector comes from the VATGlasses data project (<a href="https://github.com/vatglasses-project/vatglasses-data" target="_blank" rel="noopener">github.com/vatglasses-project/vatglasses-data</a>, CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.</div>
+        <label class="check-row"><input type="checkbox" id="s-own-radio" ${st.atc.own_radio ? "checked" : ""}> LocalTC's own radio, for flying beside VATSIM or IVAO: LocalTC's ATC gets a frequency of its own, a third radio shown in place of COM1 at the top (click it to type one in, or click a frequency on the ATC tab). LocalTC hears you whichever COM your aircraft transmits on and never touches the aircraft's radios, so they stay free for the network (unicom, guard). The copilot, and a handoff you read back, change LocalTC's radio. Takes effect on the next flight</label>
         <label class="check-row"><input type="checkbox" id="s-taxi-ribbon" ${st.atc.taxi_guide ? "checked" : ""}> Taxi guidance: green arrows on the ground along the route ground gave you, a red stop bar short of a runway you aren't cleared onto or across. LocalTC puts its arrows in the sim's Community folder when you turn this on; they show from the sim's next start</label>
         <label class="check-row"><input type="checkbox" id="s-sim-panel" ${st.ui.sim_panel !== false ? "checked" : ""}> LocalTC button on the sim's toolbar: the radio log and the radios in a window inside the sim, for VR. Its package goes in the sim's Community folder; the button shows from the sim's next start, with LocalTC running</label>
       </div>
@@ -2543,19 +2743,26 @@ const Settings = {
             return `<div class="row"><label>Static aircraft on the ramps<select id="s-traffic-parked">${[["auto", "Auto: as busy as the airport is at that hour"],
               ["fixed", "Fixed: always the most below"], ["none", "None"]].map(([v, label]) =>
               `<option value="${v}" ${v === fill ? "selected" : ""}>${label}</option>`).join("")}</select></label>
-              <label>Up to<select id="s-traffic-max-parked">${pick(t.max_parked ?? 12, [5, 12, 20, 30, 40, 60, 80])}</select></label></div>
+              <label>Up to<select id="s-traffic-max-parked">${pick(t.max_parked ?? 30, [5, 12, 20, 30, 40, 60, 80])}</select></label></div>
             <div class="row"><label>Parked airliners at the gates<select id="s-traffic-gates">${[["auto", "Auto: as busy as the airport is at that hour, never every gate"],
               ["fixed", "Fixed: always the most below"], ["none", "None: the real aircraft only"]].map(([v, label]) =>
               `<option value="${v}" ${v === (t.gates || "auto") ? "selected" : ""}>${label}</option>`).join("")}</select></label>
               <label>Up to<select id="s-traffic-max-gates">${pick(t.max_gates ?? 30, [5, 12, 20, 30, 40, 60, 80])}</select></label></div>
             <span class="hint">Auto goes by the airport's size, the local time there (busy mornings and evenings, a quiet night) and how busy the live traffic shows it today.</span>
             <span class="hint">At the gates, Auto counts the real aircraft already there and always leaves a quarter of the gates free for the arrivals and you.</span>
+            <span class="hint">The first “Up to” is every static aircraft, on the ramps and at the gates together; the second, how many of them at the gates at most. Real flights at their gates are never counted in it.</span>
             <span class="hint">LocalTC manages the real aircraft itself: how many by the sim's frame rate, and which by where you are, with arrivals, departures and the gates all kept in. Static aircraft cost frames too: fewer if it suffers. From the next flight.</span>
             <div class="row"><label>Today's real departures, replayed<select id="s-traffic-replay">${[["auto", "Auto: where the live feed has nobody moving on the ground"],
               ["on", "On: at every airport"], ["off", "Off"]].map(([v, label]) =>
               `<option value="${v}" ${v === (t.replay_departures || "auto") ? "selected" : ""}>${label}</option>`).join("")}</select></label></div>
             <span class="hint">Most airports' receivers don't hear the aircraft on the ground, so nothing pushes back or taxis out there. There, the flights that really left the airport today come back 75 minutes later: at a gate 45 minutes before their push, with their own callsign, aircraft, livery and destination, then pushed back, taxied and flown out on their real track. From OpenSky and the live feed, no account.</span>
-            <label class="check-row"><input type="checkbox" id="s-traffic-vehicles" ${t.ground_vehicles ? "checked" : ""}> Ground vehicles: ops cars, tugs, buses and trucks driving about the airport you're at; one crossing a runway asks the tower first (MSFS 2024)</label>`;
+            <label class="check-row"><input type="checkbox" id="s-traffic-vehicles" ${t.ground_vehicles ? "checked" : ""}> Ground vehicles: ops cars, tugs, buses and trucks driving about the airport you're at; one crossing a runway asks the tower first (MSFS 2024)</label>
+            <label class="check-row"><input type="checkbox" id="s-traffic-jetways" ${t.jetways ? "checked" : ""}> Jetways for the traffic at the gates (experimental, MSFS 2024)</label>
+            <span class="hint">Each airliner at a gate is parked by the sim's own ATC, so the gate's jetway comes to it, and the sim picks the gate. The arrivals LocalTC lands taxi in to the gate the sim gives them, and a departure's jetway goes back before its push. From the next aircraft made.</span>
+            <div class="row"><label>With VATSIM or IVAO<select id="s-traffic-network">${[["off", "Off: the network's aircraft only"],
+              ["static", "Static aircraft: parked at the gates and on the ramps, nothing moving"], ["all", "All of it: the live flights too"]].map(([v, label]) =>
+              `<option value="${v}" ${v === (t.with_network || "off") ? "selected" : ""}>${label}</option>`).join("")}</select></label></div>
+            <span class="hint">For flights with VATSIM or IVAO hybrid chosen on the ATC tab. Only you see LocalTC's aircraft: the network's controllers and other pilots don't. A static one goes when a pilot of the network comes to its stand. Applies at once, in flight too.</span>`;
           })()}
         </div>
       </div>
@@ -2766,6 +2973,9 @@ const Settings = {
     on("#s-strict", "change", (e) => this.save("atc", "strict_callsign", e.target.checked));
     on("#s-fpln-rwy", "change", (e) => this.save("atc", "enforce_fpln_runways", e.target.checked));
     on("#s-real-gates", "change", (e) => this.save("atc", "real_gates", e.target.checked));
+    on("#s-own-radio", "change", async (e) => {
+      if (await this.save("atc", "own_radio", e.target.checked)) S.state.online = { ...(S.state.online || {}), own_radio: e.target.checked };
+    });
     on("#s-online", "change", async (e) => {
       if (!(await this.save("atc", "online_integration", e.target.checked))) return;
       S.state.online = { ...(S.state.online || {}), integration: e.target.checked, ...(e.target.checked ? { network: "local" } : {}) };
@@ -2783,6 +2993,8 @@ const Settings = {
     on("#s-traffic-gates", "change", (e) => { parkedLimit(); this.save("traffic", "gates", e.target.value); });
     on("#s-traffic-max-gates", "change", () => this.save("traffic", "max_gates", Number(val("#s-traffic-max-gates"))));
     on("#s-traffic-vehicles", "change", (e) => this.save("traffic", "ground_vehicles", e.target.checked));
+    on("#s-traffic-jetways", "change", (e) => this.save("traffic", "jetways", e.target.checked));
+    on("#s-traffic-network", "change", (e) => this.save("traffic", "with_network", e.target.value));
     on("#s-traffic-replay", "change", (e) => this.save("traffic", "replay_departures", e.target.value));
     parkedLimit();
     on("#s-traffic-parked", "change", (e) => {
@@ -3316,6 +3528,8 @@ const MapView = {
     const g = { base: L.layerGroup(), labels: L.layerGroup(), gates: L.layerGroup(), gateLabels: L.layerGroup() };
     AtcMap.ground({ ...g, renderer: this.groundRenderer }, a);
     this.grounds.set(icao, g);
+    this.layoutAtis = this.layoutAtis || {};
+    this.layoutAtis[icao] = a.atis || "";  // (the ATIS its arrival and departure tags are from)
     this.groundZoom();
   },
   groundZoom() {
@@ -3400,7 +3614,7 @@ const MapView = {
     if (on) this.zonesSoon(0); else this.zoneLayer?.clearLayers();
   },
   zonesSoon(delay = 400) {
-    if (!this.map || !this.zonesOn) return;
+    if (!this.map) return;
     if (this.zonesTimer && delay) return;  // one is on its way already: never pushed back, or a moving map starves it
     clearTimeout(this.zonesTimer);
     this.zonesTimer = setTimeout(() => { this.zonesTimer = null; this.zones(); }, delay);
@@ -3431,7 +3645,7 @@ const MapView = {
     if (who !== this.zonesWho || Date.now() - this.zonesAt > 20000) { this.zonesWho = who; this.zonesSoon(); }
   },
   async zones() {
-    if (!this.map || !this.zonesOn) return;
+    if (!this.map) return;  // (fetched with the zones off too: the runways in use follow the ATIS whatever's shown)
     const b = this.map.getBounds();
     let z;
     try {
@@ -3444,21 +3658,26 @@ const MapView = {
       if (!this.drawnAirports.has(ap.icao)) this.airport(ap.icao);
       else if (!this.grounds.has(ap.icao)) this.layout(ap.icao);  // (not known when it was first asked for)
     }
-    if (!this.zonesOn) return;
-    this.zoneLayer.clearLayers();
-    AtcMap.zones(this.zoneLayer, z, { vfr: this.mode === "vfr" });  // atcmap.js, shared with the website
-    this.zoneAirports = z.airports || [];
-    this.declutter();
     const gate = z.gate ? `${z.gate.icao}:${z.gate.name}` : "";
     if (gate !== this.gateSeen) {  // ground gave a gate: the gates drawn again, yours among them
       this.gateSeen = gate;
       if (z.gate) this.layout(z.gate.icao, true);
     }
-    this.atisSeen = this.atisSeen || {};
-    for (const [icao, letter] of Object.entries(z.atis || {})) {  // a new ATIS: the runways in use and closures again
-      if (this.atisSeen[icao] && this.atisSeen[icao] !== letter && this.grounds.has(icao)) this.layout(icao, true);
-      this.atisSeen[icao] = letter;
+    // An ATIS other than the one the ground was drawn with (a new letter, or the first one, come after the airport was
+    // drawn without it): the runways in use and the closures again. Only a change of letter used to: drawn before the
+    // real ATIS was in, Los Angeles showed no runways in use until the next letter, an hour on.
+    this.layoutAtis = this.layoutAtis || {};
+    for (const [icao, letter] of Object.entries(z.atis || {})) {
+      if (this.grounds.has(icao) && (this.layoutAtis[icao] || "") !== (letter || "")) {
+        this.layoutAtis[icao] = letter || "";
+        this.layout(icao, true);
+      }
     }
+    if (!this.zonesOn) return;
+    this.zoneLayer.clearLayers();
+    AtcMap.zones(this.zoneLayer, z, { vfr: this.mode === "vfr" });  // atcmap.js, shared with the website
+    this.zoneAirports = z.airports || [];
+    this.declutter();
     this.drawNotams();
     $("#map-legend .lg-talk").innerHTML = AtcMap.talk(z);
   },

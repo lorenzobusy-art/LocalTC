@@ -26,6 +26,7 @@ Pure, like the rest of the copilot: ``observe`` every event, ``due(t)`` for what
 
 import json
 import random
+import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -88,8 +89,16 @@ WAITS_FOR_ATC = ("online", "joined", "wx:", "tod_wx")
 ATC_FIRST_S = 25.0  # a call waits at most this long for ATC to finish and the readback (then said anyway)
 STERILE_FT = 10000.0
 ENGINE_OUT_S = 4.0  # an engine fewer for this long in the air is a failure (a second's reading isn't)
-TOD_PAST_MIN = 2.0  # this far past the top of descent and still level: said
+SLEW_GS_KT = 900.0
+SLEWED_S = 12.0  # after it's let go: the speeds settle
+# This far past the top of descent (LocalTC's own reckoning, which can be ahead of the aircraft's FMS) and still level:
+# said; and this far, started down for the pilot ("a bit more leniency since we need to wait for that TOD to descend
+# properly": it was pushed two minutes past)
+TOD_PAST_MIN = 3.0
+TOD_PUSH_MIN = 6.0
 TOD_PAST_EVERY_S = 120.0  # ... and again
+TOD_PUSHES = 2  # the knob pushed this often, and still level: it isn't answering, said once and left to the captain
+RESUMED_QUIET_S = 60.0  # the sim loaded the flight again: its instruments settle this long before they're gone by
 LONG_CRUISE_MIN = 40.0  # a cruise this long before the descent: time for a chatty copilot's offer
 MOMENT_S = 4.0  # a callout of the moment ("seventy knots", "minimums"): said within this, over the radio if need
 # be, or not at all (38 seconds late behind a go-around call, "seventy knots" was worse than nothing)
@@ -110,6 +119,7 @@ TAXI_SPEED_MARGIN_KT = 5.0  # a knot or two over the taxi limit isn't worth a wo
 TAXI_SPEED_REAL_KT = 60.0  # faster than this off a runway is the aircraft being moved (GSX, a slew), not the taxi
 TAXI_RUNWAY_M = 60.0  # this close to a runway's edge, closing on it: hold short
 TOD_WARN_MIN = 10.0
+ATIS_QNH_NEWS_INHG = 0.028  # an altimeter changed by a hectopascal: worth a word (a hundredth of an inch isn't)
 FUEL_WINDOW_S = 900.0  # the cruise burn: fuel used over this long
 FUEL_MIN_SPAN_S = 300.0  # ... at least this much of it
 FINAL_RESERVE_H = 0.5  # 30 minutes, where the plan gives none
@@ -239,6 +249,10 @@ class Monitor(WatchMixin):
         self.hushed_t = -1e9  # ... or "shut up", "chill out": nothing but safety calls for a while
         self.ias_history: list[tuple[float, float]] = []  # (t, IAS) over the last SPEED_TREND_S
         self.perf = perf or PlanPerf()
+        self._slewed_t = -math.inf
+        self._resumed_t = math.inf  # the sim loaded the flight again then, and it carries on
+        self._tod_pushes = 0  # the descent started for the captain, and it didn't start
+        self.to_tod_min: float | None = None  # minutes to the top of descent, in the cruise
         self.vars: dict[str, float] = {}  # the sim's values watched for the cabin (GSX's boarding)
         self.plan_source = plan_source
         self.radio_mode = radio_mode  # the radio copilot's mode: "off", "assist" or "full"
@@ -295,6 +309,7 @@ class Monitor(WatchMixin):
         self._flaps_said = 0  # the detent last confirmed
         self.gear_down_watch: float | None = None  # "gear down" asked: "down and locked" once it's all down
         self.atis_seen: dict[str, str] = {}
+        self.atis_runway: dict[str, str] = {}  # the runway last told of an airport's ATIS
         self._init_watches(alternate, repeat_atc)
 
     # --- in ----------------------------------------------------------------------------------------------------
@@ -373,6 +388,13 @@ class Monitor(WatchMixin):
             told = self._online_told_to
             if told is None or told[1] != to.station or t - told[0] > 15.0:
                 self._call("joined", ROUTINE, t, f"We should be with {to.station}, {speech.frequency_display(to.mhz)}.")
+        elif isinstance(ev, AtcAlert) and ev.kind == "resumed" and self.engine is not None \
+                and (to := getattr(self.engine, "joined_to", None)) is not None:
+            # The sim loaded the flight again, half way: nothing starts over, and the radios need putting back
+            self._resumed_t = t
+            self._call("resumed", ROUTINE, t, f"We're back, carrying on. Putting {to.station} back on the radio, "
+                                              f"{speech.frequency_display(to.mhz)}." if self.radio_mode() == "full" else
+                       f"We're back, carrying on. We're with {to.station}, {speech.frequency_display(to.mhz)}.", again_s=120.0)
         elif isinstance(ev, AtcAlert) and ev.kind in AIRSPACE_ALERTS:
             # A VFR flight and the airspace (ATC's watch, ``atc_core.vfr``): the zone ahead and who to call, or gone in
             # without it, said by the copilot as a crew member would.
@@ -685,6 +707,11 @@ class Monitor(WatchMixin):
             return False
         return getattr(self.engine, "_via_floor", None) is not None
 
+    def _star_keeps_up(self, own: OwnshipState) -> bool:
+        """The filed arrival's restrictions just ahead keep the aircraft up where it is (``Engine.star_keeps_up``)."""
+        keeps = getattr(self.engine, "star_keeps_up", None)
+        return bool(keeps(own)) if keeps is not None else False
+
     def _on_approach(self) -> bool:
         """Cleared for the approach (or going around): the cleared altitude and heading no longer hold."""
         return self._cleared("approach") or self.phase in ("APPROACH", "LANDING")
@@ -834,6 +861,21 @@ class Monitor(WatchMixin):
         self._preflight(own, t)
         if prev is None:
             return
+        if self._slewed(own):
+            # Moved by hand (slew): nothing it shows is flying. ("Speed, speed!", "Overspeed!", "Gear speed! 881, limit
+            # 280", over and over on the way down to San Diego)
+            self._slewed_t = t
+        if t - self._slewed_t < SLEWED_S:
+            return
+        if 0.0 <= t - self._resumed_t:
+            if t - self._resumed_t < RESUMED_QUIET_S:
+                return  # ("Altitude! 1,900 high": the altimeter reading as the flight loaded)
+            self._resumed_t = math.inf
+            squawk = self.engine.state.assignments.squawk if self.engine is not None else None
+            if squawk and own.squawk and own.squawk != squawk:
+                self._call("resumed_squawk", ROUTINE, t, f"Squawk {squawk} back in." if self.hands
+                           else f"The transponder went back to {own.squawk}, we're {squawk}.", again_s=120.0,
+                           commands=(Command("squawk", squawk),))
         with regions.speaking(self._region()):
             self._always(own, prev, t)
             if own.on_ground:
@@ -844,6 +886,11 @@ class Monitor(WatchMixin):
             self._checklist_tick(t)
             self._status(own, t)
             self._watch(own, prev, t)
+
+    @staticmethod
+    def _slewed(own: OwnshipState) -> bool:
+        """In the air and stood still, or going faster than anything flies: the aircraft's being moved in slew."""
+        return not own.on_ground and ((own.gs_kt < 1.0 and own.alt_agl_ft > 100 and own.ias_kt < 5.0) or own.gs_kt > SLEW_GS_KT)
 
     def _preflight(self, own: OwnshipState, t: float) -> None:
         st = self.engine.state if self.engine is not None else None
@@ -955,7 +1002,9 @@ class Monitor(WatchMixin):
             self._call(f"turnaround:{late[0]}", ROUTINE, t, late[1], again_s=1.0)
 
     def _owes_clearance(self) -> bool:
-        return not self._cleared("ifr") and not getattr(self.engine, "_vfr", False)
+        """... from LocalTC's ATC: an online controller's own clearances aren't known here."""
+        online = getattr(self.engine, "_online_has", None)
+        return not self._cleared("ifr") and not getattr(self.engine, "_vfr", False) and not (online is not None and online())
 
     def _holding_up(self) -> str:
         """What's between the flight and the push, as far as it's known."""
@@ -1061,7 +1110,7 @@ class Monitor(WatchMixin):
         w = info.weather
         now = (info.runway, info.approach, round(w.altimeter_inhg or 0, 2))
         was = self.atis_said.get(icao)
-        if was is not None and was == now:
+        if was is not None and was[:2] == now[:2] and abs(was[2] - now[2]) < ATIS_QNH_NEWS_INHG:
             self.atis_seen[icao] = info.letter  # seen, and nothing to say about it
             return False
         self.atis_said[icao] = now
@@ -1089,7 +1138,10 @@ class Monitor(WatchMixin):
         # Taxiing.
         if self.phase in ("TAXI_OUT", "TAXI_IN") and p.taxi_max_kt + TAXI_SPEED_MARGIN_KT < own.gs_kt < TAXI_SPEED_REAL_KT \
                 and not own.on_runway:  # (234 knots at the gate was GSX moving it, not the taxi)
-            self._call("taxi_speed", ROUTINE, t, [f"Watch the speed, {own.gs_kt:.0f} knots.", f"Bit quick, {own.gs_kt:.0f} knots."], again_s=60)
+            # (Still about that fast when its turn comes: "36 knots, bit fast" came at 17, the cabin's welcome said first)
+            fast = own.gs_kt
+            self._call("taxi_speed", ROUTINE, t, [f"Watch the speed, {fast:.0f} knots.", f"Bit quick, {fast:.0f} knots."], again_s=60,
+                       valid=lambda: self.c.own is not None and self.c.own.gs_kt > max(p.taxi_max_kt + TAXI_SPEED_MARGIN_KT, fast - 3))
         if self.phase in ("TAXI_OUT", "TAXI_IN", "PUSHBACK") and own.gs_kt > 3:
             self._runway_ahead(own, t)
         # Lined up.
@@ -1287,13 +1339,16 @@ class Monitor(WatchMixin):
             # The level LocalTC found the flight at when it took it (back from IVAO, climbing on the network's
             # clearance): no clearance of LocalTC's to hold the crew to ("Altitude! 600 high" before the first call).
             taken = getattr(self.engine, "taken_alt", None) == target
+            where = "below" if alt < target else "above"
+            # Cleared to FL370 and still level at 350 an hour later (the selected altitude never reached the aircraft):
+            # the pilot monitoring says so. Level for a while, not a moment's level-off in the climb (a TCAS resolution
+            # at 15,700 was "still level at 15,700" the second it levelled); and not held up by the arrival's own
+            # restrictions ahead, the arrival flown.
             if self.captured != target and abs(alt - target) >= 1000 and abs(own.vs_fpm) < 300 and not via and not sid_climb \
                     and not discretion and not taken \
-                    and t - self.cleared_alt_t > LEVEL_BELOW_S and t - self.level_t > LEVEL_BELOW_S                     and self.phase in ("DEPARTURE", "CRUISE", "ARRIVAL"):
-                # Cleared to FL370 and still level at 350 an hour later (the selected altitude never reached the
-                # aircraft): the pilot monitoring says so. Level for a while, not a moment's level-off in the climb
-                # (a TCAS resolution at 15,700 was "still level at 15,700" the second it levelled).
-                where = "below" if alt < target else "above"
+                    and t - self.cleared_alt_t > LEVEL_BELOW_S and t - self.level_t > LEVEL_BELOW_S \
+                    and self.phase in ("DEPARTURE", "CRUISE", "ARRIVAL") \
+                    and not (where == "above" and self._star_keeps_up(own)):
                 self._nag(f"level_{where}:{target}", ROUTINE, t, f"We're cleared to {speech.altitude_display(target)}, "
                           f"still level at {speech.altitude_display(int(round(alt, -2)))}.", every_s=600,
                           valid=lambda: st.assignments.altitude_ft == target)
@@ -1423,6 +1478,7 @@ class Monitor(WatchMixin):
             to_go = haversine_nm(own.lat, own.lon, geo.airport.lat, geo.airport.lon)
             tod_nm = self.engine.route.descent_distance_nm(geo.airport.lat, geo.airport.lon, level, geo.airport.elev_ft)
         minutes = (to_go - tod_nm) / own.gs_kt * 60
+        self.to_tod_min = minutes
         descending = st.assignments.altitude_ft is not None and st.assignments.altitude_ft < level - 500
         if self.phase == "CRUISE" and 0 < minutes <= TOD_WARN_MIN:
             self._call("tod_soon", ROUTINE, t, "Top of descent in about ten minutes.")
@@ -1432,8 +1488,27 @@ class Monitor(WatchMixin):
         if self.phase in ("CRUISE", "ARRIVAL") and level_now and descending and minutes <= -TOD_PAST_MIN and to_go > 20:
             # Nobody's started down: said, and said again, with the runway getting closer. (A flight left to the autopilot
             # flew over its destination at FL350 and on out to sea, with the copilot quiet.)
-            self._call("tod_past", ROUTINE, t, "We're past the top of descent, and still level. We need to start down.",
-                       again_s=TOD_PAST_EVERY_S)
+            # With the copilot's hands on and an Airbus's knob to push, it's started for the pilot: they're asleep, or away.
+            # (San Diego, 5,000 set at the cruise level and the knob never pushed: 9,000 ft high at the final.)
+            push = self.hands and "altitude_push" in self.c.profile.actions and "altitude" not in self.c.dead \
+                and minutes <= -TOD_PUSH_MIN
+            commands: tuple[Command, ...] = ()
+            if push and self._tod_pushes < TOD_PUSHES:
+                # The cleared altitude set first, where the window still has the cruise level: pushed at 39,000 the knob
+                # has nowhere to go (an A330 was "starting us down, managed" seven times, from Birmingham to the Channel)
+                target, window = st.assignments.altitude_ft, self.c.systems
+                if window is not None and window.ap_altitude_sel > own.alt_indicated_ft - 300:
+                    commands = (Command("altitude", str(target)),)
+                commands += (Command("knob", "push", "altitude"),)
+            if push and not commands:
+                self._call("tod_stuck", SAFETY, t, "It isn't starting down, Captain. We need the descent, your controls.")
+            elif self._call("tod_past_push" if push else "tod_past", ROUTINE, t,
+                            "We're well past the top of descent, still level. Starting us down, managed."
+                            if push else "We're past the top of descent, and still level. We need to start down.",
+                            again_s=TOD_PAST_EVERY_S, commands=commands) and push:
+                self._tod_pushes += 1
+        elif not level_now:
+            self._tod_pushes = 0
         if self.personality.offers_weather and self.phase == "CRUISE" and minutes > LONG_CRUISE_MIN                 and t - self.f.said.get("toc", t) > 600 and self.offer is None and self.verbosity != "quiet"                 and self._call("offer_wx", ROUTINE, t, "We've got a while. Want the weather at the destination?"):
             self.offer = Offer("weather", st.flight.destination or "", t + 45.0)  # a chatty companion's question
         # Fuel against the plan and the reserve: only from a steady cruise burn, measured over minutes. The burn in
@@ -1457,13 +1532,16 @@ class Monitor(WatchMixin):
             if at_landing < reserve and (last_hour or at_landing + doubt * to_burn < reserve):
                 landing, final = self._fuel(max(at_landing, 0)), self._fuel(reserve)
                 where = "right at" if landing == final else "under"  # "2,500 kilos, under the final reserve of 2,500"
-                self._call("fuel_reserve", SAFETY, t, f"Fuel: at this burn we'd land with about {landing}, "
-                           f"{where} the final reserve of {final}.", again_s=1800)
+                # Once, and once more with an hour to go: every half hour to Sydney was no news ("at a certain point he's
+                # gotta shut up about the fuel").
+                self._call("fuel_reserve_last" if last_hour else "fuel_reserve", SAFETY, t,
+                           f"Fuel: at this burn we'd land with about {landing}, {where} the final reserve of {final}.")
                 self._watch_emergency(t, "fuel")
             elif last_hour and self.perf.landing_fuel_lb and self.perf.landing_fuel_lb - at_landing > max(
                     0.15 * self.perf.landing_fuel_lb, FUEL_PLAN_MARGIN_LB):
                 short = self.perf.landing_fuel_lb - at_landing
-                self._call("fuel_plan", ROUTINE, t, f"We're tracking about {self._fuel(short)} under the planned landing fuel.", again_s=2700)
+                if not self._said("fuel_reserve") and not self._said("fuel_reserve_last"):  # (they know)
+                    self._call("fuel_plan", ROUTINE, t, f"We're tracking about {self._fuel(short)} under the planned landing fuel.")
         info = self._atis(st.flight.destination)
         # Not once ATC has said which approach to expect, nor after a go-around: then the ATIS's runway and approach
         # only contradict the clearance ("expect VISUAL approach" read out after being vectored for the ILS).
@@ -1474,8 +1552,14 @@ class Monitor(WatchMixin):
             w = info.weather
             with regions.speaking(regions.region_for(st.flight.destination)):
                 q = f", {'QNH' if regions.CURRENT.get().icao else 'altimeter'} {speech.altimeter_display(w.altimeter_inhg)}" if w.altimeter_inhg else ""
-                text = (f"{self._name(st.flight.destination)} has information {speech.letter(info.letter).capitalize()}: "
-                        f"runway {info.runway}, "
+                name, letter = self._name(st.flight.destination), speech.letter(info.letter).capitalize()
+                before = self.atis_runway.get(st.flight.destination or "")
+                self.atis_runway[st.flight.destination or ""] = info.runway
+                # Told one before: what's new about this one first ("why did he repeat that", the runway changed)
+                lead = f"{name} has information {letter}: runway {info.runway}" if before is None else \
+                    f"{name}'s changed to runway {info.runway}, information {letter}" if before != info.runway else \
+                    f"New information at {name}, {letter}: still runway {info.runway}"
+                text = (f"{lead}, "
                         f"wind {speech.wind_display(w.wind)}{q}, expect {info.approach or 'the'} approach.")
             self._call(f"atis:{st.flight.destination}:{info.letter}", ROUTINE, t, text.replace("expect the approach", "expect vectors"))
 

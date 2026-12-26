@@ -36,6 +36,8 @@ SHORTCUT_MAX_NM = 250.0  # the fix given direct is no further than this
 SHORTCUT_EVERY_S = 1800.0
 SHORTCUT_MIN_FIXES = 2  # the fix skipped to is at least this many down the route
 HAZARD_AHEAD_NM = 150.0  # hazards on the route this far ahead are told
+ABEAM_MOST_NM = 100.0  # flown past a fix this far off to the side (and half the leg after it at most): past it all the same
+ON_LEG_NM = 250.0  # joined in flight: on the leg of the route nearest to it, this near
 FIX_REACHED_NM = 20.0  # this close to one of the route's fixes in the air: reached, the route's progress past it
 FIX_REACHED_MIN_NM = 3.0  # ... or, where the fixes are close together (a SID's), half the leg to it or from it
 OFF_COURSE_NM = 12.0  # this far off the route (or the direct given), nothing to explain it: brought back to it
@@ -53,7 +55,7 @@ OFFER_HOLD_S = 45.0  # ... and the next centre waits this long for the answer
 # The answers to "direct OSPOK is available, advise if you'd like it"
 OFFER_YES = re.compile(r"^\W*(?:\w+\W+){0,4}?(?:yes|yeah|yep|affirm(?:ative)?|sure|please|we'?d (?:like|love)|we'?ll take|"
                        r"i'?ll take|sounds good|that'?d be (?:great|nice|good)|that would be (?:great|nice|good)|"
-                       r"gladly|thanks?,? we'?ll|take it)\b", re.I)
+                       r"gladly|thanks?,? we'?ll|take it|we'?ll (?:grab|have)|grab (?:it|that)|that direct)\b", re.I)
 OFFER_NO = re.compile(r"\b(?:negative|no,? thanks?|no thank you|not (?:now|today|necessary|needed)|we'?(?:ll|d)"
                       r" (?:rather )?(?:stay|keep|remain)|stay(?:ing)? on (?:the|our) (?:route|routing|flight plan)|"
                       r"keep (?:the|our) (?:route|routing)|unable)\b", re.I)
@@ -171,7 +173,8 @@ class RoutingMixin:
     # --- the route ahead -----------------------------------------------------------------------------------------
 
     def _route_points(self) -> list[tuple[str, float, float]]:
-        fixes = [(f.ident, f.lat, f.lon) for f in self.route.fixes] if self.route else []
+        # (Not the plan's own top of climb and descent: places on the line, not fixes. Zurich's "proceed direct TOD".)
+        fixes = [(f.ident, f.lat, f.lon) for f in self.route.fixes if f.ident.upper() not in ("TOC", "TOD")] if self.route else []
         dest = self.geometry(self.state.flight.destination)
         if dest is not None:
             fixes.append((self.state.flight.destination or "", dest.airport.lat, dest.airport.lon))
@@ -207,8 +210,28 @@ class RoutingMixin:
         for i in range(floor, len(points)):
             if _nm(own.lat, own.lon, points[i][1], points[i][2]) < _reached_nm(points, i):
                 floor = i
+        if floor == getattr(self, "_route_reached", 0) and floor + 2 < len(points):
+            # Past the next one without going near it (the aircraft's own route a direct past it, 57 miles south of an
+            # ocean waypoint): along the leg after it, going its way. One at a time.
+            a, b = points[floor + 1], points[floor + 2]
+            leg = _nm(a[1], a[2], b[1], b[2])
+            if leg > 2 * FIX_REACHED_NM and _along_leg(own, a, b) \
+                    and _leg_nm(own.lat, own.lon, a[1], a[2], b[1], b[2]) <= min(ABEAM_MOST_NM, leg / 2):
+                floor += 1
         self._route_reached = floor
         return floor
+
+    def _place_on_route(self, own: OwnshipState) -> None:
+        """Joined in flight, or picked up again further on: the route's progress from where the aircraft is, the leg nearest
+        to it that goes its way (counted from the route's start, Gander offered "direct 58N030W, about 1155 miles
+        shorter" to a flight already past it)."""
+        points = self._route_points()
+        if own.on_ground or len(points) < 2:
+            return
+        legs = [(_leg_nm(own.lat, own.lon, a[1], a[2], b[1], b[2]), i) for i, (a, b) in enumerate(zip(points, points[1:]))
+                if _along_leg(own, a, b)]
+        if legs and min(legs)[0] <= ON_LEG_NM:
+            self._route_reached = max(getattr(self, "_route_reached", 0), min(legs)[1])
 
     def _off_route_nm(self, own: OwnshipState) -> float | None:
         """How far the aircraft is from the rest of its route (the leg before the next fix and every one after), or
@@ -352,7 +375,14 @@ class RoutingMixin:
         offer = self._shortcut_offer
         if offer is None or offer.station != facility.station or t - offer.t > OFFER_ANSWER_S or own is None:
             return False
+        from localtc.atc_core.engine import _known_fix
+
         named = str((interp.values or {}).get("fix") or "").upper()
+        if named and named != offer.fix.upper() and interp.intent == "request_direct" \
+                and (_known_fix(named, {offer.fix.upper()}) or self._beyond_offer(named, own)):
+            # The one offered, misheard: "we'll grab that direct VEULE" for BEALE, offered a moment before, was cleared
+            # to VEULE in France from over California.
+            named = offer.fix.upper()
         asked = interp.kind == "request" and interp.intent == "request_direct" and named in ("", offer.fix.upper())
         if not asked and not (OFFER_YES.search(text) or OFFER_NO.search(text)):
             return False
@@ -362,6 +392,11 @@ class RoutingMixin:
             return True
         self._give_shortcut(offer, facility, t, own)
         return True
+
+    def _beyond_offer(self, fix: str, own: OwnshipState) -> bool:
+        """A fix of the route further off than any direct a centre gives (an ocean away): not the one meant."""
+        point = next((p for p in self._route_points() if p[0].upper() == fix.upper()), None)
+        return point is not None and _nm(own.lat, own.lon, point[1], point[2]) > 2 * SHORTCUT_MAX_NM
 
     def _give_shortcut(self, offer: "Offer", facility: "Facility", t: float, own: OwnshipState) -> None:
         # The fixes before it are passed by: the route's progress goes on from it (its next fix stayed the one before,
@@ -626,6 +661,18 @@ def _leg_nm(lat: float, lon: float, lat1: float, lon1: float, lat2: float, lon2:
     length = dx * dx + dy * dy
     u = 0.0 if length == 0 else max(0.0, min(1.0, -(ax * dx + ay * dy) / length))
     return math.hypot(ax + u * dx, ay + u * dy)
+
+
+def _along_leg(own: OwnshipState, a: tuple, b: tuple) -> bool:
+    """Between ``a`` and ``b`` (idents, lat, lon), past the one and not yet the other, and going that way."""
+    k = math.cos(math.radians(own.lat))
+    ax, ay = dlon(own.lon, a[2]) * 60 * k, (a[1] - own.lat) * 60
+    bx, by = dlon(own.lon, b[2]) * 60 * k, (b[1] - own.lat) * 60
+    dx, dy = bx - ax, by - ay
+    length = dx * dx + dy * dy
+    if length == 0 or not 0.0 < -(ax * dx + ay * dy) / length < 1.0:
+        return False
+    return abs((math.degrees(math.atan2(dx, dy)) - own.hdg_true + 540) % 360 - 180) < 75
 
 
 def _nm(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

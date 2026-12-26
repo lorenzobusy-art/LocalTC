@@ -28,3 +28,25 @@ def _whisper_fresh():
     yield
     whisper._LOADED.clear()
     whisper._CARD_FAILED = ""
+
+
+@pytest.fixture(autouse=True)
+def _copilot_short_words_plain(request, monkeypatch):
+    """The copilot's short replies ("Check.", "Asking.") in their one standard wording, so a test reads what it decided
+    and not which way it said it; tests/test_personalities.py checks the other ways (marked ``short_ways``)."""
+    if request.node.get_closest_marker("short_ways") is None:
+        from localtc.crew import personalities
+
+        monkeypatch.setattr(personalities, "SHORT_WAYS", {})
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _traffic_faults_raise(request, monkeypatch):
+    """The traffic passes over a part of its work that fails, in the app; here a fault is a test's failure (except where
+    that itself is tested, marked ``faults_passed_over``)."""
+    if request.node.get_closest_marker("faults_passed_over") is None:
+        from localtc.traffic.manager import TrafficManager
+
+        monkeypatch.setattr(TrafficManager, "strict", True)
+    yield

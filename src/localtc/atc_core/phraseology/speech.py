@@ -123,10 +123,10 @@ def altitude(feet: int) -> str:
     region's transition altitude (at it too, in the US: 18,000 is FL180), a flight level. ICAO says "feet" below
     it: "six thousand feet"."""
     if (tg := tongues.current()) is not None:
-        return tg.altitude_said(feet, CURRENT.get().transition_ft, level_at_transition=not CURRENT.get().icao)
+        return tg.altitude_said(feet, CURRENT.get().levels_from)
     feet = int(round(feet / 100.0) * 100)
     region = CURRENT.get()
-    if _flight_level(feet, region):
+    if feet >= region.levels_from:
         return "flight level " + digits(str(feet // 100))
     if region.icao:
         return _feet(feet) + " feet"
@@ -143,19 +143,12 @@ def _feet(feet: int) -> str:
     return " ".join(parts) or "zero"
 
 
-def _flight_level(feet: int, region) -> bool:
-    """A level said as a flight level: from 18,000 ft in the US (FL180), above the transition altitude elsewhere. The
-    transition altitude itself is an altitude on the QNH there: Frankfurt's approach cleared "FL050" with the
-    transition altitude 5,000 ft, the pilot levelled at FL050 (5,450 ft on QNH 1031) and was called 400 ft high."""
-    return feet >= region.transition_ft if not region.icao else feet > region.transition_ft
-
-
 def altitude_display(feet: int) -> str:
     if (tg := tongues.current()) is not None:
-        return tg.altitude_shown(feet, CURRENT.get().transition_ft, level_at_transition=not CURRENT.get().icao)
+        return tg.altitude_shown(feet, CURRENT.get().levels_from)
     feet = int(round(feet / 100.0) * 100)
     region = CURRENT.get()
-    if _flight_level(feet, region):
+    if feet >= region.levels_from:
         return f"FL{feet // 100:03d}"
     return f"{feet:,} feet" if region.icao else f"{feet:,}"
 
@@ -238,6 +231,8 @@ def gate(display: str) -> str:
     if (tg := tongues.current()) is not None:
         return tg.place(display)[1]
     word, _, label = display.partition(" ")
+    if display.endswith(" ramp"):  # a whole ramp ("the FedEx ramp", "Cargo ramp"): words, no letters to spell
+        return re.sub(r"\b[A-Z]{2,3}\b", lambda m: " ".join(m.group(0)), display).replace("Cargo", "cargo")
     return f"{word.lower()} {taxiway(label)}".strip()
 
 
@@ -331,7 +326,11 @@ def _callsign_display(value: Callsign) -> str:
         return f"{value.telephony} {value.flight_number}"
     if value.abbreviated:
         return f"{value.type_name} {value.suffix}".strip() if value.type_name else value.suffix
-    return value.ident
+    return REGISTERED.sub(r"\1-\2", value.ident)
+
+
+# A Canadian or Mexican registration the live data gives without its hyphen: "C-GBNG", as it's painted on the aircraft
+REGISTERED = re.compile(r"^(C(?=[FGI])|X[ABC])([A-Z]{3,4})$")
 
 
 ABBREVIATIONS = {
@@ -387,7 +386,8 @@ def model_number(n: int) -> str:
 
 
 # ICAO type designators as controllers say them ("give way to the Boeing 737"): maker and model, never the letters
-# spelled out ("bravo seven three seven"). A family's variants are one model to a controller. Boeing, Airbus and
+# spelled out ("bravo seven three seven"). Letters said as letters are joined ("A-T-R"): spaced, the voice's last step
+# read each one alone in the phonetic alphabet ("follow the Finnair alpha tango romeo"). A family's variants are one model to a controller. Boeing, Airbus and
 # Embraer airliners are worked out from the designator (``aircraft_type``); the rest are named here.
 TYPE_NAMES: tuple[tuple[str, str, str], ...] = (  # (designator pattern, display, spoken)
     (r"BCS[13]|A22\d", "Airbus A220", "Airbus two twenty"),
@@ -395,19 +395,19 @@ TYPE_NAMES: tuple[tuple[str, str, str], ...] = (  # (designator pattern, display
     (r"CRJ", "CRJ", "regional jet"),
     (r"CRJ[1-9X]", "CRJ", "regional jet"),
     (r"DH8[A-D]", "Dash 8", "Dash eight"),
-    (r"AT[47]\d", "ATR", "A T R"),
+    (r"AT[47]\d", "ATR", "A-T-R"),
     (r"C1[78]\d", "Cessna", "Cessna"),
     (r"C208", "Caravan", "Caravan"),
     (r"C25[ABC]|C5\d[0-9A-Z]|C68A|C700|C750", "Citation", "Citation"),
     (r"PC12", "Pilatus PC-12", "Pilatus"),
     (r"PC24", "Pilatus PC-24", "Pilatus"),
-    (r"MD1[01]", "MD-11", "M D eleven"),
-    (r"MD8\d|MD90", "MD-80", "M D eighty"),
+    (r"MD1[01]", "MD-11", "M-D eleven"),
+    (r"MD8\d|MD90", "MD-80", "M-D eighty"),
     (r"B190", "Beech 1900", "Beech nineteen hundred"),
     (r"BE\d\d|B350", "Beechcraft", "Beechcraft"),
     (r"P28[A-Z]|PA\d\d", "Piper", "Piper"),
     (r"SR2[02]", "Cirrus", "Cirrus"),
-    (r"TBM\d", "TBM", "T B M"),
+    (r"TBM\d", "TBM", "T-B-M"),
     (r"GLF\d|G[56]\d\d|GLEX", "Gulfstream", "Gulfstream"),
     (r"CL\d\d", "Challenger", "Challenger"),
 )

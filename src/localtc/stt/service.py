@@ -30,7 +30,7 @@ from localtc.stt.vocabulary import (
     match_names,
     without_prompt,
 )
-from localtc.sim_api import IntercomHeard, IntercomPressed, IntercomReleased, PttPressed, PttReleased, Transcript
+from localtc.sim_api import AtcAlert, IntercomHeard, IntercomPressed, IntercomReleased, PttPressed, PttReleased, Transcript
 
 log = logging.getLogger(__name__)
 
@@ -135,6 +135,7 @@ class VoiceService:
         self._radio = 1
         self._held: int | None = None  # the key being held (a radio, or INTERCOM): the other one waits for it
         self._cancelled = False  # the key was part of a shortcut (Alt+Tab): the clip is dropped
+        self._off: set[int] = set()  # the keys let go that way
         self._silent_presses = 0  # presses in a row the microphone sent only silence
         # True while the radio's words aren't LocalTC's to hear (COM1 on a VATSIM/IVAO controller: the pilot is talking
         # to a person through the network's own client). The radio key then records and transcribes nothing.
@@ -149,7 +150,8 @@ class VoiceService:
 
     def cancel(self, radio: int = 1) -> None:
         """The key came up after being used in a shortcut (another key pressed while it was held): nothing was said."""
-        self._cancelled = True
+        self._off.add(radio)  # (that key's own clip: Alt, the intercom's, in a shortcut while the push-to-talk on the
+        # joystick was held dropped 27 seconds of a call to ground)
         self.release(radio)
 
     def release(self, radio: int = 1) -> None:
@@ -182,8 +184,11 @@ class VoiceService:
                 self.capture.begin()
             elif isinstance(event, (PttReleased, IntercomReleased)):
                 radio = _radio_of(event)
+                cancelled = radio in self._off
+                self._off.discard(radio)
                 if self._held != radio:
                     continue
+                self._cancelled = cancelled
                 self._held = None
                 if self._skipping:
                     self._skipping = self._cancelled = False
@@ -196,6 +201,8 @@ class VoiceService:
                     log.info("Push-to-talk key used in a shortcut: nothing sent")
                     if radio > INTERCOM:  # ATC is waiting for this transmission: it was nothing
                         self.bus.publish(Transcript(t=self.now(), text="", radio=radio, source="cancelled"))
+                    else:
+                        self._unheard(radio, "the key was used in a shortcut with another key, so nothing was sent")
                     continue
                 await asyncio.sleep(self.tail_s)  # the last word often ends as the switch is let go
                 audio = self.capture.end()
@@ -205,8 +212,17 @@ class VoiceService:
                     log.exception("Speech-to-text failed")
                     self.bus.publish(self._heard("", None, None, 0.0))
 
-    def _heard(self, text: str, confidence: float | None, ref: str | None, stt_ms: float) -> Transcript | IntercomHeard:
+    def _unheard(self, radio: int, why: str) -> None:
+        """A press of the intercom (or the cabin's) key that came to nothing: the pilot is told why. The copilot said
+        nothing and the app showed nothing, so it looked like the key didn't work."""
+        who = "The cabin crew" if radio < INTERCOM else "The copilot"
+        self.bus.publish(AtcAlert(t=self.now(), kind="intercom", detail=f"{who} heard nothing: {why}"))
+
+    def _heard(self, text: str, confidence: float | None, ref: str | None, stt_ms: float,
+               why: str = "no words were made out") -> Transcript | IntercomHeard:
         if self._radio <= INTERCOM:
+            if not text:
+                self._unheard(self._radio, why)
             return IntercomHeard(t=self.now(), text=text, confidence=confidence, audio_ref=ref, stt_ms=stt_ms,
                                  to=_to(self._radio))
         return Transcript(t=self.now(), text=text, radio=self._radio, confidence=confidence, audio_ref=ref, stt_ms=stt_ms,
@@ -288,10 +304,10 @@ class VoiceService:
         audio_s = len(audio) / SAMPLE_RATE
         if audio_s < MIN_CLIP_S:
             log.info("Push-to-talk too short for speech (%.1f s)", audio_s)
-            return self._heard("", None, None, 0.0)
+            return self._heard("", None, None, 0.0, why=f"the key was held only {audio_s:.1f} s")
         if rms(audio) < SILENCE_RMS:
             await self._silent_microphone(audio_s)
-            return self._heard("", None, None, 0.0)
+            return self._heard("", None, None, 0.0, why=f"{getattr(self.capture, 'name', 'the microphone')} sent only silence")
         self._silent_presses = 0
         ref = self.recorder.save_audio(to_pcm16(audio), sample_rate=SAMPLE_RATE) if self.recorder else None
         hints = self.hints() if (self.hints and self.vocabulary) else VocabularyHints()

@@ -54,31 +54,33 @@ class Traits:
     manner: str  # one line on how they come across, for the model
 
 
+# Outside the US the sign-offs are as real controllers': of about 2,500 handoffs in European controllers' transcripts
+# (UWB-ATCC, ATCOSIM) half had none, then "goodbye" (20%), "bye bye" (7%), "bye" (6%); "good day" only 3%.
 TRAITS: dict[str, Traits] = {
-    "calm": Traits(("roger",), ("say again",), ("good {when}",), ("good day", "have a good flight"), ("good day",),
-                   0.6, 0.7, "medium", 1, "plain", 3, 0.96, 0.0, ("no rush", "when able"),
+    "calm": Traits(("roger",), ("say again",), ("good {when}",), ("good day", "have a good flight"), ("goodbye", "good day", "bye bye"),
+                   0.6, 0.7, "medium", 1, "plain", 3, 0.96, 0.0, (),
                    "unhurried and steady, an even voice that never sounds rushed"),
     "formal": Traits(("roger",), ("say again your last transmission", "say again"), ("good {when}",), ("good day",),
-                     ("good day", "goodbye"), 0.75, 0.8, "medium", 0, "firm", 2, 0.98, -0.05, (),
+                     ("goodbye", "good day"), 0.75, 0.8, "medium", 0, "firm", 2, 0.98, -0.05, (),
                      "correct and by the book, standard phraseology and nothing else"),
     # (No "thanks": a controller tacking "thanks" onto every taxi clearance and acknowledgement was the first thing
     # pilots asked to have gone.)
     "friendly": Traits(("roger", "copy that"), ("sorry, say again?", "say again"),
-                       ("good {when}", "hello"), ("have a good one", "have a good flight", "see ya"), ("good day", "bye bye"),
+                       ("good {when}", "hello"), ("have a good one", "have a good flight", "see ya"), ("bye bye", "bye", "goodbye"),
                        0.85, 0.85, "medium", 2, "gentle", 3, 1.0, 0.05, ("no problem",),
                        "warm and easy-going"),
-    "strict": Traits(("roger",), ("say again",), ("good {when}",), ("good day",), ("good day",),
+    "strict": Traits(("roger",), ("say again",), ("good {when}",), ("good day",), ("goodbye",),
                      0.3, 0.5, "short", 0, "firm", 1, 1.03, -0.03, ("expect no delay",),
                      "brisk and exacting, expects a proper readback the first time"),
-    "hurried": Traits(("roger",), ("say again",), ("good {when}",), ("good day", "bye"), ("good day",),
+    "hurried": Traits(("roger",), ("say again",), ("good {when}",), ("good day", "bye"), ("bye",),
                       0.2, 0.35, "short", 0, "plain", 2, 1.08, 0.0, ("no delay",),
                       "quick and clipped, a busy frequency, every word earns its place"),
-    "dry": Traits(("copy", "roger"), ("say again",), ("{when}",), ("good day",), ("good day",),
+    "dry": Traits(("copy", "roger"), ("say again",), ("{when}",), ("good day",), ("bye", "goodbye"),
                   0.35, 0.55, "short", 1, "plain", 2, 1.01, -0.06, ("as filed",),
                   "laconic, matter-of-fact, a deadpan word or two"),
     "conversational": Traits(("roger", "copy that"), ("sorry, you were cut out, say again?", "say again"),
                              ("good {when}", "good {when}, welcome"), ("have a good one", "enjoy the flight", "good day"),
-                             ("good day", "bye bye"), 0.9, 0.9, "long", 2, "gentle", 3, 0.97, 0.06,
+                             ("bye bye", "goodbye", "good day"), 0.9, 0.9, "long", 2, "gentle", 3, 0.97, 0.06,
                              (),  # ("nice and easy": "what does that even mean?"; "appreciate the help": "what help??")
                              "chatty and personable, likes a word with the crews when it's quiet"),
 }
@@ -171,6 +173,23 @@ def wording(station: str, instruction_id: str, n: int, rng=None, *, seed: int | 
     if rng is not None and rng.random() < STYLE_DRIFT:
         return rng.randrange(n)
     return habit
+
+
+# The units named by their place alone on a handoff ("contact Rhein", "contact Reims", "call Milan" in European
+# controllers' transcripts); never a tower, ground or approach (the place alone is the field's other frequencies too).
+SHORTENED_UNITS = ("Radar", "Control", "Centre", "Center")
+SHORTENS = 0.4  # how many controllers outside the US have the habit
+
+
+def short_station(station: str, next_station: str, *, icao: bool) -> str:
+    """``next_station`` as the controller at ``station`` names it on a handoff: "Rhein" for "Rhein Radar" if it's
+    their habit (outside the US, a centre or radar unit), else as it is. The same every time for the same two."""
+    words = next_station.split()
+    if not icao or len(words) < 2 or words[-1] not in SHORTENED_UNITS:
+        return next_station
+    if zlib.crc32(f"{station.lower()}|short".encode()) % 100 >= SHORTENS * 100:
+        return next_station
+    return " ".join(words[:-1])
 
 
 def part_of_day(zulu_s: float | None, lon: float) -> str | None:

@@ -83,9 +83,9 @@ class PrinterRoutes:
 
     def network(self) -> str:
         """The ATC tab's network ("vatsim", "ivao"), or "": none (METARs only)."""
-        from localtc.ui.controller import online_network
+        from localtc.config import flown_network
 
-        return online_network(self.c.cfg)
+        return flown_network(self.c.cfg)
 
     def _feed(self) -> int:
         return FEED_RECESSED if self.cfg.recessed else FEED_NORMAL

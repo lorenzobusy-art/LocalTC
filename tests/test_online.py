@@ -108,6 +108,34 @@ def test_a_go_around_on_the_networks_tower_stays_theirs():
     assert engine.online_muted and alerts(out, "online_gap") == [] and alerts(out, "online_back") == []
 
 
+def test_with_localtcs_own_radio_the_aircrafts_radio_says_whos_on_vatsim():
+    """LocalTC's own radio stood in for COM1, so a pilot on VATSIM's approach was told "set 135.5 on COM1" every ten
+    minutes, over the controller, and LocalTC never went quiet."""
+    engine, own = parked_engine(online_network="vatsim")
+    ltc = msgspec.structs.replace(own, com1_mhz=119.99, aircraft_mhz=(122.8, 121.5))
+    engine.handle(OnlineAtc(t=1, network="vatsim", controllers=(ctl("KPAE_GND", 135.5),)))
+    told = [o for t in range(2, 2000, 60) for o in engine.handle(msgspec.structs.replace(ltc, t=t))]
+    assert len(alerts(told, "online")) == 1 and not engine.online_muted  # once, not every ten minutes
+    on_them = msgspec.structs.replace(ltc, t=2100, aircraft_mhz=(135.505, 121.5))  # (135.505: 135.500's 8.33 name)
+    engine.handle(on_them)
+    assert engine.online_muted and engine.online_tuned.callsign == "KPAE_GND"
+
+
+def test_the_aircrafts_radio_already_on_theirs_is_never_told():
+    engine, own = parked_engine(online_network="vatsim")
+    com2 = msgspec.structs.replace(own, com1_mhz=119.99, aircraft_mhz=(122.8, 135.5))  # on COM2, talking on COM1
+    engine.handle(OnlineAtc(t=1, network="vatsim", controllers=(ctl("KPAE_GND", 135.5),)))
+    assert alerts([o for t in range(2, 60) for o in engine.handle(msgspec.structs.replace(com2, t=t))], "online") == []
+
+
+def test_a_ground_controller_whose_transceivers_are_all_over_the_fir_is_at_their_airport():
+    """Salt Lake's ground was placed 140 nm north of it, between their transceivers: "out of VATSIM coverage"."""
+    engine, own = parked_engine(online_network="vatsim")
+    engine.handle(OnlineAtc(t=1, network="vatsim", controllers=(ctl("KPAE_GND", 123.775, lat=LAT + 2.3),)))
+    engine.handle(msgspec.structs.replace(own, t=2, com1_mhz=123.775))
+    assert engine.online_muted
+
+
 def test_localtc_takes_over_when_the_online_controller_leaves():
     engine, own = parked_engine(online_network="ivao")
     engine.handle(OnlineAtc(t=1, network="ivao", controllers=(ctl("KPAE_GND", 121.8),)))
@@ -617,17 +645,17 @@ def test_the_copilot_says_its_the_networks_after_the_readback_of_the_handover_no
 
 def test_only_localtc_unless_a_network_is_picked(tmp_path, monkeypatch):
     from localtc.config import Config
-    from localtc.ui.controller import AppController, online_network
+    from localtc.ui.controller import AppController, flown_network
 
     monkeypatch.setenv("LOCALTC_SETTINGS", str(tmp_path / "settings.toml"))
     cfg = Config()
-    assert cfg.atc.online_integration is False and cfg.atc.online_network == "local" and online_network(cfg) == ""
+    assert cfg.atc.online_integration is False and cfg.atc.online_network == "local" and flown_network(cfg) == ""
     controller = AppController(cfg, plan_path=tmp_path / "flightplan.json", cache=None)
     asyncio.run(controller.api_save_settings({"settings": {"atc": {"online_integration": True}}}))
     assert controller.cfg.atc.online_integration and controller.cfg.atc.online_network == "local"
-    assert online_network(controller.cfg) == ""  # the box ticked: still LocalTC's ATC until VATSIM or IVAO is picked
+    assert flown_network(controller.cfg) == ""  # the box ticked: still LocalTC's ATC until VATSIM or IVAO is picked
     controller.cfg.atc.online_network = ""  # (saved by the version that made you choose)
-    assert online_network(controller.cfg) == ""
+    assert flown_network(controller.cfg) == ""
 
 
 def test_a_centre_on_the_flights_way_is_theirs_from_further_off_than_its_range():

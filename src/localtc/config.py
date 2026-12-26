@@ -12,7 +12,7 @@ import sys
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import msgspec
 
@@ -195,6 +195,11 @@ class AtcConfig(_Section):
     online_network: Literal["", "local", "vatsim", "ivao"] = "local"  # ("": from an earlier version, the same as "local")
     # How ATC says (and hears) a callsign, by its ident, written by the pilot on the ATC tab: {"VND1128": "ita arrow 1128"}.
     spoken_callsigns: dict[str, str] = {}
+    # LocalTC's own radio: a third COM beside the aircraft's two. LocalTC's ATC is on a frequency of its own (set in the
+    # app, by the copilot, or by a handoff read back) and is heard whichever COM the aircraft transmits on; the
+    # aircraft's COM1 and COM2 are left to VATSIM's or IVAO's client (unicom and guard). Off: LocalTC is on the COM
+    # the aircraft transmits on, and tunes the aircraft's radios.
+    own_radio: bool = False
     callsign_check: bool = True  # another aircraft's callsign heard (or one digit off on a new call): "say again your callsign"
     # Each station a controller with a manner of their own (calm, formal, friendly, strict, hurried, dry, conversational):
     # their greetings, acknowledgements, corrections and pace, and how the language model words their replies. The
@@ -299,7 +304,10 @@ class LlmConfig(_Section):
     replay: Literal["recorded", "live", "off"] = "recorded"  # model answers during a replay
 
 
-CLOUD_ORDER = ["mistral", "groq", "aistudio", "cloudflare", "nvidia", "siliconflow", "pollinations"]
+CLOUD_ORDER = ["mistral", "groq", "aistudio", "cloudflare", "nvidia", "siliconflow"]
+CHATGPT_SERVICE = "chatgpt-plan"
+CHATGPT_DEFAULT_MODEL = "gpt-6-luna"
+ChatGPTEffort = Literal["model", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 
 class CloudConfig(_Section):
@@ -308,8 +316,14 @@ class CloudConfig(_Section):
     here."""
 
     enabled: bool = False
-    # The services to try, first to last: Mistral (the most generous free limits), then the one needing no key. A service that needs a key and has none is skipped.
+    # The services to try, first to last: Mistral (the most generous free limits) first. A service that needs a key and has none is skipped.
     order: list[str] = msgspec.field(default_factory=lambda: list(CLOUD_ORDER))
+    disabled: list[str] = msgspec.field(default_factory=lambda: [CHATGPT_SERVICE])  # services switched off, keys kept
+    # The pilot's own ChatGPT plan (llm.chatgpt_plan; Windows), tried first when it's on: the model, and how hard it
+    # thinks for ATC (quick) and for the crew.
+    chatgpt_model: Annotated[str, msgspec.Meta(pattern=r"^[^\s]+$", max_length=200)] = CHATGPT_DEFAULT_MODEL
+    chatgpt_atc_effort: ChatGPTEffort = "none"
+    chatgpt_crew_effort: ChatGPTEffort = "low"
     models: dict[str, list[str]] = msgspec.field(default_factory=dict)  # a service's models, replacing its own list
     # Your own service speaking the OpenAI chat-completions API (OpenAI, OpenRouter, LM Studio, vLLM ...): its address
     # up to the version (".../v1"; https, or http on this PC or your network), its models, first to last, and a name
@@ -335,7 +349,9 @@ class TrafficConfig(_Section):
     radius_nm: float = 60.0  # the real flights within this of the user
     max_live: int = 120  # never more at once; LocalTC keeps below it by the sim's frame rate, shared out by where the user is
     parked: bool = True  # aircraft parked on the ramps of the airport the user is on the ground at
-    max_parked: int = 12  # (each one's model is the sim's memory and frames: 80 at LAX dropped frames)
+    # All the static ones, ramps and gates together (each model is the sim's memory and frames: 80 at LAX dropped
+    # frames), ``max_gates`` of them at most at the gates
+    max_parked: int = 30
     # How many: "auto" (as full as the airport is at that hour: its size, the hour there, and how busy the live
     # traffic shows it today, up to ``max_parked``), or "fixed" (``max_parked`` of them, the hour aside)
     parked_fill: Literal["auto", "fixed"] = "auto"
@@ -348,6 +364,14 @@ class TrafficConfig(_Section):
     # The sim's own ground vehicles driving between the stands at the airport you're on the ground at, as many as it's
     # big; one crossing a runway asks the tower first, and never crosses with anyone landing or taking off on it
     ground_vehicles: bool = False
+    # EXPERIMENTAL (MSFS 2024): jetways to LocalTC's airliners at the gates. Each one there is parked by the sim's own
+    # ATC, so the jetway docks, on the stand the sim picks for it: the parked ones, the departures until their push (the
+    # jetway goes back first), and the arrivals LocalTC lands, which taxi in to the stand the sim gives them.
+    jetways: bool = False
+    # Flown beside VATSIM or IVAO (online_network), whose aircraft are the traffic: "off", those only, as its controllers
+    # and other pilots see it; "static", LocalTC's parked aircraft on the ramps and at the gates too, nothing of its own
+    # moving (one standing where a pilot of the network parks is taken away); "all", its live flights as well.
+    with_network: Literal["off", "static", "all"] = "off"
     live_delay_s: float = 30.0  # each real flight shown this far behind, between two positions known
     # Where the live feed has nobody moving on the airport's ground (most airports: the receivers don't hear that low),
     # today's real departures from it are replayed 75 minutes late: each at a gate 45 minutes before its push, then
@@ -782,8 +806,21 @@ def _managed(data: dict) -> dict:
 def _migrate(data: dict) -> dict:
     """One file's settings from an older version, in today's names: ``[llm] understanding`` is ``[llm] mode`` (the
     app's next save writes it so). Each file on its own, so a saved choice still wins over the config file's."""
+    if isinstance(data.get("cloud"), dict):
+        c = data["cloud"] = dict(data["cloud"])
+        if c.pop("backend", None) == "chatgpt" and "disabled" not in c:
+            # The previous ChatGPT mode only used the subscription and the optional local fallback.
+            c["disabled"] = ["custom", *CLOUD_ORDER]
+        if (effort := c.pop("chatgpt_effort", None)) is not None:
+            c.setdefault("chatgpt_atc_effort", "none" if effort == "localtc" else effort)
+            c.setdefault("chatgpt_crew_effort", "low" if effort == "localtc" else effort)
     if isinstance(data.get("ground"), dict):
         data["ground"].pop("ramp_mhz", None)  # (it's always sim_api.ramp.RAMP_MHZ now)
+    if isinstance(data.get("ui"), dict):
+        data["ui"].pop("chart_source", None)  # (the in-game charts are gone: the EFB's are ChartFox's)
+    cloud = data.get("cloud")
+    if isinstance(cloud, dict) and "pollinations" in (cloud.get("order") or ()):  # (gone: it hardly ever answered)
+        data = {**data, "cloud": {**cloud, "order": [p for p in cloud["order"] if p != "pollinations"]}}
     llm = data.get("llm")
     if isinstance(llm, dict) and "understanding" in llm:
         llm = dict(llm)
@@ -795,6 +832,8 @@ def _migrate(data: dict) -> dict:
         # "Realistic" is "auto", and its limit is the pilot's own now: the number saved beside it was the old list's.
         traffic = {k: v for k, v in traffic.items() if k != "max_parked"}
         data = {**data, "traffic": {**traffic, "parked_fill": "auto"}}
+    if isinstance(traffic, dict) and isinstance(traffic.get("with_network"), bool):  # (a switch before 0.6.4 came out)
+        data = {**data, "traffic": {**data["traffic"], "with_network": "all" if traffic["with_network"] else "off"}}
     traffic = data.get("traffic")
     if isinstance(traffic, dict) and "fill_gates" in traffic:  # a switch once: the gates have their own fill now
         traffic = {k: v for k, v in traffic.items() if k != "fill_gates"}
@@ -828,6 +867,17 @@ def _migrate(data: dict) -> dict:
 AZURE_KEYS = {"kokoro", "azure_region", "azure_monthly_chars", "azure_per_minute", "azure_styles", "cache_mb",
               "chatter_cloud"}
 ONE_VOICE_PIPER = {"en_US-lessac-medium", "en_US-ryan-high", "en_GB-alan-medium", "en_US-lessac-low"}
+
+
+def flown_network(cfg: Config) -> str:
+    """The network a flight is flown beside ("vatsim", "ivao"), or "": LocalTC only (the integration off, or chosen)."""
+    atc = cfg.atc
+    return atc.online_network if atc.online_integration and atc.online_network in ("vatsim", "ivao") else ""
+
+
+def static_traffic_only(cfg: Config) -> bool:
+    """Beside a network, only LocalTC's parked aircraft ([traffic] with_network "static")."""
+    return bool(flown_network(cfg)) and cfg.traffic.with_network == "static"
 
 
 # --- the app's saved settings --------------------------------------------------------------------------------

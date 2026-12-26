@@ -111,16 +111,16 @@ class Tongue:
         text = f"{mhz:.3f}".rstrip("0")
         return self.spell(text + "0" if text.endswith(".") else text)
 
-    def altitude_said(self, feet: int, transition_ft: int, *, level_at_transition: bool = False) -> str:
-        """A flight level above the transition altitude (at it too where ``level_at_transition``: the US's FL180)."""
+    def altitude_said(self, feet: int, levels_from: int) -> str:
+        """``levels_from``: the lowest said as a flight level (``Region.levels_from``)."""
         feet = int(round(feet / 100.0) * 100)
-        if feet > transition_ft or (level_at_transition and feet == transition_ft):
+        if feet >= levels_from:
             return self.level_spoken.format(flight_level=self.flight_level, digits=self.spell(str(feet // 100)))
         return self.feet_spoken.format(n=feet, feet=self.feet)
 
-    def altitude_shown(self, feet: int, transition_ft: int, *, level_at_transition: bool = False) -> str:
+    def altitude_shown(self, feet: int, levels_from: int) -> str:
         feet = int(round(feet / 100.0) * 100)
-        if feet > transition_ft or (level_at_transition and feet == transition_ft):
+        if feet >= levels_from:
             return f"FL{feet // 100:03d}"
         return f"{feet} {self.feet}"
 
@@ -171,6 +171,11 @@ class Tongue:
 
     def place(self, display: str) -> tuple[str, str]:
         """ "Gate B25" -> ("porte B25", "porte bravo deux cinq")."""
+        if display.endswith(" ramp"):  # a whole ramp ("the cargo ramp", "FedEx ramp"): the parking, by its name
+            name = display.removeprefix("the ").removesuffix(" ramp")
+            name = "GA" if name.lower() == "general aviation" else name
+            own = self.places.get("parking", "ramp")
+            return f"{own} {name}", f"{own} {self.spell(name) if name in ('GA', 'UPS', 'DHL') else name}"
         word, _, label = display.partition(" ")
         own = self.places.get(word.lower(), word)
         return f"{own} {label}".strip(), f"{own} {self.taxiway(label)}".strip()

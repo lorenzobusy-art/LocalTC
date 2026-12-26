@@ -12,6 +12,7 @@ from localtc.atc_core.readback import (
     ChainInterpreter,
     GrammarInterpreter,
     InterpretContext,
+    Interpretation,
     PendingReadback,
     SayAgainInterpreter,
     normalize,
@@ -200,6 +201,9 @@ def test_dropping_or_changing_an_element_is_caught(instruction):
         for element in elements:
             if element == "destination":
                 continue  # matched by name presence only, so a different airport reads as "not mentioned"
+            if element == "taxi_route" and not template.readback.required:
+                continue  # a new route alone (ground.taxi_amended) is expected, not checked word by word: the callsign's
+                # letters after it run on into the taxiways
             other = random_slots(random.Random(rng.random()))
             if element not in other or other[element] == slots[element] or values_close(element, other[element], slots[element]):
                 continue  # a near miss ("15 left" for 15) gets "confirm", tested in the corpus
@@ -299,3 +303,25 @@ def test_a_clearance_just_given_with_a_guess_after_clear():
     assert ELEMENTS["cleared_to_land"](normalize("Clear the line, runway 22, Delta 321."), True)
     assert not ELEMENTS["cleared_for_takeoff"](normalize("Clear photograph runway 10R, Delta 2321."))  # nothing's waiting for it
     assert not ELEMENTS["cleared_to_land"](normalize("Runway 22, Delta 321."), True)
+
+
+@pytest.mark.parametrize("text", ["Cleared to land runway 28L, Delta 637.",
+                                  "Cleared to land runway two eight left, Delta six thirty-seven."])
+def test_a_delta_flights_callsign_is_heard(text):
+    """"Delta" is a letter of the spelling alphabet: every readback of a Delta flight was "missing" its callsign."""
+    delta = InterpretContext(callsign=Callsign.named("DAL637"), strict_callsign=True)
+    pending = PendingReadback("tower.land", "tower", {"runway": "28L"}, ("runway", "cleared_to_land"))
+    assert GrammarInterpreter().interpret(text, pending, delta).status == "correct"
+    without = GrammarInterpreter().interpret("Cleared to land runway 28L", pending, delta)
+    assert without.status == "incomplete" and without.missing == ("callsign",)
+
+
+def test_the_models_reading_of_a_readback_asked_again_for_its_callsign():
+    """ATC failed on the readback after "I still need the readback of callsign", and never answered."""
+    from localtc.atc_core.llm.understand import Answer, LlmInterpreter
+
+    pending = PendingReadback("tower.land", "tower", {"runway": "28L"}, ("callsign",))
+    for heard, status in ((True, "correct"), (False, "incomplete")):
+        grammar = Interpretation(kind="unknown", callsign_heard=heard, text="")
+        got = LlmInterpreter._readback(normalize("Delta 637"), Answer(kind="readback"), pending, grammar, "Delta 637")
+        assert (got.status if got else "incomplete") == status

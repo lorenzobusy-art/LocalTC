@@ -21,10 +21,16 @@ def ground_mover(hex_="g1"):
 
 
 def test_nobody_moving_on_the_ground_for_a_while_turns_it_on_anyone_moving_keeps_it_off():
+    from localtc.traffic.replayed import DETECT_EMPTY_S
+
+    standing = {"s1": flight(hex_="s1", callsign="SWA2", lat=0.004, lon=0.0, ground=True, gs=0.0)}
     r = Replays("auto")
-    assert not r.at("KTST", 100.0, 0.0, 0.0, {}, True, NOW)
-    assert not r.at("KTST", 100.0, 0.0, 0.0, {}, True, NOW + DETECT_S - 1)  # (not yet decided)
-    assert r.at("KTST", 100.0, 0.0, 0.0, {}, True, NOW + DETECT_S) and r.active == "KTST"
+    assert not r.at("KTST", 100.0, 0.0, 0.0, standing, True, NOW)
+    assert not r.at("KTST", 100.0, 0.0, 0.0, standing, True, NOW + DETECT_S - 1)  # (not yet decided)
+    assert r.at("KTST", 100.0, 0.0, 0.0, standing, True, NOW + DETECT_S) and r.active == "KTST"
+    empty = Replays("auto")  # nobody on its ground at all: the receivers don't hear it, decided sooner
+    assert not empty.at("KTST", 100.0, 0.0, 0.0, {}, True, NOW)
+    assert empty.at("KTST", 100.0, 0.0, 0.0, {}, True, NOW + DETECT_EMPTY_S) and DETECT_EMPTY_S < DETECT_S
     busy = Replays("auto")
     busy.at("KTST", 100.0, 0.0, 0.0, {}, True, NOW)
     assert not busy.at("KTST", 100.0, 0.0, 0.0, {"g1": ground_mover()}, True, NOW + 10)
@@ -230,3 +236,16 @@ def test_one_pushed_as_soon_as_it_was_loaded_still_gets_its_track():
     d = r.departures["abc123"]
     d.state = "pushed"  # (its push time gone by when it was loaded: pushed at once)
     assert r.track_due(NOW) == [d]
+
+
+def test_half_the_departures_heard_on_the_ground_gets_replays_as_well():
+    """Dubai: 2 heard taxiing out, 4 climbing out, and it was taken for the feed's own ground ("for how big this airport
+    is, barely any live planes on the ground")."""
+    from localtc.traffic.replayed import JUDGE_MAX_S
+
+    r = Replays("auto")
+    movers = {f"g{i}": ground_mover(f"g{i}") for i in range(2)}
+    climbs = {f"c{i}": flight(hex_=f"c{i}", callsign=f"UAE{i}", lat=0.03, lon=0.0, alt=2000, vs=1500, track=90.0)
+              for i in range(4)}
+    r.at("KTST", 100.0, 0.0, 0.0, movers, True, NOW)
+    assert r.at("KTST", 100.0, 0.0, 0.0, {**movers, **climbs}, True, NOW + JUDGE_MAX_S + 1)
