@@ -1850,5 +1850,6 @@
   "What it does": "功能说明",
   "localtc (this app) is always the last one in the bar.": "localtc（本应用）始终位于栏的最后。",
   "VATSIM pilot": "VATSIM 飞行员",
-  "IVAO pilot": "IVAO 飞行员"
+  "IVAO pilot": "IVAO 飞行员",
+  "I use Notamo: print the route's NOTAMs in brief (before the flight, the arrival's at the descent)": "我使用 Notamo：简要打印航路的 NOTAM（飞行前打印，到达机场的在下降时打印）"
 }

@@ -1850,5 +1850,6 @@
   "What it does": "Ce qu'il fait",
   "localtc (this app) is always the last one in the bar.": "localtc (cette application) est toujours la dernière de la barre.",
   "VATSIM pilot": "Pilote VATSIM",
-  "IVAO pilot": "Pilote IVAO"
+  "IVAO pilot": "Pilote IVAO",
+  "I use Notamo: print the route's NOTAMs in brief (before the flight, the arrival's at the descent)": "J'utilise Notamo : imprimer les NOTAM de la route en bref (avant le vol, ceux de l'arrivée à la descente)"
 }

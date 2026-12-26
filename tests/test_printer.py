@@ -541,3 +541,36 @@ def test_the_sections_picked_are_kept_with_the_rest_after_a_restart(tmp_path):
 
     assert load_config(settings=path).printer.sections == cfg.printer.sections
     assert load_config(settings=path).printer.sections["general"] is True
+
+
+def test_with_notamo_the_routes_notams_are_printed_in_brief(monkeypatch):
+    import asyncio
+
+    from localtc.printer import notams
+
+    def notam(icao, q, text, start="202601010000", end="203001010000"):
+        return {"icao_id": icao, "notam_qcode": q, "notam_effective_dtg": start, "notam_expire_dtg": end,
+                "notam_text": f"A1/26 NOTAMN\n Q) X\n A) {icao} B) x C) y\n E) {text}\n REF AIP AD 2"}
+
+    data = ofp()
+    data["notams"] = {"notamdrec": [
+        notam("LIRF", "QMXLC", "TWY B CLSD"), notam("LDZA", "QMRLC", "RWY 04 CLSD"), notam("LDZA", "QOBCE", "CRANE ERECTED"),
+        notam("LDZA", "QFAXX", "BIRDS"), notam("LDZD", "QMPLC", "STAND 5 CLSD", end="202001010000"),
+        notam("LIBB", "QWULW", "DRONES")]}
+    text = notams.compose(data, language="en", now=STD).plain_text()
+    assert "TWY B CLSD" in text and text.index("RWY 04 CLSD") < text.index("CRANE ERECTED") and "REF AIP" not in text
+    assert "BIRDS" not in text and "STAND 5" not in text and "DRONES" not in text  # not for it, over, not an airport's
+    assert "TWY B" not in notams.compose(data, ("arrival",), now=STD).plain_text()
+    assert notams.compose(data, ("alternate",), now=STD) is None
+
+    page, c = _free_page(monkeypatch, {})
+    page.licensed, page.ofp = True, data
+    c.cfg.printer.printer = "Thermal"
+    printed = []
+    monkeypatch.setattr(page, "_print", lambda receipt, job, quiet=False: printed.append(job) or True)
+    asyncio.run(page._print_descent_weather(wait_s=0))
+    assert "NOTAM" not in printed  # off until the pilot says they fly with Notamo
+    c.cfg.printer.notamo = True
+    asyncio.run(page._print_descent_weather(wait_s=0))
+    asyncio.run(page.api_print_ofp({}))
+    assert printed.count("NOTAM") == 2

@@ -7,6 +7,10 @@ a new minor version adds features, a patch fixes them.
 ## [0.6.4] - Upcoming
 
 ### Added
+- **NOTAMs in brief on the cockpit printer, for Notamo** (EFB > Printer, **I use Notamo**, off until ticked): the
+  departure's, arrival's and alternate's NOTAMs from the SimBrief OFP are printed short when the plan is imported,
+  and the arrival's again at the descent. Only those in force when the flight is there and that matter to it
+  (closures, ILS and navaids, works, cranes and obstacles, drones and balloons); nothing to say, nothing printed.
 - **Whisper on AMD and Intel graphics cards** (Settings > Models, **Install** under *Whisper on your graphics card*):
   speech recognition runs on the card through Vulkan (whisper.cpp) instead of on the processor beside the sim, with
   Whisper set to run on *Automatic*. The model you picked, in a compressed form, is downloaded at the next flight. It

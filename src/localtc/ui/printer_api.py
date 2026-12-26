@@ -17,6 +17,7 @@ from datetime import datetime
 
 from localtc.printer import license as lic
 from localtc.printer import network as net
+from localtc.printer import notams as notams_mod
 from localtc.printer import ofp as ofp_mod
 from localtc.printer.escpos import FEED_NORMAL, FEED_RECESSED, ReceiptBuilder
 from localtc.printer.monitor import MIN_INTERVAL_MIN, Monitor, Windows
@@ -212,6 +213,7 @@ class PrinterRoutes:
                 self._note(f"OFP not printed: {exc}")
             else:
                 await asyncio.to_thread(self._print, self._ofp_receipt(), "OFP", quiet=True)
+                await self._print_notams("departure", "arrival", "alternate", quiet=True)
         self.push()
 
     def _ofp_id(self) -> str:
@@ -230,6 +232,16 @@ class PrinterRoutes:
         if self.ofp is None:
             raise HttpError(409, "no OFP yet: import the plan from SimBrief with New Flight")
         return ofp_mod.compose(self.ofp, self.cfg.sections, local_time=self.cfg.local_time, **self._layout())
+
+    async def _print_notams(self, *phases: str, quiet: bool = False) -> None:
+        """With Notamo: those airports' NOTAMs in brief, a receipt of their own; nothing to say, nothing printed."""
+        if not self.cfg.notamo or self.ofp is None:
+            return
+        receipt = notams_mod.compose(self.ofp, phases, **self._layout())
+        if receipt is None:
+            self._note("NOTAM: none to print")
+            return
+        await asyncio.to_thread(self._print, receipt, "NOTAM", quiet=quiet)
 
     def matches_plan(self) -> bool:
         """The OFP is the flight plan's (its id, else its airports): or there's no plan."""
@@ -281,6 +293,7 @@ class PrinterRoutes:
         receipt = self._ofp_receipt()
         await self._ofp_use()
         await asyncio.to_thread(self._print, receipt, "OFP")
+        await self._print_notams("departure", "arrival", "alternate")
         self.push()
         return self.state()
 
@@ -435,6 +448,8 @@ class PrinterRoutes:
         """The destination's ATIS (the network's first) or METAR, fresh, for the FMS's PERF page: the copilot reads it
         as the arrival briefing meanwhile."""
         await asyncio.sleep(wait_s)
+        if self.cfg.printer:
+            await self._print_notams("arrival", quiet=True)
         dest = ofp_mod.route_codes(self.ofp)[1] if self.ofp is not None else ""
         if not dest:
             return

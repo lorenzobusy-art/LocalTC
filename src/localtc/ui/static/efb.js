@@ -452,7 +452,8 @@ const Efb = {
         <label class="efbfield"><span>Font</span><select data-pset="font_size">${[["small", "Small"], ["normal", "Normal"], ["large", "Large"]].map(([v, l]) =>
           `<option value="${v}" ${c.font_size === v ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
         ${check("recessed", "Printer set into the panel (more paper before the cut)")}${check("auto_print", "Print at once (OFP imported, network checked, airport looked up)")}
-        ${check("local_time", "Local times on the OFP")}</div>
+        ${check("local_time", "Local times on the OFP")}
+        ${check("notamo", "I use Notamo: print the route's NOTAMs in brief (before the flight, the arrival's at the descent)")}</div>
       <div class="panel efbcard"><h3>Live check in flight</h3>
         ${check("live_updates", pro.licensed ? "After the first check, print only what changes" : "After the first check, print only what changes (Pro)")}
         ${check("paper_saver", "Paper saver: print only the ATIS updates, not the controllers'")}

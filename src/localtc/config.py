@@ -660,6 +660,7 @@ class PrinterConfig(_Section):
     arrival_atis: bool = True  # the arrival's followed ...
     arrival_lead_min: int = 30  # ... from this long before STA
     local_time: bool = True  # STD and STA in the PC's local time too
+    notamo: bool = False  # flown with Notamo: the route's airports' NOTAMs printed in brief (printer.notams)
     paper_saver: bool = False  # in flight only the ATIS's (or METAR's) updates printed, not the controllers'
     license_signature: str = ""  # Pro: the license server's signature of this PC's code (printer.license)
     # The OFP's sections printed
