@@ -356,6 +356,8 @@ class Monitor(WatchMixin):
         elif isinstance(ev, ReadbackEvaluated):
             self.f.readbacks += 1
             self.f.readbacks_right += ev.status == "correct"
+            if ev.status == "correct" and ev.instruction_id.startswith("clearance.ifr"):
+                self._clearance_set(t)
             self._coach(ev, t)
         elif isinstance(ev, PhaseChanged):
             self._on_phase(ev.previous, ev.phase, t)
@@ -430,6 +432,26 @@ class Monitor(WatchMixin):
             self.prev = ev
         elif isinstance(ev, FlightArrived):
             self._parked(t, arrived=True)
+
+    def _clearance_set(self, t: float) -> None:
+        """The clearance read back right: its squawk and initial level set (or the pilot reminded of them). Not as ATC
+        gives it: the copilot talked over the readback."""
+        st = self.engine.state if self.engine is not None else None
+        if st is None:
+            return
+        a = st.assignments
+        with regions.speaking(self._region()):
+            parts, cmds = [], []
+            if a.squawk and (self.c.own is None or self.c.own.squawk != a.squawk):
+                parts.append(f"squawk {a.squawk}")
+                cmds.append(Command("squawk", a.squawk))
+            if a.altitude_ft and self.c.systems is not None and abs(self.c.systems.ap_altitude_sel - a.altitude_ft) > 50:
+                parts.append(f"initial {speech.altitude_display(a.altitude_ft)}")
+                cmds.append(Command("altitude", str(a.altitude_ft)))
+                self.f.said["alt_set_to"] = float(a.altitude_ft)  # (set once: not again after takeoff)
+            if parts:
+                self._call("clearance_set", ROUTINE, t + 1, f"{_cap(', '.join(parts))} set." if self.hands
+                           else f"Don't forget {' and '.join(parts)}.", commands=tuple(cmds))
 
     def _coach(self, ev: ReadbackEvaluated, t: float) -> None:
         """An instructor's word on the pilot's own readback (a coaching personality, outside the sterile cockpit):
@@ -698,20 +720,7 @@ class Monitor(WatchMixin):
                     # reminder (``_radio``) is what's useful from the right seat.
                     if self.radio_mode() != "off":
                         self._call(key, CHATTER, t, f"Over to {expected.station}.", again_s=300)
-            if iid.startswith("clearance.ifr"):
-                a = st.assignments
-                parts, cmds = [], []
-                if a.squawk and (self.c.own is None or self.c.own.squawk != a.squawk):
-                    parts.append(f"squawk {a.squawk}")
-                    cmds.append(Command("squawk", a.squawk))
-                if a.altitude_ft and self.c.systems is not None and abs(self.c.systems.ap_altitude_sel - a.altitude_ft) > 50:
-                    parts.append(f"initial {speech.altitude_display(a.altitude_ft)}")
-                    cmds.append(Command("altitude", str(a.altitude_ft)))
-                    self.f.said["alt_set_to"] = float(a.altitude_ft)  # (set once: not again after takeoff)
-                if parts:
-                    self._call("clearance_set", ROUTINE, t, f"{_cap(', '.join(parts))} set." if self.hands
-                               else f"Don't forget {' and '.join(parts)}.", commands=tuple(cmds))
-            elif iid.startswith("approach.cleared") or iid == "approach.intercept_cleared":
+            if iid.startswith("approach.cleared") or iid == "approach.intercept_cleared":
                 self.f.said.setdefault("approach_cleared_t", t)
             if iid == "clearance.readback_correct_ground" or iid.startswith("ground.pushback") \
                     or iid == "ground.startup":
@@ -921,7 +930,7 @@ class Monitor(WatchMixin):
             return
         if to_go > 0:
             if to_go <= CLEARANCE_DUE_S and self._owes_clearance() and not self._said("schedule_clearance"):
-                self._call("schedule_clearance", ROUTINE, t, f"{round(to_go / 60)} minutes to off-block, and we don't have our clearance yet.")
+                self._call("schedule_clearance", ROUTINE, t, f"{round(to_go / 60)} minutes to off-block.")
             if to_go <= DOORS_DUE_S and not self._said("schedule_soon"):
                 self._call("schedule_soon", ROUTINE, t, f"{round(to_go / 60)} minutes to off-block, at {when}.")
             return

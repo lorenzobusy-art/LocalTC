@@ -190,3 +190,9 @@ def test_a_clearance_is_atcs_to_give():
         assert unsupported_claim(words, facts) is None, words
     given = {"ATC last said": 'Tower: "runway 23R, cleared for takeoff"'}
     assert unsupported_claim("Cleared for takeoff, 23R.", given) is None
+
+
+def test_gear_down_lately_doesnt_excuse_gear_up_at_the_gate():
+    facts = {"gear": "down", "what I did lately": "Gear down (8 min ago)"}
+    assert "gear is up" in unsupported_claim("Parking brake set, flaps up, gear up.", facts)
+    assert unsupported_claim("Gear up.", {"gear": "down", "what I did lately": "Gear up (just now)"}) is None

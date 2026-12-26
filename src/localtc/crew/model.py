@@ -495,7 +495,10 @@ def _claimed(low: str, facts: dict[str, str]) -> str | None:
             if state not in did and f"autopilot {state}" not in did:
                 return f"claims the autopilot is {state} (the facts show {shown or 'nothing'})"
     gear = str(facts.get("gear", "")).lower()
-    if gear and (m := re.search(r"\bgear(?:'s| is)? (up|down)\b", low)) and m.group(1) != gear and "gear" not in did:
+    # (What the copilot just did may be ahead of the facts, but only that way round: "Gear down" lately doesn't excuse
+    # "gear up" at the gate.)
+    if gear and (m := re.search(r"\bgear(?:'s| is)? (up|down)\b", low)) and m.group(1) != gear \
+            and f"gear {m.group(1)}" not in did:
         return f"claims the gear is {m.group(1)} (it shows {gear})"
     return None
 

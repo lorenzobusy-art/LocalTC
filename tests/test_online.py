@@ -658,3 +658,23 @@ def test_a_moment_on_com2_isnt_leaving_the_network():
     assert engine.online_muted  # (counted afresh each time)
     stayed = engine.handle(msgspec.structs.replace(on_com2, t=75))
     assert not engine.online_muted and alerts(stayed, "online_back")
+
+
+def test_an_online_sector_spilling_over_a_fir_line_leaves_the_next_fir_localtcs(monkeypatch):
+    from types import SimpleNamespace
+
+    from helpers.airports import kbfi
+
+    from localtc.atc_core.engine import RouteFix
+    from localtc.sim_api import AirportData
+
+    engine, _ = parked_engine(destination="KBFI", cruise_ft=32000, online_network="vatsim")
+    engine.handle(AirportData(t=0, airport=kbfi()))
+    engine.cfg.route = (RouteFix(ident="SOUTH", lat=44.0, lon=-122.3),)
+    north, south = (SimpleNamespace(id="KZSE", name="Seattle Center"), SimpleNamespace(id="KZOA", name="Oakland Center"))
+    monkeypatch.setattr(engine, "airspace", SimpleNamespace(center_at=lambda lat, lon: north if lat > 47.2 else south))
+    radar = ctl("SEA_CTR", 124.2, lat=47.45, lon=-122.31, kind="CTR")
+    monkeypatch.setattr(online_atc, "pick", lambda online, where, needed: radar if where.lat > 46.4 else None)
+    engine.handle(OnlineAtc(t=1, network="vatsim", controllers=(radar,)))
+    rows = {r["space"]: r["who"] for r in engine.frequency_plan()}
+    assert rows["Oakland Center (KZOA)"] == "LocalTC"

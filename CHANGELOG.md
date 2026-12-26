@@ -167,6 +167,15 @@ a new minor version adds features, a patch fixes them.
   empty).
 
 ### Fixed
+- **VATSIM, leaving a controller's airspace in the cruise:** a sector reaching a few miles past a FIR's line no longer
+  takes the whole next FIR with it (Roma Radar listed on Padova's frequency, and the flight sent from Padova straight
+  to Palermo Approach at FL350). Up high, the flight is never sent to an airport's approach first.
+- **The copilot sets the squawk and the initial level once the IFR clearance is read back right**, not while ATC is
+  still giving it.
+- **The copilot's off-block reminder** says the time to go, without "and we don't have our clearance yet".
+- **Fenix parking brake:** the copilot moves and reads the aircraft's own handle (it said it couldn't set it).
+- **The copilot no longer says the gear is up at the gate** because the gear was put down a while before.
+- "RNAV" heard as "Ramy", "air nav" or "run of the Zulu" is taken as RNAV.
 - **Icing conditions, going in and coming out:** the copilot says both, also with the anti-ice already on, and a
   minute after leaving them instead of three. In the descent they count below -40 degrees too.
 - **Departures on the runway nobody lands on:** with LocalTC's own ATIS, one landing runway and a parallel, your takeoff is given

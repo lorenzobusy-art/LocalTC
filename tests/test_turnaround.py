@@ -56,7 +56,7 @@ def _words(m: Monitor) -> list[str]:
 def test_the_copilot_keeps_time():
     m = _monitor()
     m._schedule(_own(0.0, -1100.0), 0.0)
-    assert "no clearance" in _words(m)[0] or "don't have our clearance" in _words(m)[0]
+    assert _words(m)[0].endswith("minutes to off-block.")
     m._schedule(_own(1.0, -200.0), 1.0)
     assert "minutes to off-block, at 1200" in _words(m)[-1]
     m._schedule(_own(2.0, 10.0), 2.0)
@@ -114,3 +114,18 @@ def test_no_plan_time_no_word():
     m.perf = PlanPerf()
     m._schedule(_own(1.0, 0.0), 1.0)
     assert not _words(m)
+
+
+def test_the_squawk_is_set_once_the_clearance_is_read_back_right():
+    from types import SimpleNamespace
+
+    from localtc.sim_api import ReadbackEvaluated
+
+    m = _monitor()
+    m.c.own = _own(0.0, 0.0)
+    m.engine.state = SimpleNamespace(assignments=SimpleNamespace(squawk="4504", altitude_ft=None),
+                                     flight=SimpleNamespace(origin="LIPZ", destination="LICJ"))
+    m.observe(ReadbackEvaluated(t=1.0, instruction_id="clearance.ifr", status="incomplete"))
+    assert not any("4504" in w for w in _words(m))
+    m.observe(ReadbackEvaluated(t=2.0, instruction_id="clearance.ifr", status="correct"))
+    assert any("4504" in w for w in _words(m))

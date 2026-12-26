@@ -540,3 +540,11 @@ def test_a_microphone_dead_from_the_start_is_found_then_not_at_the_first_press(c
     capture = DeadFromTheStart(works_after=None)
     _started(capture, monkeypatch)
     assert capture.tries == 4 and "isn't sending any audio to Windows at all" in caplog.text
+
+
+def test_rnav_heard_as_other_words():
+    from localtc.stt.vocabulary import fixup
+
+    assert "RNAV 07" in fixup("request Ramy 07")
+    assert "RNAV Zulu" in fixup("expect runway 07, run of the Zulu approach")
+    assert "RNAV" in fixup("cleared air nav 07")

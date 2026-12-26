@@ -2574,10 +2574,14 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             else:
                 runs.append([i])
         run = runs[-1] if self._arriving else runs[0]
+        own = self.state.aircraft
         for _, local, c in rows[run[-1] + 1:]:
             if c is not None:
                 return None
             if local is not None:
+                if local.controller != "center" and own is not None and not own.on_ground \
+                        and own.alt_indicated_ft >= JOIN_TERMINAL_FT:
+                    return None  # an airport's, with the flight still up high: the centre where it is, first
                 return local
         return None
 
@@ -2654,16 +2658,23 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         ends = [(g.airport.lat, g.airport.lon) for g in (origin, dest) if g is not None]
         path = ends[:1] + [(f.lat, f.lon) for f in self.cfg.route] + ends[1:]
         cruise = float(st.assignments.cruise_ft or st.flight.cruise_ft or 30000)
-        seen: list[str] = []
+        crossed: list[tuple[Area, list[tuple[float, float]]]] = []  # each FIR on the way, with the path's points in it
         for lat, lon in online_atc.along(path) if len(path) >= 2 else path:
             area = self.airspace.center_at(lat, lon)
-            if area is None or (seen and seen[-1] == area.id):
+            if area is None:
                 continue
-            seen.append(area.id)
+            if not crossed or crossed[-1][0].id != area.id:
+                crossed.append((area, []))
+            crossed[-1][1].append((lat, lon))
+        for area, points in crossed:
+            lat, lon = points[0]
             nearby = [g.airport for g in self.tracker.context_builder.airports.values()
                       if g.distance_nm(lat, lon) < SECTOR_NEAREST_NM]
+            # Who works it is asked halfway across, not where it starts: VATSIM's sectors don't stop on the FIR's line,
+            # and Padova's reaching a few miles past it made the whole of Roma's theirs (their frequency listed for
+            # Roma, and LocalTC sending the flight from Padova straight to Palermo Approach at FL350).
             row(f"{area.name} ({area.id})", "enroute", "CTR", area_center(area.name, nearby, None, taken),
-                online_atc.point(lat, lon, ground=False, alt_ft=cruise, agl_ft=cruise))
+                online_atc.point(*points[len(points) // 2], ground=False, alt_ft=cruise, agl_ft=cruise))
         if dest is not None:
             airport_rows(dest, "arrival", True)
         return rows

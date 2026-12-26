@@ -152,7 +152,9 @@ FIXUPS: list[tuple[str, str]] = [
     (r"\b(\d),? (\d),?000\b", r"\1\g<2>000"),  # "level 1 2000", "1, 2000": one two thousand
     (r"\b([1-9]),? (\d),([1-9])00\b", r"\1\2,\g<3>00"),  # "1 4,500": one four thousand five hundred
     (r"\bshort (?:file|finale|fine|find)\b", "short final"),
-    (r"\b(?:r-?naf|r-?nav|rnf|rna|(?:are|our|r) nav)\b", "RNAV"),  # ("are nav": R-NAV said as it's spelled)
+    (r"\b(?:r-?naf|r-?nav|rnf|rna|(?:are|our|r|air) nav)\b", "RNAV"),  # ("are nav": R-NAV said as it's spelled)
+    (r"\bramy (?=(?:runway )?\d|zulu|yankee|x-?ray)\b", "RNAV "),  # "request Ramy 07"
+    (r"\brun of the (?=zulu|yankee|x-?ray)\b", "RNAV "),  # "run of the Zulu approach"
     # "Runway 1, 5", "runway 2, 8 at Kilo": a runway's two digits said one by one, a comma between them
     (r"\b(runway) ([0-3]),? ([0-9])\b(?![.,]?\d)(?![.,]? (?:mile|miles|nm|nautical)\b)", r"\1 \2\3"),  # (not "3 mile final")
     (r"\btime (?:and )?maintain\b", "climb and maintain"),
