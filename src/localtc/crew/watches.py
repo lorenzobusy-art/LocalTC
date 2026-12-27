@@ -70,13 +70,15 @@ SHEAR_AGL = 1500.0
 ICE_PCT = 5.0
 # Icing conditions as the Airbus and Boeing books have them: the OAT on the ground, the TAT in flight, at 10 degrees or
 # less with visible moisture (cloud, visibility under a mile, rain, snow), and not in a SAT under -40 (too cold for
-# ice). Held ICING_HOLD_S first (a wisp of cloud isn't icing conditions), and over ICING_CLEAR_S before "out of it".
+# ice). Held ICING_HOLD_S first (a wisp of cloud isn't icing conditions), and over ICING_CLEAR_S before "out of it":
+# in and out of the layers and the showers is one spell of it, said once ("icing, out of icing, icing" is no help).
 ICING_TAT_C = 10.0
 ICING_SAT_MIN_C = -40.0
 ICING_DESCENT_FPM = -500.0
 ICING_VIS_M = 1600.0
-ICING_HOLD_S = 20.0
-ICING_CLEAR_S = 60.0
+ICING_HOLD_S = 90.0
+ICING_HOLD_GROUND_S = 30.0  # (on the ground it is steady weather, and the anti-ice is wanted before the takeoff)
+ICING_CLEAR_S = 300.0
 ICING_AGAIN_S = 900.0
 STEP_AHEAD_NM = 20.0
 STEP_BURN = 0.05  # of the weight, for 2,000 feet of optimum altitude (no steps in the plan)
@@ -358,7 +360,7 @@ class WatchMixin:
         if icing:
             said.pop("icing:clear_t", None)
             since = said.setdefault("icing:since_t", t)
-            if t - since < ICING_HOLD_S:
+            if t - since < (ICING_HOLD_GROUND_S if own.on_ground else ICING_HOLD_S):
                 return
             said["icing:episode"] = 1.0
         else:
@@ -369,11 +371,11 @@ class WatchMixin:
                     said.pop("icing:episode", None)
                     said.pop("icing:clear_t", None)
                     said.pop("icing:eng", None)  # the next time in is asked again
-                    told = said.pop("icing:told", None)
+                    said.pop("icing:told", None)
                     on = [n for n, v in (("engine", s.eng_anti_ice), ("wing", s.wing_anti_ice)) if v]
-                    if (told or on) and self._quiet_enough(own, agl):
-                        off = f" {' and '.join(on).capitalize()} anti-ice off?" if on else ""
-                        self._call(f"icing:off:{t:.0f}", ROUTINE, t, f"Out of icing conditions.{off}")
+                    if on and self._quiet_enough(own, agl):  # (only to switch something off: nothing to do, nothing said)
+                        self._call(f"icing:off:{t:.0f}", ROUTINE, t,
+                                   f"Out of icing conditions. {' and '.join(on).capitalize()} anti-ice off?")
             return
         if not self._quiet_enough(own, agl):
             return

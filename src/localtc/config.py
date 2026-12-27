@@ -193,6 +193,9 @@ class AtcConfig(_Section):
     # LocalTC's ATC is quiet while COM1 is on one of theirs; it takes the flight back where none is.
     online_integration: bool = False
     online_network: Literal["", "local", "vatsim", "ivao"] = "local"  # ("": from an earlier version, the same as "local")
+    # With a network: LocalTC's ATC talking to the other flights too (its calls to them, and their readbacks). Off: it
+    # speaks to the pilot alone, the network's own traffic being there to be heard.
+    online_chatter: bool = False
     # How ATC says (and hears) a callsign, by its ident, written by the pilot on the ATC tab: {"VND1128": "ita arrow 1128"}.
     spoken_callsigns: dict[str, str] = {}
     # LocalTC's own radio: a third COM beside the aircraft's two. LocalTC's ATC is on a frequency of its own (set in the

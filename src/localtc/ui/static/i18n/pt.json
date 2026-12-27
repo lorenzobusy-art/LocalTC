@@ -1858,5 +1858,6 @@
   "Profile loaded": "Perfil carregado",
   "Profile name": "Nome do perfil",
   "Save as profile": "Salvar como perfil",
-  "The links below kept under a name, such as your aircraft's: click a profile to put them back.": "Os links abaixo guardados com um nome, como o do seu avião: clique em um perfil para recuperá-los."
+  "The links below kept under a name, such as your aircraft's: click a profile to put them back.": "Os links abaixo guardados com um nome, como o do seu avião: clique em um perfil para recuperá-los.",
+  "ATC talks to other traffic on VATSIM or IVAO: with a network chosen, LocalTC's ATC also gives instructions to the other flights and you hear them answer. Off, it speaks only to you, which is lighter on the PC. Applies at once": "O ATC fala com o outro tráfego no VATSIM ou IVAO: com uma rede escolhida, o ATC do LocalTC também dá instruções aos outros voos e você os ouve responder. Desligado, fala só com você, o que pesa menos no PC. Vale na hora"
 }

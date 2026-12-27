@@ -412,7 +412,7 @@ def test_engine_anti_ice_is_asked_for_in_icing_conditions():
     pm = crew()
     pm.observe(PhaseChanged(t=0.5, previous="DEPARTURE", phase="CRUISE"))
     pm.observe(systems(0.6, mach=0.4))
-    words = said(fly(pm, _cruising(-1.0, 5, in_cloud=True)))  # SAT -1 at M0.4: TAT 8
+    words = said(fly(pm, _cruising(-1.0, 12, in_cloud=True)))  # SAT -1 at M0.4: TAT 8
     assert "Icing conditions, TAT 8 in cloud. Engine anti-ice on?" in words
 
 
@@ -428,10 +428,10 @@ def test_wing_anti_ice_when_ice_builds_up_and_off_once_out_of_it():
     pm = crew()
     pm.observe(PhaseChanged(t=0.5, previous="DEPARTURE", phase="CRUISE"))
     pm.observe(systems(0.6, eng_anti_ice=True, anti_ice=True, ice_pct=10.0))
-    words = said(fly(pm, _cruising(-3.0, 5, in_cloud=True)))
+    words = said(fly(pm, _cruising(-3.0, 12, in_cloud=True)))
     assert "Picking up ice. Wing anti-ice on?" in words
-    pm.observe(systems(60.0, eng_anti_ice=True, wing_anti_ice=True, anti_ice=True))
-    words = said(fly(pm, _cruising(-3.0, 25, start=61.0)))
+    pm.observe(systems(120.0, eng_anti_ice=True, wing_anti_ice=True, anti_ice=True))
+    words = said(fly(pm, _cruising(-3.0, 40, start=121.0)))
     assert "Out of icing conditions. Engine and wing anti-ice off?" in words
 
 
@@ -439,11 +439,21 @@ def test_going_into_icing_and_out_is_said_with_the_anti_ice_already_on():
     pm = crew()
     pm.observe(PhaseChanged(t=0.5, previous="DEPARTURE", phase="CRUISE"))
     pm.observe(systems(0.6, eng_anti_ice=True, anti_ice=True))
-    words = said(fly(pm, _cruising(-3.0, 5, in_cloud=True)))
+    words = said(fly(pm, _cruising(-3.0, 12, in_cloud=True)))
     assert any(w.startswith("Icing conditions,") and w.endswith("Engine anti-ice is on.") for w in words), words
-    pm.observe(systems(60.0))
-    words = said(fly(pm, _cruising(-3.0, 12, start=61.0)))
-    assert "Out of icing conditions." in words
+    pm.observe(systems(120.0))  # switched off already: out of the cloud, nothing to say
+    assert not any("icing" in w.lower() for w in said(fly(pm, _cruising(-3.0, 40, start=121.0))))
+
+
+def test_in_and_out_of_the_clouds_is_not_a_running_commentary():
+    pm = crew()
+    pm.observe(PhaseChanged(t=0.5, previous="DEPARTURE", phase="CRUISE"))
+    pm.observe(systems(0.6, eng_anti_ice=True, anti_ice=True))
+    words = []
+    for spell in range(6):  # two minutes in cloud, two out, over and over: one spell of it
+        words += said(fly(pm, _cruising(-3.0, 12, start=1.0 + 240 * spell, in_cloud=True)))
+        words += said(fly(pm, _cruising(-3.0, 12, start=121.0 + 240 * spell)))
+    assert len([w for w in words if "icing" in w.lower()]) == 1, words
 
 
 def test_on_the_final_and_still_with_approach_the_tower_is_said():

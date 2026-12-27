@@ -147,7 +147,11 @@ def vector(geo: AirportGeometry, end: RunwayEndGeometry, lat: float, lon: float,
         return Vector((inbound - 30 * cut) % 360, "base", 2 * abs(lateral) + out, cut)  # closing in, the final to come
     if after == "intercept" or (abs(lateral) <= 3.5 and out >= p.gate_nm - 2 and not outbound_now):
         return intercept()  # close to the centreline and far enough out: cut in at 30 degrees
-    if abs(lateral) <= 3.5 and out >= p.gate_nm - 2:  # flying away from the runway: a base turn first
+    if after == "downwind" and out < p.base_nm - p.lead_nm and off < p.offset_nm - 2.0:
+        # Drifted in towards the final on the downwind: out again before the base, which from two miles off the
+        # centreline has no room to turn in (a turn of 180 degrees at 210 knots takes four).
+        return Vector((outbound - 20 * s) % 360, "downwind", (p.base_nm - out) + abs(off) + p.base_nm, s)
+    if after != "downwind" and abs(lateral) <= 3.5 and out >= p.gate_nm - 2:  # flying away from the runway: a base turn first
         cut = 1.0 if lateral >= 0 else -1.0
         return Vector((inbound - 90 * cut) % 360, "base", abs(lateral) + out, cut)
     if after == "base" or (patterned and out >= p.base_nm - p.lead_nm):  # turning takes a mile or two

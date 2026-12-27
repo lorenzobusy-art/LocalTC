@@ -124,6 +124,7 @@
 "ATC gave up on a readback",
 "ATC has it at once; a clearance already given stands.",
 "ATC has it when you start the flight.",
+"ATC talks to other traffic on VATSIM or IVAO: with a network chosen, LocalTC's ATC also gives instructions to the other flights and you hear them answer. Off, it speaks only to you, which is lighter on the PC. Applies at once",
 "ATC voice",
 "ATC will say \"{0}\"",
 "ATC will say the callsign its own way",

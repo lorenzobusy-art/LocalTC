@@ -174,7 +174,8 @@ def parse(text: str) -> list[Command]:
             return [Command("radio", call)]
     if RADIO_ANY.search(lowered):
         return [Command("radio", next((call for pattern, call in RADIO_WHICH if pattern.search(lowered)), "next"))]
-    if re.search(r"\b(?:declare (?:an )?emergency|mayday|pan[ -]?pan)\b", lowered):
+    if re.search(r"\b(?:declare (?:an? )?(?:emergency|mayday|pan[ -]?pan)|pan[ -]?pan|(?:may[ -]?day\W+){2}may[ -]?day)\b",
+                 lowered):
         return [Command("emergency", "pan" if re.search(r"\bpan[ -]?pan\b", lowered) else "mayday")]
     if re.search(r"\bgo[ -]?around\b|\bgoing around\b", lowered):
         return [Command("go_around")]

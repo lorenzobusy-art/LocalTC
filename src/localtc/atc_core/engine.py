@@ -176,7 +176,10 @@ from localtc.sim_api import (
 
 P = FlightPhase
 # "Cancel the emergency", "cancelling mayday", "no longer an emergency", "negative, cancel distress": over.
-CANCEL_EMERGENCY = re.compile(r"\b(?:cancel(?:l?ing|led)?|no longer|negative|(?:there is|there's) no|not an?)\b[\w ,.]{0,25}?"
+# ("Cancel mayday" as speech-to-text writes it: "council mayday", "kanchal mayday", "mayday cancel".)
+CANCEL_EMERGENCY = re.compile(r"\b(?:cancel(?:l?ing|led)?|cancer|can ?sel|council|counsel|kanchal|disregard)\b[\w ,.]{0,15}?"
+                              r"\bmay[ -]?day\b|\bmay[ -]?day\b[\w ,.]{0,15}?\bcancel"
+                              r"|\b(?:cancel(?:l?ing|led)?|no longer|negative|(?:there is|there's) no|not an?)\b[\w ,.]{0,25}?"
                               r"\b(?:emergency|mayday|distress|pan[ -]?pan)\b"
                               # "Emergency equipment not necessary": nor is the emergency
                               r"|\bemergency (?:equipment|services|vehicles|trucks)\b[\w ,.]{0,20}?\b(?:not|no longer|un)"
@@ -186,6 +189,10 @@ CANCEL_EMERGENCY = re.compile(r"\b(?:cancel(?:l?ing|led)?|no longer|negative|(?:
 MISHEARD_MAINTAIN = re.compile(r"^\W*may ?day\b(?=\W*\d)", re.IGNORECASE)
 DISTRESS = re.compile(r"\b(?:emergency|declar\w*|engine|fire|smoke|fail\w*|medical|pressur\w*|fuel|hydraulic\w*|souls)\b",
                       re.IGNORECASE)
+# "Mayday" counts said three times, as it is on the radio: once or twice is what speech-to-text makes of "maintain" or
+# "may I" ("Mayday in 2050": the readback of an altitude, taken for an emergency).
+MAYDAY = re.compile(r"\bmay[ -]?day\b[,.!]?\s*", re.IGNORECASE)
+MAYDAY_SAID = 3
 ROUTES_FROM_KEPT = 400  # other aircraft's routes from where they were, kept this many at most
 STAR_INTERCEPT_AGL_FT = 3000  # an ILS final joined about this high above the field, where nothing better is known
 BACKTRACK_FROM_M = 400.0  # joining the runway this far down it from the threshold ...
@@ -270,6 +277,7 @@ MAX_TAILWIND_REQUEST_KT = 10.0  # a pilot's runway request is granted up to this
 MAX_READBACK_ATTEMPTS = 3  # then ATC repeats the instruction once more and stops asking
 STT_WAIT_S = 45.0  # with voice input: how long ATC waits after push-to-talk for the transcript (one always comes, empty if
 # nothing was said; a long readback on a busy processor took 15 s: "I need a readback of the hold short", being read)
+WIND_CORRECT_KT = 10.0  # vectors are corrected for a wind of this much or more
 VECTOR_FROM_NM = 45.0  # approach starts vectoring within this of the field
 FAR_ROUND_NM = 25.0  # vectored this far round still to fly: the speeds go by that, not by how close the field is
 TOO_HIGH_ON_BASE_FT = 2000.0  # on base: back out to a downwind only this much more than too high
@@ -727,6 +735,7 @@ class EngineConfig:
     center_mhz: float = 125.1
     strict_callsign: bool = False
     chatter: bool = False  # other flights on the frequency now and then (atc_core/chatter.py); the app turns it on
+    online_chatter: bool = False  # ... and beside VATSIM or IVAO too (off: ATC speaks to the pilot alone there)
     radio_range: bool = True  # an airport's frequencies reach only so far (atc_core/radio_range.py)
     callsign_check: bool = True  # another aircraft's callsign (or a near miss on a new call): "say again your callsign"
     # Each station a controller of their own (personality.py): their greetings, acknowledgements, corrections, their
@@ -3564,6 +3573,8 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         facility = self.state.comms.tuned
         want = TRAFFIC_CALLS.get(kind)
         urgent = kind in URGENT_TRAFFIC_CALLS
+        if self._others_quiet():
+            return []
         if self.tracker.paused or self._transmitting(t) or (t < self._radio_busy_until and not urgent):
             return []  # the sim paused (the world stands still), the pilot talking, or the radio busy: not now
         pending = self.state.pending
@@ -3808,9 +3819,16 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
 
     def _ambient(self, own: OwnshipState) -> list[BusEvent]:
         """The rest of the frequency (atc_core/chatter.py), on COM1 and on COM2 when it's being listened to."""
+        if self._others_quiet():
+            return []
         with self._in_english():
             out = self._ambient_com1(own)
             return out or self._ambient_com2(own)
+
+    def _others_quiet(self) -> bool:
+        """Flown beside VATSIM or IVAO, where the other flights are real and theirs to talk to: ATC gives them nothing
+        of its own, unless the pilot asks for it in the settings."""
+        return bool(self.cfg.online_network) and not self.cfg.online_chatter
 
     def _ambient_com2(self, own: OwnshipState) -> list[BusEvent]:
         """COM2 monitored (its receive switch on), on another controller's frequency: that one's traffic now and then too,
@@ -4134,7 +4152,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                              heading_true=target.hdg_true, visual=plan["approach"].kind == "VISUAL",
                              speed_kt=target.gs_kt)
         turn = "right" if ((leg.heading_true - target.hdg_true) % 360) < 180 else "left"
-        return replace(other, leg=leg.leg, heading=self._magnetic(own, leg.heading_true), turn=turn, track_nm=leg.track_nm)
+        return replace(other, leg=leg.leg, heading=self._leg_heading(own, leg), turn=turn, track_nm=leg.track_nm)
 
     def _watch_runway_flow(self, t: float) -> None:
         """Which way the sim's own traffic is taking off and landing at the flight's airports: the ATIS takes its
@@ -5805,6 +5823,8 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if pending is not None and "altitude" in pending.expected and ev.source != "copilot" \
                 and MISHEARD_MAINTAIN.match(ev.text) and not DISTRESS.search(ev.text):
             ev = msgspec.structs.replace(ev, text=MISHEARD_MAINTAIN.sub("Maintain", ev.text))
+        if 0 < len(MAYDAY.findall(ev.text)) < MAYDAY_SAID and not CANCEL_EMERGENCY.search(ev.text):
+            ev = msgspec.structs.replace(ev, text=MAYDAY.sub("", ev.text).strip())  # not a distress call: not heard as one
         if facility is None:
             st.exchanges.append(Exchange(t, "pilot", None, ev.text, None))
             where = f"{mhz:.3f}" if mhz is not None else "an unknown frequency"
@@ -7192,7 +7212,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if plan is None or leg is None:
             self._schedule(t, "common.unable", {}, facility)
             return
-        heading = self._magnetic(own, leg.heading_true)
+        heading = self._leg_heading(own, leg)
         level = st.assignments.altitude_ft or int(round(own.alt_indicated_ft, -2))
         if (floor := self._terrain_floor(own, leg.heading_true)) is not None and level < floor:
             # The heading goes into rising ground at this altitude (095 at 2,000 east of San Diego, toward the hills):
@@ -7420,7 +7440,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         cutting_in = leg.leg == "intercept" and self._vector_leg != "intercept"
         if t - self._vector_t < (INTERCEPT_GAP_S if cutting_in else VECTOR_GAP_S):
             return False
-        heading = self._magnetic(own, leg.heading_true)
+        heading = self._leg_heading(own, leg)
         assigned = st.assignments.heading
         turn = self._turn_towards(own.hdg_mag, heading)
         present = assigned is None and turn is None and leg.leg != "intercept"
@@ -7874,7 +7894,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
     def _vector_plan(self, own: OwnshipState, runway: str) -> tuple[int, bool] | None:
         """A magnetic heading for the next leg onto ``runway``'s final (vectors.py), and whether it joins it."""
         leg = self._vector(own, runway)
-        return (self._magnetic(own, leg.heading_true), leg.leg == "intercept") if leg is not None else None
+        return (self._leg_heading(own, leg), leg.leg == "intercept") if leg is not None else None
 
     def _vector(self, own: OwnshipState, runway: str) -> vectors.Vector | None:
         geo = self.geometry(self.state.flight.destination)
@@ -7903,6 +7923,16 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if self.cfg.unscripted and self._extend_for_gap(own, runway, leg):
             return vectors.extended(geo, end, own.lat, own.lon)  # the one ahead too close to turn in behind
         return leg
+
+    def _leg_heading(self, own: OwnshipState, leg: "vectors.Vector") -> int:
+        """The heading to give for a leg of the pattern: into the wind enough that the leg is flown where it's meant
+        to be. Without it a southwest wind carried a downwind three miles towards the runway, and what was left was a
+        turn of 180 degrees onto a final two miles away, flown straight through it."""
+        true = leg.heading_true
+        if not self._visual_vectors and own.wind_kt >= WIND_CORRECT_KT and own.gs_kt >= 120.0:
+            across = own.wind_kt * math.sin(math.radians(own.wind_dir_true - true)) / own.gs_kt
+            true += math.degrees(math.asin(max(-0.4, min(0.4, across))))
+        return self._magnetic(own, true % 360)
 
     @staticmethod
     def _magnetic(own: OwnshipState, true: float) -> int:

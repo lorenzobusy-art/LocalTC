@@ -92,6 +92,7 @@ def engine_config(flight: FlightConfig, atc: AtcConfig, *, own_traffic: bool = T
         # The other flights on the frequency: always, unless LocalTC flies its own traffic (then the setting says).
         # Without it, they're whatever the sim has (its own, or another injector's: FSLTL, AIG), worked as ATC would.
         chatter=atc.chatter or not own_traffic,
+        online_chatter=atc.online_chatter,
         transition_ft=atc.transition_ft,
         plan_transitions=_plan_transitions(flight),
         phraseology=atc.phraseology,
@@ -1154,6 +1155,11 @@ class LiveSession:
         if self.network_atis is not None:
             self.network_atis.set_network(network)  # its controllers' ATIS first from now (none: the real one's)
         log.info("Online ATC: %s from now", network.upper() if network else "LocalTC only")
+
+    def set_online_chatter(self, on: bool) -> None:
+        """ATC's calls to the other flights beside VATSIM or IVAO, turned on or off in flight."""
+        if self.engine is not None:
+            self.engine.cfg.online_chatter = on
 
     def file_plan(self, plan) -> None:
         """A flight plan filed with the flight under way: ATC clears the flight with it from now on (a clearance

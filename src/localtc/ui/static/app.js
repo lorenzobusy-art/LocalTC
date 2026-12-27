@@ -2716,6 +2716,7 @@ const Settings = {
             report, so ATC never gives you conditions you aren't flying in; the ATIS says when the two differ. Each ATIS shows
             where it's from and how old it is. Takes effect on the next flight.</span></label></div>
         <label class="check-row"><input type="checkbox" id="s-online" ${st.atc.online_integration ? "checked" : ""}> VATSIM/IVAO controller integration: on the ATC tab you choose Only LocalTC, VATSIM hybrid or IVAO hybrid for each flight. With a network, its controllers on your route are looked up each minute, the copilot tells you when one covers your airspace and the frequency to set on COM1, and LocalTC's ATC stays quiet while you're on theirs. Where nobody covers you, LocalTC's ATC takes over again. The choice can be changed in flight too, and applies at once</label>
+        <label class="check-row"><input type="checkbox" id="s-online-chatter" ${st.atc.online_chatter ? "checked" : ""}> ATC talks to other traffic on VATSIM or IVAO: with a network chosen, LocalTC's ATC also gives instructions to the other flights and you hear them answer. Off, it speaks only to you, which is lighter on the PC. Applies at once</label>
         <div class="hint small muted">On VATSIM, who works which sector comes from the VATGlasses data project (<a href="https://github.com/vatglasses-project/vatglasses-data" target="_blank" rel="noopener">github.com/vatglasses-project/vatglasses-data</a>, CC BY-NC-SA 4.0), downloaded to this PC once a week and used as it is; where it has no sectors, each FIR's outline.</div>
         <label class="check-row"><input type="checkbox" id="s-own-radio" ${st.atc.own_radio ? "checked" : ""}> LocalTC's own radio, for flying beside VATSIM or IVAO: LocalTC's ATC gets a frequency of its own, a third radio shown in place of COM1 at the top (click it to type one in, or click a frequency on the ATC tab). LocalTC hears you whichever COM your aircraft transmits on and never touches the aircraft's radios, so they stay free for the network (unicom, guard). The copilot, and a handoff you read back, change LocalTC's radio. Takes effect on the next flight</label>
         <label class="check-row"><input type="checkbox" id="s-taxi-ribbon" ${st.atc.taxi_guide ? "checked" : ""}> Taxi guidance: green arrows on the ground along the route ground gave you, a red stop bar short of a runway you aren't cleared onto or across. LocalTC puts its arrows in the sim's Community folder when you turn this on; they show from the sim's next start</label>
@@ -2976,6 +2977,7 @@ const Settings = {
     on("#s-own-radio", "change", async (e) => {
       if (await this.save("atc", "own_radio", e.target.checked)) S.state.online = { ...(S.state.online || {}), own_radio: e.target.checked };
     });
+    on("#s-online-chatter", "change", (e) => this.save("atc", "online_chatter", e.target.checked));
     on("#s-online", "change", async (e) => {
       if (!(await this.save("atc", "online_integration", e.target.checked))) return;
       S.state.online = { ...(S.state.online || {}), integration: e.target.checked, ...(e.target.checked ? { network: "local" } : {}) };

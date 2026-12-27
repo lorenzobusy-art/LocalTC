@@ -1654,6 +1654,8 @@ class AppController:
             await guide.set_enabled(cfg.atc.taxi_guide)
         if self.live is not None and cfg.atc.spoken_callsigns != self.cfg.atc.spoken_callsigns:
             self.live.set_spoken_callsigns(cfg.atc.spoken_callsigns)  # said (and heard) so from the next call
+        if self.live is not None and cfg.atc.online_chatter != self.cfg.atc.online_chatter:
+            self.live.set_online_chatter(cfg.atc.online_chatter)
         changed_network = flown_network(cfg) != flown_network(self.cfg)
         if self.live is not None and changed_network:
             self.live.set_online_network(flown_network(cfg))  # Only LocalTC / VATSIM / IVAO hybrid: at once, in flight
@@ -2403,7 +2405,7 @@ AUTO_KINDS = ("whisper", "voice", "kokoro", "voice_lang")
 LIVE_SETTINGS = {"mixer": None, "ui": None, "account": None, "printer": None, "tts": {"volume", "output_device"},
                  "voice": {"input_device"}, "crew": {"verbosity", "hands", "repeat_atc", "personality", "beyond_facts", "checklists"},
                  "llm": {"beyond_facts"}, "traffic": {"enabled"},
-                 "atc": {"taxi_guide", "online_integration", "online_network"}}
+                 "atc": {"taxi_guide", "online_integration", "online_network", "online_chatter"}}
 
 
 def applied_live(changes: dict) -> bool:

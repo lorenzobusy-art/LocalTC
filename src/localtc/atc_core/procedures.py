@@ -37,7 +37,7 @@ JOIN_TRACK_DEG = 45.0  # the STAR leg into that fix has to be heading down the f
 ON_PATH_NM = 6.0  # this close to the STAR's path, the aircraft is flying it
 SID_PATH_NM = 15.0  # a SID whose first fix is this close to the field is a path from the runway (RNAV)
 SHORTCUT_PAST_NM = 2.0  # a STAR ending no further out than this along the final (abeam the field, or past it) ...
-SHORTCUT_NM = 10.0  # ... is left for vectors where they save this much
+SHORTCUT_NM = 15.0  # ... is left for vectors where they save this much: an arrival is flown, unless it goes a long way round
 
 
 @dataclass(frozen=True)

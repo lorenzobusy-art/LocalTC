@@ -256,7 +256,7 @@ def test_souls_and_fuel_said_are_heard_whoever_read_the_call():
     assert "150 souls" in copied.text and "9 tons" in copied.text
 
 
-@pytest.mark.parametrize("text", ["Frontier 2084, mayday needed.", "Frontier 2084, engine failure", "Frontier 2084, requesting immediate land."])
+@pytest.mark.parametrize("text", ["Mayday mayday mayday, Frontier 2084.", "Frontier 2084, engine failure", "Frontier 2084, requesting immediate land."])
 def test_a_mayday_on_the_old_frequency_is_answered_there(text):
     f = Flight()
     f.engine._handed_off_from = lambda facility: facility  # (read back a handoff, and still here)

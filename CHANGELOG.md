@@ -7,6 +7,8 @@ a new minor version adds features, a patch fixes them.
 ## [0.6.4] - Upcoming
 
 ### Added
+- **Other traffic on VATSIM and IVAO is a choice** (Settings, **ATC talks to other traffic on VATSIM or IVAO**, off):
+  with a network chosen, LocalTC's ATC now speaks only to you. Turn it on to hear it work the other flights as before.
 - **Tablet profiles for each aircraft** (EFB > Tablet): save the links under a name, such as the aircraft's, and put
   them back with a click.
 - **LocalTC is on COM1 only:** COM2 is left to you (unicom). Nothing said with the microphone on COM2 is heard, and
@@ -215,6 +217,12 @@ a new minor version adds features, a patch fixes them.
   empty).
 
 ### Changed
+- **"Mayday" counts said three times**, as on the radio: once or twice no longer declares an emergency (a readback
+  heard as "mayday" did). A declaration in other words still counts, and "cancel mayday" is understood even when
+  speech recognition mangles the "cancel".
+- **Icing is called out less:** only once the conditions have lasted (90 seconds in flight, 30 on the ground), a spell
+  in and out of the clouds is said once, and "out of icing" only when there is an anti-ice to switch off.
+- **An arrival is left for vectors only when that saves 15 miles or more** (it was 10).
 - **The copilot never talks over LocalTC's ATC:** its routine words, and news such as the network's frequencies and
   the weather, wait until ATC has finished and the readback is done (up to 25 seconds). Safety calls still cut in.
 - **The climb goes on with a direct:** checking in climbing, or given a direct while climbing into a new sector, the
@@ -267,6 +275,8 @@ a new minor version adds features, a patch fixes them.
   were unreliable and could take LocalTC down. The EFB's Charts tab is ChartFox's again.
 
 ### Fixed
+- **Radar vectors allow for the wind:** a crosswind no longer carries the downwind in towards the runway, leaving a
+  final turn too tight to fly. A downwind that has drifted in is turned out again before the base.
 - **VATSIM, leaving a controller's airspace in the cruise:** a sector reaching a few miles past a FIR's line no longer
   takes the whole next FIR with it (Roma Radar listed on Padova's frequency, and the flight sent from Padova straight
   to Palermo Approach at FL350). Up high, the flight is never sent to an airport's approach first.

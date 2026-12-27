@@ -1858,5 +1858,6 @@
   "Profile loaded": "配置已加载",
   "Profile name": "配置名称",
   "Save as profile": "保存为配置",
-  "The links below kept under a name, such as your aircraft's: click a profile to put them back.": "将下面的链接按名称保存（例如您的飞机）：点击配置即可恢复。"
+  "The links below kept under a name, such as your aircraft's: click a profile to put them back.": "将下面的链接按名称保存（例如您的飞机）：点击配置即可恢复。",
+  "ATC talks to other traffic on VATSIM or IVAO: with a network chosen, LocalTC's ATC also gives instructions to the other flights and you hear them answer. Off, it speaks only to you, which is lighter on the PC. Applies at once": "在 VATSIM 或 IVAO 上 ATC 与其他航班通话：选择了网络后，LocalTC 的 ATC 也会向其他航班发出指令，你能听到他们的回应。关闭时只与你通话，对电脑的负担更小。立即生效"
 }
