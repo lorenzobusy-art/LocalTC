@@ -1851,5 +1851,12 @@
   "localtc (this app) is always the last one in the bar.": "localtc (deze app) staat altijd achteraan in de balk.",
   "VATSIM pilot": "VATSIM-piloot",
   "IVAO pilot": "IVAO-piloot",
-  "I use Notamo: print the route's NOTAMs in brief (before the flight, the arrival's at the descent)": "Ik gebruik Notamo: de NOTAM's van de route kort afdrukken (vóór de vlucht, die van de aankomst bij de daling)"
+  "I use Notamo: print the route's NOTAMs in brief (before the flight, the arrival's at the descent)": "Ik gebruik Notamo: de NOTAM's van de route kort afdrukken (vóór de vlucht, die van de aankomst bij de daling)",
+  "Aircraft profiles": "Vliegtuigprofielen",
+  "Delete profile": "Profiel verwijderen",
+  "Profile deleted": "Profiel verwijderd",
+  "Profile loaded": "Profiel geladen",
+  "Profile name": "Profielnaam",
+  "Save as profile": "Als profiel opslaan",
+  "The links below kept under a name, such as your aircraft's: click a profile to put them back.": "De links hieronder onder een naam bewaard, zoals die van je vliegtuig: klik op een profiel om ze terug te zetten."
 }

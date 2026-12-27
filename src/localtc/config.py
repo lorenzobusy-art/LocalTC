@@ -200,6 +200,9 @@ class AtcConfig(_Section):
     # aircraft's COM1 and COM2 are left to VATSIM's or IVAO's client (unicom and guard). Off: LocalTC is on the COM
     # the aircraft transmits on, and tunes the aircraft's radios.
     own_radio: bool = False
+    # COM2 left out altogether: LocalTC is on COM1 alone, whatever the microphone or the receivers do with COM2 (unicom
+    # is kept there and talked on). What's said with the microphone on COM2 isn't heard. Off: as the audio panel is.
+    ignore_com2: bool = True
     callsign_check: bool = True  # another aircraft's callsign heard (or one digit off on a new call): "say again your callsign"
     # Each station a controller with a manner of their own (calm, formal, friendly, strict, hurried, dry, conversational):
     # their greetings, acknowledgements, corrections and pace, and how the language model words their replies. The

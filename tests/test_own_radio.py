@@ -98,3 +98,17 @@ def test_a_handoff_read_back_takes_it_to_the_new_frequency(monkeypatch):
     asyncio.run(follow_handoffs(radio, engine, SimpleNamespace(copilot=SimpleNamespace(mode="assist")), feed(
         [ReadbackEvaluated(t=3.0, instruction_id="tower.handoff_departure", status="correct")])))
     assert radio.mhz == 118.0  # the copilot changes frequency itself
+
+
+def test_com2_is_left_out():
+    """Unicom on COM2, the microphone switched to it: LocalTC stays on COM1 and hears nothing said there."""
+    from localtc.own_radio import Com1Only, com2_keyed, inner
+
+    sim = object()
+    source = Com1Only(sim)
+    own = replace(OWN, com1_mhz=119.3, com2_mhz=122.8, com1_tx=False, com2_tx=True, com2_rx=True)
+    seen = source.apply(own)
+    assert (seen.tx_radio, seen.tx_mhz, seen.com2_rx) == (1, 119.3, False) and com2_keyed(OwnRadio(source))
+    assert inner(OwnRadio(source)) is sim
+    source.apply(replace(own, com1_tx=True, com2_tx=False))
+    assert not com2_keyed(source)

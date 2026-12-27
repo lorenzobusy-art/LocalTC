@@ -192,7 +192,7 @@ class VoiceService:
                 self._held = None
                 if self._skipping:
                     self._skipping = self._cancelled = False
-                    log.info("Push-to-talk on the online network's frequency: not transcribed")
+                    log.info("Push-to-talk on COM2 or the online network's frequency: not transcribed")
                     self.bus.publish(Transcript(t=self.now(), text="", radio=radio, source="cancelled"))
                     continue
                 if self._cancelled:

@@ -382,6 +382,12 @@ const Efb = {
         ${st.error ? `<div class="small error" translate="no">${esc(st.error)}</div>` : ""}
         ${st.on ? `<div class="row"><span class="small">Open on the tablet:</span> <a translate="no" href="${esc(st.url)}" target="_blank" rel="noopener">${esc(st.url)}</a>
           <button class="btn small" id="tb-copy">Copy</button></div>` : ""}</div>
+      <div class="panel efbcard wide"><h3>Aircraft profiles</h3>
+        <div class="small muted">The links below kept under a name, such as your aircraft's: click a profile to put them back.</div>
+        <div class="row">${st.profiles.map((n) => `<button class="btn small${n === st.profile ? " primary" : ""}" data-tb-profile="${esc(n)}" translate="no">${esc(n)}</button>`).join("")}</div>
+        <div class="row"><input type="text" id="tb-profile-name" maxlength="24" size="14" value="${esc(st.profile || "")}" placeholder="Profile name">
+        <button class="btn small" id="tb-profile-save">Save as profile</button>
+        <button class="btn small" id="tb-profile-delete"${st.profile ? "" : " disabled"}>Delete profile</button></div></div>
       <div class="panel efbcard wide"><h3>Links</h3>
         <div class="small muted">localtc (this app) is always the last one in the bar.</div>
         <div id="tb-links">${st.pages.map(row).join("")}</div>
@@ -397,6 +403,9 @@ const Efb = {
       .filter((p) => p.name || p.address);
     $("#tb-save").onclick = () => send({ pages: links() }, "Saved");
     $("#tb-on").onchange = () => send({ on: $("#tb-on").checked, pages: links() });
+    $$("[data-tb-profile]", body).forEach((el) => (el.onclick = () => send({ profile_load: el.dataset.tbProfile }, "Profile loaded")));
+    $("#tb-profile-save").onclick = () => send({ pages: links(), profile_save: $("#tb-profile-name").value.trim() }, "Saved");
+    $("#tb-profile-delete").onclick = () => send({ profile_delete: st.profile }, "Profile deleted");
     const copy = $("#tb-copy");
     if (copy) copy.onclick = () => navigator.clipboard.writeText(st.url).then(() => toast("Copied"), fail);
   },

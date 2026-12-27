@@ -1851,5 +1851,12 @@
   "localtc (this app) is always the last one in the bar.": "localtc（本应用）始终位于栏的最后。",
   "VATSIM pilot": "VATSIM 飞行员",
   "IVAO pilot": "IVAO 飞行员",
-  "I use Notamo: print the route's NOTAMs in brief (before the flight, the arrival's at the descent)": "我使用 Notamo：简要打印航路的 NOTAM（飞行前打印，到达机场的在下降时打印）"
+  "I use Notamo: print the route's NOTAMs in brief (before the flight, the arrival's at the descent)": "我使用 Notamo：简要打印航路的 NOTAM（飞行前打印，到达机场的在下降时打印）",
+  "Aircraft profiles": "飞机配置",
+  "Delete profile": "删除配置",
+  "Profile deleted": "配置已删除",
+  "Profile loaded": "配置已加载",
+  "Profile name": "配置名称",
+  "Save as profile": "保存为配置",
+  "The links below kept under a name, such as your aircraft's: click a profile to put them back.": "将下面的链接按名称保存（例如您的飞机）：点击配置即可恢复。"
 }

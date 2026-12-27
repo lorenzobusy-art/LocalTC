@@ -28,7 +28,7 @@ from localtc.config import (AtcConfig, Config, ConfigError, FlightConfig, LlmCon
                             static_traffic_only)
 from localtc.console import CONSOLE
 from localtc.gate_data import GateStore
-from localtc.own_radio import OwnRadio, inner
+from localtc.own_radio import Com1Only, OwnRadio, com2_keyed, inner
 from localtc.recorder import Recorder
 from localtc.recorder.format import AUDIO_DIR
 from localtc.replay import ReplaySource
@@ -745,6 +745,8 @@ async def run_session(
     """
     record = cfg.recorder.enabled if record is None else record
     source = make_source(cfg)
+    if cfg.atc.ignore_com2:
+        source = Com1Only(source)  # COM2 is the pilot's (unicom): nothing on it is heard, or changes anything
     if cfg.atc.own_radio:
         source = OwnRadio(source)  # LocalTC's radio as COM1; the aircraft's two left to VATSIM's or IVAO's client
         log.info("LocalTC's own radio: on (the aircraft's COM1 and COM2 are left alone)", extra=CONSOLE)
@@ -1645,9 +1647,10 @@ async def start_voice(cfg: Config, bus: EventBus, source: SimSource, recorder, e
                            intercom_language=talked.code if talked is not None else "", intercom_transcriber=talked_to,
                            radio_language=on_radio,
                            radio_language_chosen=(cfg.atc.language or "").lower() not in ("", "auto", "en", "off", "english"))
+    service.skip_radio = lambda: com2_keyed(source)
     if engine is not None:
         # On a VATSIM/IVAO controller's frequency the pilot talks to them through the network's client: not transcribed.
-        service.skip_radio = lambda: getattr(engine, "online_muted", False)
+        service.skip_radio = lambda: getattr(engine, "online_muted", False) or com2_keyed(source)
     ptt = None
     if v.ptt == "keyboard":
         from localtc.stt.ptt import KeyboardPtt

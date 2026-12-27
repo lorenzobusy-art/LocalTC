@@ -12,7 +12,7 @@ from localtc.ui.server import AppServer, EventStream, HttpError
 
 
 def test_off_with_no_links_until_set_up(tmp_path):
-    empty = {"on": False, "pages": [], "extra": []}
+    empty = {"on": False, "pages": [], "extra": [], "profiles": []}
     assert tablet.load(tmp_path) == empty
     (tmp_path / tablet.CONFIG).write_text("not json")
     assert tablet.load(tmp_path) == empty
@@ -126,5 +126,26 @@ def test_the_bar_and_the_links_passed_on(tmp_path, monkeypatch):
             await server.close()
             await behind.close()
         assert tablet.load(tmp_path)["pages"][0]["name"] == "Other"
+
+    asyncio.run(run())
+
+
+def test_the_links_kept_as_a_profile_come_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(tablet, "lan_address", lambda: "127.0.0.1")
+
+    async def run():
+        server = tablet.Tablet(Controller(), tmp_path)
+        a350 = [{"name": "EFB", "address": "https://example.com/a350"}]
+        state = await server.api_save({"pages": a350, "profile_save": "A350"})
+        assert (state["profiles"], state["profile"]) == (["A350"], "A350")
+        state = await server.api_save({"pages": [{"name": "Bag", "address": "https://example.com/bag"}]})
+        assert state["profile"] == ""  # changed: no longer that profile's
+        state = await server.api_save({"profile_load": "a350"})
+        assert [p["name"] for p in state["pages"]] == ["EFB"] and state["profile"] == "A350"
+        assert tablet.load(tmp_path)["profiles"][0]["pages"][0]["name"] == "EFB"  # kept for the next start
+        with pytest.raises(HttpError):
+            await server.api_save({"profile_save": " "})
+        state = await server.api_save({"profile_delete": "A350"})
+        assert state["profiles"] == [] and state["pages"]  # the links stay
 
     asyncio.run(run())

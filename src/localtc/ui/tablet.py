@@ -4,7 +4,10 @@ in one full-screen page with a bar to go from one to the next.
 Off until turned on. Kept in ``tablet.json`` in LocalTC's data folder:
 
     {"on": true, "pages": [{"name": "Fenix", "address": "http://127.0.0.1:8083", "port": 9083, "icon": "✈️"}],
-     "extra": [{"port": 9089, "address": "http://127.0.0.1:8089"}]}
+     "extra": [{"port": 9089, "address": "http://127.0.0.1:8089"}],
+     "profiles": [{"name": "A350", "pages": [...], "extra": [...]}]}
+
+A profile is the links (and ``extra``) kept under a name, an aircraft's: loading it puts them back.
 
 The page with the bar is on port ``DOCK_PORT``. An ``http`` address is passed on from a port of its own on the network
 (an app that listens on this PC only, or that wouldn't be shown inside another page); an ``https`` one is opened as it
@@ -36,6 +39,7 @@ DOCK_PORT = 9000
 APP_PORT = 9086  # "localtc"'s own port on the network
 FIRST_PORT = 9087  # a link added without one gets the first free from here
 MAX_PAGES = 12
+MAX_PROFILES = 30
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 HEAD_MAX = 65536
 PICTURES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".svg": "image/svg+xml",
@@ -47,11 +51,11 @@ CSP = ("content-security-policy", "content-security-policy-report-only")
 
 def load(folder: Path) -> dict:
     """``tablet.json``; missing or unreadable: off, no links."""
-    empty = {"on": False, "pages": [], "extra": []}
+    empty = {"on": False, "pages": [], "extra": [], "profiles": []}
     try:
         data = json.loads((folder / CONFIG).read_text(encoding="utf-8-sig"))
-        return {"on": bool(data.get("on")), "pages": [_page(p) for p in data.get("pages") or []],
-                "extra": [{"port": int(e["port"]), "address": str(e["address"])} for e in data.get("extra") or []]}
+        return {"on": bool(data.get("on")), **_links(data),
+                "profiles": [{"name": str(p["name"]), **_links(p)} for p in data.get("profiles") or []]}
     except FileNotFoundError:
         return empty
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -69,6 +73,15 @@ def save(folder: Path, settings: dict) -> None:
 def _page(p: dict) -> dict:
     return {"name": str(p.get("name") or ""), "address": str(p.get("address") or ""), "port": int(p.get("port") or 0),
             "icon": str(p.get("icon") or "")}
+
+
+def _links(data: dict) -> dict:
+    return {"pages": [_page(p) for p in data.get("pages") or []],
+            "extra": [{"port": int(e["port"]), "address": str(e["address"])} for e in data.get("extra") or []]}
+
+
+def _profile(profiles: list[dict], name: str) -> dict | None:
+    return next((p for p in profiles if p["name"].casefold() == name.casefold()), None)
 
 
 def pages_from(given: list, extra: list) -> list[dict]:
@@ -400,10 +413,14 @@ class Tablet:
             return True
 
         pages = self.settings["pages"]
+        profiles = self.settings["profiles"]
+        here = {k: self.settings[k] for k in ("pages", "extra")}
+        current = next((p["name"] for p in profiles if {k: p[k] for k in here} == here), "")
         up = await asyncio.gather(*(answering(p["address"]) if p["port"] else asyncio.sleep(0, None) for p in pages))
         return {"on": self.settings["on"], "running": self._dock is not None,
                 "error": "; ".join(f"port {port}: {why}" for port, why in self.failed.items()),
                 "url": f"http://{lan_address()}:{self.dock_port}/",
+                "profiles": [p["name"] for p in profiles], "profile": current,
                 "pages": [{**p, "answering": a, "busy": p["port"] in self.failed} for p, a in zip(pages, up)]}
 
     async def api_state(self, args: dict) -> dict:
@@ -415,6 +432,29 @@ class Tablet:
             settings["pages"] = pages_from(args["pages"], settings["extra"])
         if "on" in args:
             settings["on"] = bool(args["on"])
+        profiles = list(settings["profiles"])
+        if "profile_save" in args:  # the links as they are now, under a name (one there already: replaced)
+            name = str(args["profile_save"] or "").strip()[:24]
+            if not name:
+                raise HttpError(400, "A profile has a name")
+            made = {"name": name, "pages": settings["pages"], "extra": settings["extra"]}
+            if (old := _profile(profiles, name)) is not None:
+                profiles[profiles.index(old)] = made
+            elif len(profiles) >= MAX_PROFILES:
+                raise HttpError(400, f"At most {MAX_PROFILES} profiles")
+            else:
+                profiles.append(made)
+        for key in ("profile_load", "profile_delete"):
+            if key not in args:
+                continue
+            found = _profile(profiles, str(args[key]))
+            if found is None:
+                raise HttpError(404, "No such profile")
+            if key == "profile_load":
+                settings["pages"], settings["extra"] = found["pages"], found["extra"]
+            else:
+                profiles.remove(found)
+        settings["profiles"] = profiles
         async with self._changing:
             try:
                 await asyncio.to_thread(save, self.folder, settings)

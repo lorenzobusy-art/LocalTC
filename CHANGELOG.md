@@ -7,6 +7,11 @@ a new minor version adds features, a patch fixes them.
 ## [0.6.4] - Upcoming
 
 ### Added
+- **Tablet profiles for each aircraft** (EFB > Tablet): save the links under a name, such as the aircraft's, and put
+  them back with a click.
+- **LocalTC is on COM1 only:** COM2 is left to you (unicom). Nothing said with the microphone on COM2 is heard, and
+  nothing on it changes who LocalTC is talking with; its ATIS and traffic are no longer played. To have it follow the
+  audio panel as before, set `ignore_com2 = false` under `[atc]` in the settings file.
 - **NOTAMs in brief on the cockpit printer, for Notamo** (EFB > Printer, **I use Notamo**, off until ticked): the
   departure's, arrival's and alternate's NOTAMs from the SimBrief OFP are printed short when the plan is imported,
   and the arrival's again at the descent. Only those in force when the flight is there and that matter to it

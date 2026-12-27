@@ -92,9 +92,54 @@ class OwnRadio:
         log.info("LocalTC's own radio: %.3f", self.mhz)
 
 
+class Com1Only:
+    """A ``SimSource`` around the sim's that never shows COM2: the aircraft is on COM1 to LocalTC, whatever COM2 is on
+    or the audio panel does with it (unicom is kept there, and talked on). What's said with the microphone on COM2
+    isn't LocalTC's to hear (``com2_keyed``)."""
+
+    def __init__(self, source: Any) -> None:
+        self.source = source
+        self.keyed = False  # the microphone on COM2 now
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.__dict__["source"], name)
+
+    @property
+    def clock(self):
+        return self.source.clock
+
+    async def start(self):
+        return await self.source.start()
+
+    async def stop(self) -> None:
+        await self.source.stop()
+
+    async def send(self, command: SimCommand) -> None:
+        await self.source.send(command)
+
+    async def events(self) -> AsyncIterator[BusEvent]:
+        async for event in self.source.events():
+            yield self.apply(event) if isinstance(event, OwnshipState) else event
+
+    def apply(self, own: OwnshipState) -> OwnshipState:
+        self.keyed = own.com2_tx and not own.com1_tx
+        return replace(own, com1_tx=True, com2_tx=False, com2_rx=False) if own.com2_tx or own.com2_rx else own
+
+
+def com2_keyed(source: Any) -> bool:
+    """The microphone is on COM2, on a source that leaves it out."""
+    while isinstance(source, OwnRadio | Com1Only):
+        if isinstance(source, Com1Only):
+            return source.keyed
+        source = source.source
+    return False
+
+
 def inner(source: Any) -> Any:
-    """The sim's own source, under LocalTC's radio if it's on."""
-    return source.source if isinstance(source, OwnRadio) else source
+    """The sim's own source, under LocalTC's radio and the COM1 only one, if they're on."""
+    while isinstance(source, OwnRadio | Com1Only):
+        source = source.source
+    return source
 
 
 FOLLOW_AFTER_S = 2.0  # a handoff read back: LocalTC's radio goes over this long after
