@@ -9,7 +9,7 @@ from localtc.crew.pm import PilotMonitoring
 from localtc.crew.profiles import for_aircraft
 from localtc.sim_api import AircraftIdentity, AircraftVars, IntercomHeard, PhaseChanged, SetSimVar, WatchVars
 
-from tests.test_crew_monitor import PROFILES, FakeEngine, fly, own, said, systems
+from test_crew_monitor import PROFILES, FakeEngine, fly, own, said, systems
 
 TITLE = "FenixA320 IAE"
 
