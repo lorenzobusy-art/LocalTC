@@ -7693,11 +7693,17 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         # (Nor in Britain at all: "cleared ILS 27R" from 14,000 ft down the NUGR1H, which ends at BNN; its FMS had nothing
         # after BNN, and the flight went on over London and out to sea.)
         onward = join is None and not geo.icao.upper().startswith(VECTORED_FROM_STAR) \
-            and (way := self._transition_from(target.ident, runway)) is not None and _path_nm(way) <= ONWARD_MAX_NM
+            and (way := self._transition_from(target.ident, runway)) is not None \
+            and self._flown_on(geo, end, fixes, target, way, slow=own.gs_kt < vectors.SLOW_KT)
         where = procedures.progress(geo, fixes[:fixes.index(target) + 1], own.lat, own.lon, target)
         if where is not None and where.off_nm > procedures.ON_PATH_NM and self._heading_for(own, fixes[0]):
             # Still on the way in to where it starts, pointed at it: on the arrival as filed, its miles from here.
             return join is not None or onward, where.left_nm + where.off_nm
+        if (join is not None or onward) and (where is None or where.off_nm > procedures.ON_PATH_NM):
+            # Sent direct to a fix further down it: still on the arrival, its miles by way of that fix.
+            for i, fix in enumerate(fixes[1:fixes.index(target) + 1], 1):
+                if self._heading_for(own, fix):
+                    return True, haversine_nm(own.lat, own.lon, fix.lat, fix.lon) + _path_nm(fixes[i:fixes.index(target) + 1])
         if where is None or where.off_nm > procedures.ON_PATH_NM or (join is not None and where.left_nm <= 0):
             return None
         if join is None and not onward and geo.distance_nm(own.lat, own.lon) <= VECTOR_FROM_NM \
@@ -7707,6 +7713,22 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             # now, onto a base, not flown out past the airport and turned back round.
             return None
         return join is not None or onward, where.left_nm
+
+    @staticmethod
+    def _flown_on(geo, end, fixes, target, way, *, slow: bool) -> bool:
+        """Whether the approach's transition from the STAR's end (``way``) is left to be flown: a short one always, a
+        long one too unless radar vectors from there save ``SHORTCUT_NM`` or more (Amsterdam's HELE2A goes on from RIVER
+        round to the ILS 18C: vectored off it there, the flight got a pattern tighter than the arrival it had loaded)."""
+        length = _path_nm(way)
+        placed = [f for f in way if f.lat is not None and f.lon is not None]
+        if length <= ONWARD_MAX_NM or not placed:
+            return length <= ONWARD_MAX_NM
+        out, side = vectors.frame(geo, end, placed[-1].lat, placed[-1].lon)
+        before = fixes[max(0, fixes.index(target) - 1)]
+        (ax, ay), (bx, by) = geo.xy(before.lat, before.lon), geo.xy(target.lat, target.lon)
+        around = vectors.vector(geo, end, target.lat, target.lon, slow=slow,
+                                heading_true=math.degrees(math.atan2(bx - ax, by - ay)) % 360)
+        return length + math.hypot(out, side) - around.track_nm < procedures.SHORTCUT_NM
 
     @staticmethod
     def _heading_for(own: OwnshipState, fix) -> bool:

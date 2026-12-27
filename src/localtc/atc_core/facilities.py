@@ -57,6 +57,9 @@ class Facility:
         return any(channel_khz(f) == channel_khz(mhz) for f in (self.mhz, *self.alternates))
 
 
+RUNWAY_WORDS = {"RWY", "RW", "RUNWAY", "RWYS"}
+
+
 def channel_khz(mhz: float) -> int:
     """The radio channel a frequency names, in kHz.
 
@@ -87,6 +90,8 @@ def station_name(freq: Frequency, airport: Airport, controller: str) -> str:
     first = re.split(r"[-/(]", freq.name.upper())[0]
     words = [w for w in first.split() if w not in NOISE_WORDS and w != airport.icao.upper()]
     words = words[:1] + [w for w in words[1:] if w not in SECTOR_WORDS]
+    if RUNWAY_WORDS & set(words):  # a frequency named for the runway it works ("RWY 04/22"): "Schiphol Tower", not "Rwy 04"
+        words = [w for w in words if w not in RUNWAY_WORDS and not re.fullmatch(r"\d{1,2}[LRC]?", w)]
     if words and words[0] in speech.FACILITY_CODES:  # "HCF": Honolulu Control Facility, "Honolulu Approach" on the radio
         words = [*speech.FACILITY_CODES[words[0]].split(), *words[1:]]
     if not words:

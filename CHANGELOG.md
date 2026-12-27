@@ -221,8 +221,12 @@ a new minor version adds features, a patch fixes them.
   heard as "mayday" did). A declaration in other words still counts, and "cancel mayday" is understood even when
   speech recognition mangles the "cancel".
 - **Icing is called out less:** only once the conditions have lasted (90 seconds in flight, 30 on the ground), a spell
-  in and out of the clouds is said once, and "out of icing" only when there is an anti-ice to switch off.
-- **An arrival is left for vectors only when that saves 15 miles or more** (it was 10).
+  in and out of the clouds or a degree either side of the limit is said once, and "out of icing" only when there is
+  an anti-ice to switch off.
+- **An arrival is left for vectors only when that saves 15 miles or more** (it was 10), and one that goes on by the
+  approach's own transition (Amsterdam's HELE2A from RIVER to the ILS 18C) is flown to the final. Sent direct to a fix
+  further down the arrival, you are still on it.
+- **The same "heard nothing" warning** (a silent microphone, a key used in a shortcut) comes at most every five minutes.
 - **The copilot never talks over LocalTC's ATC:** its routine words, and news such as the network's frequencies and
   the weather, wait until ATC has finished and the readback is done (up to 25 seconds). Safety calls still cut in.
 - **The climb goes on with a direct:** checking in climbing, or given a direct while climbing into a new sector, the
@@ -277,6 +281,9 @@ a new minor version adds features, a patch fixes them.
 ### Fixed
 - **Radar vectors allow for the wind:** a crosswind no longer carries the downwind in towards the runway, leaving a
   final turn too tight to fly. A downwind that has drifted in is turned out again before the base.
+- **Towers named after a runway:** "Rwy 04 Tower" is now the airport's own name, "Schiphol Tower".
+- **A handoff reminder ends once another controller has the flight:** no more "we should be with Munich Departure"
+  after checking in with Munich Radar.
 - **VATSIM, leaving a controller's airspace in the cruise:** a sector reaching a few miles past a FIR's line no longer
   takes the whole next FIR with it (Roma Radar listed on Padova's frequency, and the flight sent from Padova straight
   to Palermo Approach at FL350). Up high, the flight is never sent to an airport's approach first.

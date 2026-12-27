@@ -35,6 +35,7 @@ from localtc.sim_api import AtcAlert, IntercomHeard, IntercomPressed, IntercomRe
 log = logging.getLogger(__name__)
 
 MIN_CLIP_S = 0.3  # shorter: a click on the switch, not speech
+UNHEARD_AGAIN_S = 300.0  # the same "heard nothing" warning at most this often
 SILENCE_RMS = 0.003  # below this the mic heard nothing
 DEAD_CHECK_S = 0.5  # after reopening it, this long for its first audio
 STALLED_S = 1.0  # the microphone sent nothing for this long: it has stopped, reopen it before a press
@@ -137,6 +138,7 @@ class VoiceService:
         self._cancelled = False  # the key was part of a shortcut (Alt+Tab): the clip is dropped
         self._off: set[int] = set()  # the keys let go that way
         self._silent_presses = 0  # presses in a row the microphone sent only silence
+        self._told: dict[tuple[int, str], float] = {}  # when the pilot was last told a press came to nothing, and why
         # True while the radio's words aren't LocalTC's to hear (COM1 on a VATSIM/IVAO controller: the pilot is talking
         # to a person through the network's own client). The radio key then records and transcribes nothing.
         self.skip_radio: Callable[[], bool] | None = None
@@ -215,6 +217,11 @@ class VoiceService:
     def _unheard(self, radio: int, why: str) -> None:
         """A press of the intercom (or the cabin's) key that came to nothing: the pilot is told why. The copilot said
         nothing and the app showed nothing, so it looked like the key didn't work."""
+        last = self._told.get((radio, why))
+        if last is not None and self.now() - last < UNHEARD_AGAIN_S:
+            log.info("Nothing heard again (%s): already said", why)
+            return  # (a microphone left silent: the same warning fifteen times in a flight)
+        self._told[(radio, why)] = self.now()
         who = "The cabin crew" if radio < INTERCOM else "The copilot"
         self.bus.publish(AtcAlert(t=self.now(), kind="intercom", detail=f"{who} heard nothing: {why}"))
 

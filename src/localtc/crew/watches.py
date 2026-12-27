@@ -73,6 +73,7 @@ ICE_PCT = 5.0
 # ice). Held ICING_HOLD_S first (a wisp of cloud isn't icing conditions), and over ICING_CLEAR_S before "out of it":
 # in and out of the layers and the showers is one spell of it, said once ("icing, out of icing, icing" is no help).
 ICING_TAT_C = 10.0
+ICING_TAT_MARGIN_C = 2.0  # in it, out again only this much warmer: a degree either way is not leaving it
 ICING_SAT_MIN_C = -40.0
 ICING_DESCENT_FPM = -500.0
 ICING_VIS_M = 1600.0
@@ -356,7 +357,8 @@ class WatchMixin:
         if s.piston or own.temperature_c is None:
             return
         said = self.f.said
-        icing, why = icing_conditions(own, s.mach)
+        margin = ICING_TAT_MARGIN_C if said.get("icing:since_t") is not None or said.get("icing:episode") else 0.0
+        icing, why = icing_conditions(own, s.mach, margin)
         if icing:
             said.pop("icing:clear_t", None)
             since = said.setdefault("icing:since_t", t)
@@ -1076,7 +1078,7 @@ def _taxiway_at(geo: Any, xy: tuple[float, float]) -> str:
     return name
 
 
-def icing_conditions(own: OwnshipState, mach: float) -> tuple[bool, str]:
+def icing_conditions(own: OwnshipState, mach: float, margin_c: float = 0.0) -> tuple[bool, str]:
     """Icing conditions now, and why in words ("TAT 3 in cloud"): the OAT on the ground, the TAT in flight (the OAT
     warmed by the speed: (SAT + 273.15) x (1 + 0.2 M^2)), 10 degrees or less, with visible moisture, not under a SAT of
     -40 except in the descent, where the engines' is needed however cold."""
@@ -1087,7 +1089,7 @@ def icing_conditions(own: OwnshipState, mach: float) -> tuple[bool, str]:
         temp, name = sat, "OAT"
     else:
         temp, name = (sat + 273.15) * (1 + 0.2 * max(0.0, mach) ** 2) - 273.15, "TAT"
-    if temp > ICING_TAT_C:
+    if temp > ICING_TAT_C + margin_c:
         return False, ""
     raining = own.precip_rate_mm is None or own.precip_rate_mm > 0  # (the flag alone: "snow" at FL340, 0 mm/h)
     if own.in_cloud and not own.on_ground:  # (on the ground the sim says so under a high base: fog is the visibility)

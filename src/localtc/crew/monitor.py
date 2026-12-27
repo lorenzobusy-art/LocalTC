@@ -294,6 +294,7 @@ class Monitor(WatchMixin):
         self.answering = False  # (set while it answers the pilot: an answer is never held back)
         self.checklist_events: list = []  # ChecklistState, for the app and the replay
         self.handoff: tuple[float, Any] | None = None  # (when, the facility ATC sent the flight to)
+        self.handoff_from = 0.0  # ... and the frequency that sent it there
         self._online_told_to: tuple[float, str] | None = None  # (when, the LocalTC station) said off an online network
         self.cleared_alt: int | None = None
         self.cleared_heading: tuple[int, float] | None = None
@@ -734,6 +735,10 @@ class Monitor(WatchMixin):
         if st is None:
             return
         self._atc_altimeter(ev, t)
+        if self.handoff is not None and (ev.frequency_mhz and self.handoff_from
+                                         and channel_khz(ev.frequency_mhz) not in (channel_khz(self.handoff_from),
+                                                                                   channel_khz(self.handoff[1].mhz))):
+            self.handoff = None  # another controller has the flight now (checked in elsewhere): that handoff is past
         if iid.startswith(("center.descend", "center.checkin_descend")) or iid in ("common.descend_now",):
             self.descent_weather_wanted(t)
         with regions.speaking(self._region()):
@@ -741,6 +746,7 @@ class Monitor(WatchMixin):
                 expected = st.comms.expected
                 if expected is not None and expected.mhz:
                     self.handoff = (t, expected)
+                    self.handoff_from = ev.frequency_mhz
                     freq = speech.frequency_display(expected.mhz)
                     key = f"handoff:{expected.station}:{channel_khz(expected.mhz)}"  # a repeated handoff: once
                     # The radios are the pilot's (or the radio copilot's): no setting someone else's standby. The late
