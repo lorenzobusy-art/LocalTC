@@ -48,6 +48,12 @@ seatbelt = "L:S_OH_SIGNS >= 1"
 spoilers_armed = "L:A_FC_SPEEDBRAKE < 0.5"
 light_landing = "L:S_OH_EXT_LT_LANDING_L >= 2"   # 0 retract, 1 off, 2 on
 
+# The takeoff's mode callout ("Man flex, SRS, autothrust blue"), from the levers' detents and the A/THR light.
+[fma]
+thrust_left = "L:A_FC_THROTTLE_LEFT_INPUT"
+thrust_right = "L:A_FC_THROTTLE_RIGHT_INPUT"
+athr = "L:I_FCU_ATHR"
+
 # The parking brake handle (the sim's PARKING_BRAKE_SET doesn't move it).
 [actions.parking_brake_on]
 lvar = "L:S_MIP_PARKING_BRAKE"

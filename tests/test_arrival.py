@@ -85,7 +85,7 @@ def test_the_session_stops_at_the_gate_once_the_batteries_are_off():
         bus = EventBus()
         arrived = asyncio.Event()
         task = asyncio.create_task(_stop_at_gate(bus.subscribe(FlightArrived, AircraftSystems, AircraftVars, AtcAlert),
-                                                 arrived, 0.0))
+                                                 arrived, 0.0, quiet_s=0.0))
         await asyncio.sleep(0)
         bus.publish(AtcAlert(t=1.0, kind="taxi_without_clearance", detail=""))
         bus.publish(AircraftSystems(t=1.5, battery=True))
@@ -116,7 +116,8 @@ def test_the_batteries_off_in_the_middle_of_the_securing_checklist_wait_for_its_
     async def run() -> tuple[bool, bool]:
         bus = EventBus()
         arrived = asyncio.Event()
-        task = asyncio.create_task(_stop_at_gate(bus.subscribe(FlightArrived, AircraftVars, ChecklistState), arrived, 0.0))
+        task = asyncio.create_task(_stop_at_gate(bus.subscribe(FlightArrived, AircraftVars, ChecklistState), arrived, 0.0,
+                                                 quiet_s=0.0))
         await asyncio.sleep(0)
         bus.publish(FlightArrived(t=1.0, airport="LIMJ", gate="Gate 5"))
         bus.publish(ChecklistState(t=2.0, checklist="securing", name="Securing the aircraft", status="waiting"))

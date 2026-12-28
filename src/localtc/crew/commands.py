@@ -159,6 +159,10 @@ def parse(text: str) -> list[Command]:
     for pattern, plainly in LOOSELY:
         text = pattern.sub(plainly, text)
     lowered = " ".join(text.lower().replace("/", " ").split())
+    # "1020 set": the captain's altimeter at the transition level, answered as "standard set" is (both sides), not
+    # "copy". (Not 1000: that's an altitude.)
+    if (qnh := re.fullmatch(r"(9[4-9]\d|10[0-4]\d) set[.!]?", lowered)) is not None and qnh[1] != "1000":
+        return [Command("altimeter", qnh[1], "hpa")]
     if (asked := ASK_ATC.search(lowered)) is not None and asked.group("what").strip(" ?.!,"):
         # "Can you ask clearance for a radio check?": the copilot asks on the radio (not an intercom check). One of
         # the calls it knows ("ask ground for pushback and start, we're at gate M10") is made in its own words.

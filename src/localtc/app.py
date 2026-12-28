@@ -6,6 +6,7 @@ Windows-only bridge.
 
 import asyncio
 import logging
+import math
 import os
 import re
 import shutil
@@ -34,6 +35,7 @@ from localtc.recorder.format import AUDIO_DIR
 from localtc.replay import ReplaySource
 from localtc.sim_api.ramp import RAMP_MHZ
 from localtc.sim_api import (
+    IntercomPressed, PttPressed, OwnshipState,
     ATC_EVENT_TYPES,
     AircraftSystems,
     AircraftVars,
@@ -961,7 +963,8 @@ async def run_session(
         arrived: asyncio.Event | None = None
         if cfg.atc.enabled and cfg.session.auto_stop_at_gate and (session.source_kind == "live" or cfg.session.auto_stop_in_replay):
             arrived = asyncio.Event()
-            consumers.append(asyncio.create_task(_stop_at_gate(bus.subscribe(FlightArrived, AircraftSystems, AircraftVars, ChecklistState), arrived, cfg.session.auto_stop_delay_s)))
+            consumers.append(asyncio.create_task(_stop_at_gate(bus.subscribe(FlightArrived, AircraftSystems, AircraftVars, ChecklistState, OwnshipState,
+                                                                    IntercomPressed, PttPressed, IntercomHeard), arrived, cfg.session.auto_stop_delay_s)))
         if cfg.atc.enabled and isinstance(source, OwnRadio):
             from localtc.own_radio import follow_handoffs
             from localtc.sim_api import ReadbackEvaluated
@@ -1035,6 +1038,7 @@ async def _keep_saving(bus: EventBus, save: Callable[[], None]) -> None:
             save()
 
 
+STOP_QUIET_S = 180.0  # ... and nothing said this long: time for "securing checklist" or "turnaround"
 STOP_AFTER_BATTERIES_S = 120.0  # the batteries off with a checklist still being read: this long for it to end
 BATTERIES = ("L:S_OH_ELEC_BAT1", "L:S_OH_ELEC_BAT2")  # an add-on's own battery switches (the Fenix's), when it has them
 
@@ -1048,21 +1052,26 @@ def batteries_off(systems: AircraftSystems | None, switches: dict[str, float]) -
     return systems is not None and not systems.battery
 
 
-async def _stop_at_gate(events: Subscription, arrived: asyncio.Event, delay_s: float) -> None:
+async def _stop_at_gate(events: Subscription, arrived: asyncio.Event, delay_s: float, quiet_s: float | None = None) -> None:
     """Sets ``arrived`` (the session then ends) once ATC has seen the aircraft parked at a gate at the destination and
-    the batteries are then switched off (BAT 1 and 2), after ``delay_s`` for ATC's last words. Parked alone isn't the
+    the batteries are then switched off (BAT 1 and 2) and the pilot has said nothing for ``quiet_s`` (the securing
+    checklist or the turnaround is often asked for after the batteries), after ``delay_s`` for ATC's last words. Parked alone isn't the
     end: the parking and securing checklists, the deboarding, come after it. Once: the session is over after it."""
     parked = None
     systems: AircraftSystems | None = None
     switches: dict[str, float] = {}
     reading = False  # a checklist being read (the securing one has the batteries in it, before its end)
     off_t: float | None = None
+    heard_t = -math.inf
+    quiet_s = STOP_QUIET_S if quiet_s is None else quiet_s
     async for event in events:
+        if isinstance(event, (IntercomPressed, PttPressed, IntercomHeard, ChecklistState)):
+            heard_t = event.t
         if isinstance(event, AircraftSystems):
             systems = event
         elif isinstance(event, AircraftVars):
             switches.update({k: v for k, v in event.values.items() if k in BATTERIES})
-        elif isinstance(event, ChecklistState):
+        if isinstance(event, ChecklistState):
             reading = event.status not in ("completed", "abandoned", "stopped", "")
         elif isinstance(event, FlightArrived) and parked is None:
             parked = event
@@ -1075,7 +1084,7 @@ async def _stop_at_gate(events: Subscription, arrived: asyncio.Event, delay_s: f
         off_t = t if off_t is None else off_t
         # Off with a checklist still being read (BAT 1 and 2 halfway down the securing checklist): its end first, or
         # STOP_AFTER_BATTERIES_S at most, so the session isn't cut in the middle of it.
-        if not reading or t - off_t >= STOP_AFTER_BATTERIES_S:
+        if t - max(off_t, heard_t) >= quiet_s and (not reading or t - off_t >= STOP_AFTER_BATTERIES_S):
             await asyncio.sleep(delay_s)
             arrived.set()
             return

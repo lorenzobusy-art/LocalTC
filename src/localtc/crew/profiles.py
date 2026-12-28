@@ -158,12 +158,16 @@ class Profile:
     # sim's don't follow its switches: what the copilot checks and watches by. A field of OwnshipState or
     # AircraftSystems; a bool field takes a comparison, a number field the variable (divided or multiplied).
     reads: dict[str, str] = field(default_factory=dict)
+    # ``[fma]``: the variables the takeoff's mode callout is worked out from (the PFD's own words can't be read):
+    # the two thrust levers (2 idle, 3 CL, 4 FLX/MCT, 5 TOGA) and the autothrust's light.
+    fma: dict[str, str] = field(default_factory=dict)
 
     @property
     def watch(self) -> tuple[str, ...]:
         """The variables to read for this aircraft: its ``reads``, and the switches its actions look at first."""
         names = [var_name(m.group(1)) for expr in self.reads.values() if (m := READ.match(expr))]
         names += [w.fine_var for w in self.actions.values() if w.fine_var]
+        names += list(self.fma.values())
         return tuple(dict.fromkeys(names))
 
     def autobrake_name(self, position: int) -> str:
@@ -236,6 +240,7 @@ def parse(data: dict) -> Profile:
         reads_flaps=bool(a.get("reads_flaps", True)), reads_autopilot=bool(a.get("reads_autopilot", True)),
         cannot=tuple(str(x) for x in a.get("cannot", ())), unread=tuple(str(x) for x in a.get("unread", ())),
         altitude_index=int(a.get("altitude_index", 0)), reads={str(k): str(v) for k, v in data.get("reads", {}).items()},
+        fma={str(k): str(v) for k, v in data.get("fma", {}).items()},
     )
 
 

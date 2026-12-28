@@ -1177,6 +1177,7 @@ class Monitor(WatchMixin):
             if problems:
                 self._call("config", SAFETY, t, f"Config! {', '.join(problems).capitalize()}!")
         if own.on_runway and self.f.touchdown_t is None and self.phase in ("TAKEOFF", "RUNWAY_HOLD", "TAXI_OUT"):
+            self._fma(own, t)
             check = p.speed_check_kt
             if prev.ias_kt < check <= own.ias_kt:
                 self._call("speed_check", ROUTINE, t, f"{speech.miles(check).capitalize()} knots.", moment=True)
@@ -1196,6 +1197,28 @@ class Monitor(WatchMixin):
                 self._parked(t)
         else:
             self.f.said.pop("stopped_t", None)
+
+    def _fma(self, own: OwnshipState, t: float) -> None:
+        """The modes read out as takeoff thrust is set: both levers left in the FLX or TOGA detent for a second (on the
+        way to TOGA they pass through FLX). SRS with the flaps out; the runway mode can't be told, so it isn't said."""
+        names, values = self.c.profile.fma, self.c.vars
+        levers = [values.get(names.get(k, "")) for k in ("thrust_left", "thrust_right")]
+        if None in levers or min(levers) < 3.9 or own.gs_kt > 80:
+            self.f.said.pop("fma_since", None)
+            return
+        detent = "toga" if min(levers) >= 4.9 else "flex"
+        since = self.f.said.get("fma_since")
+        if since is None or since[1] != detent:
+            self.f.said["fma_since"] = (t, detent)
+            return
+        if t - since[0] < 1.0:
+            return
+        modes = [f"Man {detent}"]
+        if self.c.flaps_index:
+            modes.append("SRS")
+        if values.get(names.get("athr", ""), 0.0) >= 0.5:
+            modes.append("autothrust blue")
+        self._call("fma", ROUTINE, t, ", ".join(modes) + ".", moment=True)
 
     def _runway_ahead(self, own: OwnshipState, t: float) -> None:
         """Closing on a runway without a clearance onto or across it: hold short."""

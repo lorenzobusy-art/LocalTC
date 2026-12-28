@@ -34,6 +34,7 @@ def replay() -> list[str]:
     with pytest.MonkeyPatch.context() as patch:
         # Cleared down when it was on the day: two minutes later the runway in use is the other one (the pilot landed 27L)
         patch.setattr("localtc.atc_core.engine.DESCENT_LEAD_MIN", 6.0)
+        patch.setattr("localtc.atc_core.engine.DESCENT_ROUND_NM", float("inf"))  # (nor waiting out the way round)
         return run(scenario, FLIGHT, recording=FLIGHT, recorded_pilot=True, copilot="full").lines
 
 

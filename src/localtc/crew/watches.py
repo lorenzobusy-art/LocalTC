@@ -909,6 +909,8 @@ class WatchMixin:
         st = self.engine.state if self.engine is not None else None
         if self.tod_weather_due is None or t < self.tod_weather_due or st is None or not st.flight.destination:
             return
+        if st.pending is not None and t < self.tod_weather_due + BRIEF_AFTER_READBACK_S:
+            return  # the clearance still to be read back: no briefing over the captain's answer
         icao = st.flight.destination
         info = self._atis(icao)
         self.tod_weather_due, self.tod_weather_said = None, True
@@ -933,6 +935,7 @@ class _Named:
     name: str
 
 
+BRIEF_AFTER_READBACK_S = 90.0  # ... at most this much longer for a readback still owed
 TOD_WEATHER_AFTER_S = 12.0  # the descent's weather, this long after the clearance (its readback first)
 
 

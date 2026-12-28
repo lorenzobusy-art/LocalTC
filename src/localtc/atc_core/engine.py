@@ -193,6 +193,7 @@ DISTRESS = re.compile(r"\b(?:emergency|declar\w*|engine|fire|smoke|fail\w*|medic
 # "may I" ("Mayday in 2050": the readback of an altitude, taken for an emergency).
 MAYDAY = re.compile(r"\bmay[ -]?day\b[,.!]?\s*", re.IGNORECASE)
 MAYDAY_SAID = 3
+ASKS_FOR = re.compile(r"\brequest\w*|\b(?:can|could|may) (?:we|i)\b|\bwe(?:'d| would) like\b", re.IGNORECASE)
 ROUTES_FROM_KEPT = 400  # other aircraft's routes from where they were, kept this many at most
 STAR_INTERCEPT_AGL_FT = 3000  # an ILS final joined about this high above the field, where nothing better is known
 BACKTRACK_FROM_M = 400.0  # joining the runway this far down it from the threshold ...
@@ -600,6 +601,7 @@ SPEED_LIMIT_BELOW_FT = 10000.0
 ONE_STOP_FT = 6500  # an arrival's one altitude this far above the field at most: higher, the ground steps it down
 DESCENT_LEAD_MIN = 2.0  # the descent is cleared this long before the top of descent, at the current groundspeed (5 came
 # six minutes before the Fenix's own: too early to be any use for the arrival's numbers)
+DESCENT_ROUND_NM = 25.0  # this many more miles to fly than the straight distance says, and the descent waits for them
 DECELERATION_NM = 10.0  # the miles an airliner takes to slow down on the way down, on top of 3 nm a thousand feet
 REAL_FREQUENCIES_EVERY_S = 10.0  # how often airports waiting for their real frequencies are looked at again
 TRACK_FINAL_NM = 10.0  # the miles to go count the final from this far out (where an arrival off it is turned onto it)
@@ -693,7 +695,9 @@ CROSSING_CLOSING_M = 3.0  # ... and how much closer the second has to be: headin
 SECTOR_BACK_S = 1800.0  # back into the centre left less than this long ago ...
 SECTOR_BACK_DWELL_S = 600.0  # ... takes this long in there before it's handed back to
 AREA_RECHECK_S = 5.0  # how often the aircraft's position is checked against the airspace outlines
-HANDOFF_SPARE_NM = 15.0  # an arrival handed to approach with this much more than its descent needs
+APPROACH_HANDOFF_MAX_NM = 60.0  # ... and never further out than this, however big its area
+HANDOFF_SPARE_NM = 15.0
+DIRECT_OFFER_MIN_NM, DIRECT_OFFER_MAX_NM, DIRECT_OFFER_SAVES_NM = 5.0, 30.0, 8.0  # a shortcut worth offering  # an arrival handed to approach with this much more than its descent needs
 APPROACH_CEILING_FT = 17000.0  # inside the destination's approach area and below this, approach takes the arrival
 LEVEL_MARGIN_FT = 500.0  # ... or at the level the centre gave it, within this
 STEPPED_OFF_S = 300.0  # off to the ATIS (no controller) and back to the same one within this: still with it
@@ -1013,6 +1017,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         self.hazards = []  # active SIGMETs, TFRs and restricted areas (``OpsSnapshot`` "hazards"; atc_core/routing.py)
         self.amendments = []  # shortcuts, deviations and reroutes given
         self._shortcut_t = -math.inf
+        self._direct_offered = False  # a shortcut down the arrival offered (once a flight)
         self._direct_fix: str | None = None  # the fix last given direct: the route before it is skipped
         # The level of a descent at pilot's discretion ("when ready descend to 8,000"): the crew starts down when they
         # choose, so staying level above it is no deviation. None once another level is given.
@@ -3121,7 +3126,8 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                     or (ifr and self.cfg.unscripted and self._flow_watch(own, tuned_facility)) \
                     or (ifr and self._hazards_ahead(own, tuned_facility) if tuned_facility is not None else False) \
                     or (ifr and self._off_course(own, tuned_facility) if tuned_facility is not None else False) \
-                    or (ifr and self._radar_vectors(own)) or self._traffic_advisory(own) \
+                    or (ifr and self._radar_vectors(own)) or (ifr and self._offer_direct(own, tuned_facility)) \
+                    or self._traffic_advisory(own) \
                     or (ifr and self._altitude_check(own)) or (ifr and self._heading_check(own)):
                 return out
 
@@ -6048,6 +6054,12 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             # not a request for a level to be answered as a question.
             self._dest_asked_t = -math.inf
             interp = Interpretation(kind="request", intent="request_ifr_clearance", text=ev.text, values=interp.values)
+        if interp.kind == "request" and interp.intent in ("request_altitude", "checkin") and pending is not None \
+                and interp.values.get("altitude") and interp.values.get("altitude") == pending.expected.get("altitude") \
+                and not ASKS_FOR.search(ev.text or ""):
+            # "1128 when ready, 3,000, cleared the arrival, expect higher [the ILS]": the descent read back, garbled enough to
+            # pass for a request, which was answered "maintain FL350" and took the descent back.
+            interp = replace(interp, kind="readback", intent=pending.instruction_id, status="correct")
         if interp.kind == "readback":
             out += self._on_readback(interp, facility, t)
             if interp.then is not None and interp.then.intent not in ("emergency", "acknowledge", "pleasantry", "other", None):
@@ -6737,6 +6749,15 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                 self._handoff(t, "common.contact", facility, stage, delay=True)
                 return []
             facility = stage
+        if target == "tower" and facility.controller in ("departure", "center") and own is not None and not own.on_ground \
+                and P(st.phase) in (P.DEPARTURE, P.CRUISE):
+            # Climbing out or cruising, nothing is for the tower behind: words misheard ("expect 140" heard as a final
+            # to report), which sent the flight back to "contact Torino Tower" three times over.
+            if self._expects_checkin(facility, own):
+                self._checkin(t, facility, own)
+            else:
+                self._schedule(t, "common.say_again", {}, facility)
+            return []
         if target is not None and facility.controller != target:
             target_facility = self.facility(target)
             if target_facility is not None and self._out_of_reach(target_facility):
@@ -7062,6 +7083,10 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
     def _direct(self, interp: Interpretation, facility: Facility, t: float, own: OwnshipState | None) -> None:
         st = self.state
         fix = interp.values.get("fix")
+        if "approach" in st.clearances and self._airborne_controller(facility, own) and fix and own is not None \
+                and (ahead := self._direct_down_approach(own, str(fix))) is not None:
+            self._schedule(t, "common.direct", {"fix": ahead}, facility)
+            return
         if not self._airborne_controller(facility, own) or "approach" in st.clearances:
             self._schedule(t, "common.unable", {}, facility)
             return
@@ -7126,6 +7151,64 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             self._schedule(t, "common.direct_deviations", {"fix": str(fix)}, facility)
             return
         self._schedule(t, "common.direct", {"fix": str(fix)}, facility)
+
+    def _offer_direct(self, own: OwnshipState, facility: Facility | None) -> bool:
+        """Approach cuts the corner itself: direct to where the final is joined (MILIS), when the rest of the arrival
+        goes a long way round to it, it's ahead, and the height comes off on the shorter way. Once a flight."""
+        st = self.state
+        runway = st.assignments.arrival_runway
+        geo = self.geometry(st.flight.destination)
+        if self._direct_offered or facility is None or geo is None or not runway or not self.cfg.star \
+                or st.phase not in (P.ARRIVAL, P.APPROACH) or st.pending is not None or st.assignments.heading is not None \
+                or self._vector_leg is not None or self._going_around or not self._off_the_approach(own) \
+                or not (facility.controller == "approach" or facility.controller == "center" and self._center_works_approach(own)):
+            return False
+        routes = self._approach_routes.get((st.flight.destination or "").upper(), ())
+        join = next((r.final[0] for r in routes if r.runway.upper() == runway.upper() and r.final), None)
+        points = self._route_points()
+        i = self._next_fix(own, points)
+        if join is None or join.lat is None or i is None:
+            return False
+        straight = haversine_nm(own.lat, own.lon, join.lat, join.lon)
+        if not DIRECT_OFFER_MIN_NM <= straight <= DIRECT_OFFER_MAX_NM \
+                or abs((bearing_deg(own.lat, own.lon, join.lat, join.lon) - own.hdg_true + 540) % 360 - 180) > 70:
+            return False
+        dest = (st.flight.destination or "").upper()
+        way, here, miles = [p for p in points[i:] if p[0].upper() not in (dest, "TOC", "TOD")], (own.lat, own.lon), 0.0
+        for name, lat, lon in way:
+            miles, here = miles + haversine_nm(here[0], here[1], lat, lon), (lat, lon)
+            if name.upper() == join.ident.upper():
+                break
+        else:
+            miles += haversine_nm(here[0], here[1], join.lat, join.lon)
+        plan = self._arrival_plan(own)
+        level = (st.assignments.altitude_ft or (plan["approach_alt"] if plan else None))
+        if miles - straight < DIRECT_OFFER_SAVES_NM or level is None \
+                or own.alt_indicated_ft - level > straight * vectors.GLIDESLOPE_FT_PER_NM \
+                or self._direct_down_approach(own, join.ident) is None:
+            return False
+        floor = self._terrain_floor(own, bearing_deg(own.lat, own.lon, join.lat, join.lon), miles=straight)
+        if floor is not None and floor > level:
+            return False
+        self._direct_offered = True
+        self._schedule(own.t, "common.direct", {"fix": join.ident}, facility)
+        return True
+
+    def _direct_down_approach(self, own: OwnshipState, asked: str) -> str | None:
+        """A fix further down the approach cleared, asked for direct and with the height to come off on the way: that
+        fix (MILIS from the end of the arrival, instead of round by every point at the same level). None: not one of the
+        approach's, behind, or too high to make it by the short way."""
+        runway = self.state.assignments.arrival_runway
+        geo = self.geometry(self.state.flight.destination)
+        if not runway or geo is None:
+            return None
+        fix = self._fix_asked(asked, self._known_fixes(), own) or asked.upper()
+        before, self._direct_fix = self._direct_fix, fix
+        left = self._direct_on_approach(own, runway)
+        self._direct_fix = before
+        if left is None or own.alt_indicated_ft - geo.airport.elev_ft > left * vectors.GLIDESLOPE_FT_PER_NM + 1500:
+            return None
+        return fix
 
     def _direct_amendment(self, t: float, fix: str, points: list, note: Phrase | None) -> None:
         """Every direct, for the maps: a line from here to the fix, and the route on from it (a direct asked for left
@@ -7274,6 +7357,8 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         runway = self.state.assignments.arrival_runway
         geo = self.geometry(self.state.flight.destination)
         end = geo.end(runway) if geo is not None and runway else None
+        if runway and self._direct_on_approach(own, runway) is not None:
+            return False  # (cleared direct to a fix of it: off the drawn path on purpose)
         if end is None or "approach" not in self.state.clearances or self._vfr or not self._off_the_approach(own) \
                 or not self.cfg.star or self.state.assignments.heading is not None:
             return False
@@ -9663,7 +9748,9 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         # crow flies from the field, came after the Fenix's own (Rome to Genoa: "ready for descent" at 106 nm was
         # told "maintain FL360", and the descent came a minute after the FMS's top of descent).
         start_nm = max(start_nm, (level - geo.airport.elev_ft) / 1000 * 3 + DECELERATION_NM)
-        return geo.distance_nm(own.lat, own.lon) <= start_nm + own.gs_kt / 60 * max(lead_min, DESCENT_LEAD_MIN)
+        if track is not None and track > self.descent_needed_nm(level, geo.airport.elev_ft) + lead_nm + DESCENT_ROUND_NM:
+            return False  # near as the crow flies, but the arrival goes a long way round: not yet
+        return geo.distance_nm(own.lat, own.lon) <= start_nm + lead_nm
 
     def _started_down(self, own: OwnshipState) -> bool:
         """Out of the cruise level by itself, near its top of descent (its FMS's own, some way before the plan's): cleared
@@ -10907,6 +10994,8 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         ceiling, or, where there is no area to go by, within DEPARTURE_ENDS_NM of the field."""
         area = self.terminal_area(self.state.flight.destination, "approach")
         distance = self.tracker.context.destination_distance_nm
+        if distance is not None and distance > APPROACH_HANDOFF_MAX_NM:
+            return False  # (Olbia Approach given 105 miles out: further than its radio reached)
         if area is None:
             return distance is not None and distance <= DEPARTURE_ENDS_NM
         # Down to what the centre gave it, the centre has nothing lower to give: approach takes it there. Samara Control

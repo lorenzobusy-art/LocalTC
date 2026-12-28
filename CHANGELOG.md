@@ -279,6 +279,21 @@ a new minor version adds features, a patch fixes them.
   were unreliable and could take LocalTC down. The EFB's Charts tab is ChartFox's again.
 
 ### Fixed
+- **The copilot reads the takeoff modes** as you set thrust in the Fenix ("Man flex, SRS, autothrust blue"),
+  worked out from the thrust levers and the A/THR light.
+- **Approach offers you direct** to where the final is joined, when the rest of the arrival goes a long way round and
+  you have room to get down.
+- **A descent read back with other words in it** is no longer taken for a request and answered "maintain FL350",
+  which took the descent back and left the copilot calling you low.
+- **The descent waits when the arrival goes a long way round**, instead of being cleared by the straight distance to
+  the field, and approach takes an arrival no further than 60 miles out.
+- **Cleared for the approach, you can still ask direct** to a fix further down it, when you have the height to lose on
+  the way.
+- **No "contact the tower" on the climb** after a call speech recognition misheard.
+- **The arrival briefing waits for your readback.**
+- **"1020 set" sets and confirms both altimeters**, as "standard set" does.
+- **The flight doesn't close as soon as the batteries are off:** it waits until you've said nothing for three minutes,
+  so there's time for the securing checklist or the turnaround.
 - **Radar vectors allow for the wind:** a crosswind no longer carries the downwind in towards the runway, leaving a
   final turn too tight to fly. A downwind that has drifted in is turned out again before the base.
 - **Towers named after a runway:** "Rwy 04 Tower" is now the airport's own name, "Schiphol Tower".
