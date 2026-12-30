@@ -854,6 +854,10 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         # The real frequencies of an airport (openAIP, ``localtc.ops.openaip_airports``), or None while unknown; None:
         # the sim's only. They replace the sim's of the same kinds, and the controllers are built from them.
         self.frequency_source: Callable[[str], list[Any] | None] | None = None
+        # A radar sector's real frequency (lat, lon, feet) for the centres, and the ones found so far by FIR: a centre
+        # keeps its frequency for the flight, the plan's and the radio's the same.
+        self.center_frequencies: Callable[[float, float, float], float | None] | None = None
+        self._center_mhz_found: dict[str, float] = {}
         self._frequencies_waiting: dict[str, AirportData] = {}  # airports whose real frequencies are on their way
         self._frequencies_checked_t = -math.inf
         self._taxiways_named: set[str] = set()  # airports whose unnamed taxiways were named from the real ones
@@ -10745,9 +10749,21 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                                                                              if f.controller != "center"))
 
     def _configured_mhz(self, area: Area) -> float | None:
-        """``[atc] center_mhz`` for the centre ``center_name`` names, None for any other: every flight's first centre
-        was on Seattle's 125.1, and the frequency plan showed another."""
-        return self.cfg.center_mhz if area.name.startswith(self.cfg.center_name) else None
+        """The frequency of ``area``'s centre where one is known: ``[atc] center_mhz`` for the centre ``center_name``
+        names (never for another: every flight's first centre was on Seattle's 125.1), else a real sector's there."""
+        if area.name.startswith(self.cfg.center_name):
+            return self.cfg.center_mhz
+        if area.id in self._center_mhz_found or self.center_frequencies is None:
+            return self._center_mhz_found.get(area.id)
+        # Asked halfway along the flight's way across it, at the cruise level (the sector it spends the time in); the
+        # middle of the FIR where the way doesn't cross it (a diversion, no route).
+        st = self.state
+        inside = [p for p in online_atc.along(path) if area.contains(*p)] if len(path := self._flight_path()) >= 2 else []
+        lat, lon = inside[len(inside) // 2] if inside else area.label
+        cruise = float(st.assignments.cruise_ft or st.flight.cruise_ft or 30000)
+        if (mhz := self.center_frequencies(lat, lon, cruise)) is not None:
+            self._center_mhz_found[area.id] = mhz
+        return mhz
 
     def current_center(self) -> Facility:
         """The enroute centre working the flight now, or the one it will be handed to first."""

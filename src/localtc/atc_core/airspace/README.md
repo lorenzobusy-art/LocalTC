@@ -19,5 +19,10 @@ Data Project and the SimAware TRACON Project contributors.
 The data describes simulated airspace for flight simulation. It is not an official source, is not
 kept to the AIRAC cycle, and must not be used for real-world navigation.
 
+The centres' frequencies aren't in these files: the app downloads the
+[VATGlasses data project](https://github.com/vatglasses-project/vatglasses-data) (CC BY-NC-SA 4.0) to the
+pilot's PC, never bundled, and reads the radar sectors' frequencies from it (`localtc.online`,
+`atc_core/online_sectors.py`).
+
 To refresh it, run the build script: it downloads the current versions of all three files. With the
 files already on disk, `python tools/make_airspace.py --from DIR` builds from them instead.

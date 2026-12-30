@@ -371,7 +371,7 @@ class NetworkAtisStore:
             log.info("%s ATIS for %s: %s", network.upper(), icao, " / ".join(f"{a.kind} {a.letter}" for a in found))
 
 
-# --- VATSIM's sectors (the VATGlasses data project) ---------------------------------------------------------------------
+# --- the radar sectors (the VATGlasses data project) ---------------------------------------------------------------------
 
 SECTORS_URL = "https://codeload.github.com/vatglasses-project/vatglasses-data/zip/refs/heads/main"
 SECTORS_CREDIT = "Sectors: VATGlasses data project (github.com/vatglasses-project/vatglasses-data), CC BY-NC-SA 4.0"
@@ -444,11 +444,10 @@ def _download(url: str) -> bytes:
         return response.read()
 
 
-def start_sectors(network: str) -> None:
-    """For VATSIM only: the sectors loaded in the background, once a session."""
+def start_sectors(network: str = "") -> None:
+    """The sectors loaded in the background, once a session: who works what on VATSIM, and the centres' frequencies
+    with any network or none."""
     global _sectors_started
-    if network != "vatsim":
-        return
     with _sectors_loading:
         if _sectors_started:
             return

@@ -6,6 +6,7 @@ Every version of localtc.tech, newest first. It carries the same version as Loca
 ## [0.6.4] - Upcoming
 
 ### Changed
+- **The terms** credit the VATGlasses data project, where the centres' frequencies come from.
 - **The install page** says what uninstalling LocalTC removes, and what you can keep.
 - **The privacy page** says what a ChatGPT sign-in is and where it's kept, and no longer lists Pollinations.
 - **The Flight Tracker pauses when nobody's there:** after 30 minutes without a click, tap or key on the page it stops

@@ -694,6 +694,12 @@ def build_engine(cfg: Config, backend=None):  # noqa: C901
         from localtc.ops import openaip_airports
 
         engine.frequency_source = openaip_airports.shared().frequencies
+        # The centres': the radar sectors' (VATGlasses, downloaded and cached, never bundled), with any network or none.
+        from localtc.atc_core import online as online_atc
+        from localtc.online import start_sectors
+
+        engine.center_frequencies = online_atc.real_frequency
+        start_sectors()
     if cfg.tts.enabled:
         engine.cfg.speech_s_per_char = PIPER_S_PER_CHAR / cfg.tts.rate  # ATC waits for its own words to finish
     return engine

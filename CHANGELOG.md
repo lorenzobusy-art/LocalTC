@@ -280,6 +280,9 @@ a new minor version adds features, a patch fixes them.
 
 ### Fixed
 
+- **Centre frequencies were made up** where the sim has none: they now come from the radar sectors of the
+  [VATGlasses data project](https://github.com/vatglasses-project/vatglasses-data) (CC BY-NC-SA 4.0), downloaded
+  to your PC, with any network or none. Where it has no frequency (some US and Japanese centres), as before.
 - **Every flight's first centre was on 125.1** where the sim publishes no frequency for it, and the frequency plan
   showed another. The centre now has the same one in both.
 - **VATSIM's sectors over the United States and Ireland weren't read** (their data is laid out in folders): the FIR

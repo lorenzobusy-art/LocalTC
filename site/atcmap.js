@@ -335,7 +335,7 @@ const AtcMap = (() => {
     <div class="lg-row lg-badges"><span><span class="atc-badge b-clearance">D</span>Clearance</span>
       <span><span class="atc-badge b-ground">G</span>Ground</span> <span><span class="atc-badge b-tower">T</span>Tower</span>
       <span><span class="atc-badge b-terminal">A</span>Dep/App</span></div>
-    <div class="lg-src lg-ifr">Airspace: VATSpy &amp; SimAware TRACON projects, CC BY-SA 4.0</div>
+    <div class="lg-src lg-ifr">Airspace: VATSpy &amp; SimAware TRACON projects, CC BY-SA 4.0<br>Centre frequencies: VATGlasses data project, CC BY-NC-SA 4.0</div>
     <div class="lg-src lg-vfr">Airspace classes are simplified (typical sizes), not for real navigation</div>`;
   function trafficIcon(t, zoom = 12) {
     if (t.vehicle) {  // a ground vehicle LocalTC drives (an ops car, a tug): a small box, its name beside it close in

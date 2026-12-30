@@ -94,6 +94,19 @@ class SectorMap:
         middle = set(parts[1:-1])
         return next((p for p in fits if p.ident in middle), fits[0])
 
+    def frequency_at(self, lat: float, lon: float, alt_ft: float) -> float | None:
+        """The frequency of the radar sector here at this level, whoever is online: its first centre owner's (the
+        vACCs take them from the real charts); None: no sector here, or none with a frequency in the data."""
+        fl = alt_ft / 100.0
+        for i in self._grid.get((math.floor(lat), math.floor(lon)), ()):
+            space = self.airspaces[i]
+            if any(piece.contains(lat, lon, fl) for piece in space.pieces):
+                for key in space.owners:
+                    position = self.positions.get(key)
+                    if position is not None and position.kind == "CTR" and 118.0 <= position.mhz < 137.0:
+                        return position.mhz
+        return None
+
     def owner_at(self, lat: float, lon: float, alt_ft: float, online: Iterable[str]) -> tuple[bool, str | None]:
         """(whether the data has an airspace here at this level, the key of the online position working it or None).
         Where two airspaces overlap the first in the data with someone online wins."""

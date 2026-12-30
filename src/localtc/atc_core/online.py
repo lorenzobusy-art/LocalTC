@@ -167,6 +167,11 @@ def set_sectors(sectors: SectorMap | None) -> None:
     _sectors = sectors
 
 
+def real_frequency(lat: float, lon: float, alt_ft: float) -> float | None:
+    """A radar sector's frequency here (``online_sectors``), for LocalTC's own centres; None: not loaded, or unknown."""
+    return _sectors.frequency_at(lat, lon, alt_ft) if _sectors is not None else None
+
+
 def set_online(network: str, controllers: Iterable[OnlineController]) -> None:
     """The network and its controllers online now, for the sector data's owners."""
     global _online_keys, _on_vatsim

@@ -106,3 +106,9 @@ def test_the_folder_form_the_uss_centres_and_irelands_is_read_too():
     position = sectors.position_of("ABQ_CTR", 127.85)
     assert position is not None
     assert sectors.owner_at(35.0, -104.0, 20000.0, {position.key}) == (True, position.key)
+
+
+def test_a_centres_frequency_is_its_sectors_whoever_is_online():
+    sectors = parse(DATA)
+    assert sectors.frequency_at(43.0, 10.0, 34000.0) == 124.8  # NW1, the first owner
+    assert sectors.frequency_at(43.0, 10.0, 10000.0) is None  # below the sector
