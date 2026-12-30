@@ -102,7 +102,8 @@ class Flight:
     """The recorded flight up to ``until``, then driven by hand: time moves in whole seconds."""
 
     def __init__(self, until: float = 2600.0, *, nearby: bool = True) -> None:
-        self.engine = AtcEngine(EngineConfig(destination="KPHX", cruise_ft=36000, callsign="FFT2084", seed=5))
+        self.engine = AtcEngine(EngineConfig(destination="KPHX", cruise_ft=36000, callsign="FFT2084", seed=5,
+                                             center_name="Los Angeles"))  # (the recording's: on 125.1)
         for event in Recording(FLIGHT).events():
             if event.t > until:
                 break

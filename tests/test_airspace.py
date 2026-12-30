@@ -65,6 +65,7 @@ FLIGHT = Path(__file__).parent / "fixtures" / "real_ksan_kphx"
 @pytest.fixture(scope="module")
 def replay() -> list[str]:
     cfg = with_recorded(load_config(), Recording(FLIGHT).header.config)
+    cfg.atc.center_name = "Los Angeles"  # the recording's: that centre on 125.1
     scenario = Scenario(scenario=ScenarioMeta(recording=str(FLIGHT)), flight=cfg.flight, atc=cfg.atc)
     return run(scenario, FLIGHT, recording=FLIGHT, recorded_pilot=True).lines
 

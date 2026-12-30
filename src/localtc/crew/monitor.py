@@ -1251,6 +1251,8 @@ class Monitor(WatchMixin):
             crossing = st.issued.get("ground.cross_runway")
             if crossing is not None and str(crossing.slots.get("runway", "")) in idents and t - crossing.t < 600:
                 ok = True
+            if idents & set(getattr(engine, "_crossed", ())):
+                ok = True  # cleared across in the taxi clearance itself ("... cross runway 01")
             if not ok:
                 # By the end the flight is using: lining up for 23R was "hold short, runway 05L".
                 used = st.assignments.arrival_runway if self.phase == "TAXI_IN" else st.assignments.departure_runway

@@ -42,7 +42,7 @@ def test_approach_takes_the_arrival_kept_at_fl180(replay):
 def test_the_apron_called_on_the_way_in_sends_to_ground_and_the_gate_is_kept(replay):
     """Off the runway the pilot called Samara Apron (118.8) for gate 18: nobody was there at all."""
     apron = next(line for line in replay if "ATC       Samara Apron 118.8" in line)
-    assert "contact Samara Ground 119.0" in apron
+    assert "Samara Ground 119.0" in apron  # (the wording varies: "contact ..." or "..., bye")
     taxi = next(line for line in replay if "ATC       Samara Ground 119.0" in line and "taxi" in line)
     assert "Gate 18" in taxi
 

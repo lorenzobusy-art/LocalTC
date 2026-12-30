@@ -601,6 +601,7 @@ SPEED_LIMIT_BELOW_FT = 10000.0
 ONE_STOP_FT = 6500  # an arrival's one altitude this far above the field at most: higher, the ground steps it down
 DESCENT_LEAD_MIN = 2.0  # the descent is cleared this long before the top of descent, at the current groundspeed (5 came
 # six minutes before the Fenix's own: too early to be any use for the arrival's numbers)
+DESCENT_BY_TRACK_FT = 24000  # from this level up, no slack: see _descent_due
 DESCENT_ROUND_NM = 25.0  # this many more miles to fly than the straight distance says, and the descent waits for them
 DECELERATION_NM = 10.0  # the miles an airliner takes to slow down on the way down, on top of 3 nm a thousand feet
 REAL_FREQUENCIES_EVERY_S = 10.0  # how often airports waiting for their real frequencies are looked at again
@@ -2792,7 +2793,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                     # No approach of its own in the sim's data (Linate): the centre works its arrivals and departures.
                     nearby = [g.airport for g in self.tracker.context_builder.airports.values()
                               if g.distance_nm(a.lat, a.lon) < SECTOR_NEAREST_NM]
-                    local = area_center(area.name, nearby, None, taken)
+                    local = area_center(area.name, nearby, self._configured_mhz(area), taken)
                 row(f"{geo.icao} {name}", part, needed, local, where)
 
         origin, dest = self.geometry(st.flight.origin), self.geometry(st.flight.destination)
@@ -2816,7 +2817,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             # Who works it is asked halfway across, not where it starts: VATSIM's sectors don't stop on the FIR's line,
             # and Padova's reaching a few miles past it made the whole of Roma's theirs (their frequency listed for
             # Roma, and LocalTC sending the flight from Padova straight to Palermo Approach at FL350).
-            row(f"{area.name} ({area.id})", "enroute", "CTR", area_center(area.name, nearby, None, taken),
+            row(f"{area.name} ({area.id})", "enroute", "CTR", area_center(area.name, nearby, self._configured_mhz(area), taken),
                 online_atc.point(*points[len(points) // 2], ground=False, alt_ft=cruise, agl_ft=cruise))
         if dest is not None:
             airport_rows(dest, "arrival", True)
@@ -3236,12 +3237,21 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             self._sector, self._sector_since = crossing, t
             self._radar_seen.setdefault(crossing.station, crossing)
             self._handoff(t, "center.handoff_center", st.comms.tuned, crossing)
-        elif phase in (P.DEPARTURE, P.CRUISE) and tuned in ("center", "departure") and (step := self._climb_due(own)) is not None:
+        elif phase in (P.DEPARTURE, P.CRUISE, P.ARRIVAL) and tuned == "center" and self._handed_on() is not None \
+                and "descend" not in st.flags and self._descent_due(own):
+            # Sent on and read back, still on this frequency: not this centre's descent to give ("when ready descend"
+            # from Switzerland Radar, a quarter of an hour after "contact Reims"). The handoff again instead.
+            to = self._handed_on()
+            if once(f"contact_again:{to.station}"):
+                self._schedule(t, "common.contact", {"station": to.station, "frequency": to.mhz}, st.comms.tuned,
+                               delay=False, handoff_to=to)
+        elif phase in (P.DEPARTURE, P.CRUISE) and tuned in ("center", "departure") and self._handed_on() is None \
+                and (step := self._climb_due(own)) is not None:
             self._reaching_t = None
             self._schedule(t, "common.climb", {"altitude": step}, st.comms.tuned, delay=False,
                            on_issue=lambda: self._assign(altitude_ft=step))
         elif phase in (P.DEPARTURE, P.CRUISE) and tuned in ("center", "departure") and "descend" not in st.flags \
-                and not self._holding() \
+                and not self._holding() and self._handed_on() is None \
                 and (phase is P.CRUISE or own.alt_indicated_ft >= 18000) \
                 and (self._descent_due(own) or self._started_down(own)) \
                 and (plan := self._arrival_plan(own)) is not None:
@@ -7103,7 +7113,8 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if dest and (words & {"airport", "field", "destination"} or str(fix).upper() == dest
                      or words & {w.lower() for w in name.split() if len(w) > 3}):
             fix = name  # "direct to the airport", "direct KBFI", "direct Boeing": the destination
-        elif (known := self._known_fixes()) and (found := self._fix_asked(str(fix), known, own)) is None:
+        elif (known := self._known_fixes()) \
+                and (found := _part_spelled(interp.text or "", known) or self._fix_asked(str(fix), known, own)) is None:
             # Not a fix of this flight (its route, procedures, approaches): a word misheard ("direct NOBKE" heard as
             # "direct knob", cleared to a "Knob Itarrow" that doesn't exist). The fix said again, never invented.
             self._schedule(t, "common.say_again", {}, facility)
@@ -7238,6 +7249,11 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if exact in known:
             return exact  # said exactly: that one, passed or not
         return _known_fix(said, known - passed, self._arrival_fixes())
+
+    def _handed_on(self) -> Facility | None:
+        """The controller the flight was sent to and hasn't tuned yet, or None: it's with the one tuned."""
+        to, tuned = self.state.comms.expected, self.state.comms.tuned
+        return to if to is not None and tuned is not None and to.station != tuned.station else None
 
     def _known_fixes(self) -> set[str]:
         """The fixes this flight knows: its route's, its departure's and arrival's, the destination's approaches'."""
@@ -9540,6 +9556,10 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                 elif own.vs_fpm < -300:  # on the way down already
                     self._schedule(t, "center.checkin_descending", {"station": facility.station, "altitude": assigned},
                                    facility, expects_readback=False)
+                elif self.discretion_alt == assigned:
+                    # Given "when ready", its top of descent still to come: the next centre doesn't turn it into
+                    # "descend and maintain" (Brussels did, forty miles short of it).
+                    self._schedule(t, "center.checkin_ack", {"station": facility.station}, facility, expects_readback=False)
                 else:  # level above it: the descent, said again
                     self._schedule(t, "center.checkin_descend", {"station": facility.station, "altitude": assigned}, facility)
             elif assigned is not None and own is not None and own.alt_indicated_ft < assigned - 500 and own.vs_fpm > 300:
@@ -9748,7 +9768,10 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         # crow flies from the field, came after the Fenix's own (Rome to Genoa: "ready for descent" at 106 nm was
         # told "maintain FL360", and the descent came a minute after the FMS's top of descent).
         start_nm = max(start_nm, (level - geo.airport.elev_ft) / 1000 * 3 + DECELERATION_NM)
-        if track is not None and track > self.descent_needed_nm(level, geo.airport.elev_ft) + lead_nm + DESCENT_ROUND_NM:
+        # Up in the flight levels the route's miles decide: the crow's had Brussels from the south-east cleared down 50
+        # miles early. Low down (a short hop) some slack stays.
+        slack = 0.0 if level >= DESCENT_BY_TRACK_FT else DESCENT_ROUND_NM
+        if track is not None and track > self.descent_needed_nm(level, geo.airport.elev_ft) + lead_nm + slack:
             return False  # near as the crow flies, but the arrival goes a long way round: not yet
         return geo.distance_nm(own.lat, own.lon) <= start_nm + lead_nm
 
@@ -10276,6 +10299,10 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             return event
         self._frequencies_waiting.pop(icao, None)
         kinds = {f.kind for f in real}
+        if kinds & {"approach", "departure"}:
+            # One radar between them (``airport_facilities`` falls back from each to the other): with openAIP's
+            # approach alone, the departure stayed on the sim's old frequency.
+            kinds |= {"approach", "departure"}
         kept = [f for f in event.airport.frequencies if f.kind not in kinds]
         logging.getLogger(__name__).info("ATC: %s's frequencies from openAIP (%s)", icao, ", ".join(sorted(kinds)))
         airport = msgspec.structs.replace(event.airport, frequencies=tuple(real) + tuple(kept))
@@ -10714,7 +10741,13 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             return sector_center(home, tuple(f.mhz for f in self.facilities))
         if area is None:
             return center_facility(ends, self.cfg.center_name, self.cfg.center_mhz)
-        return area_center(area.name, ends, self.cfg.center_mhz)
+        return area_center(area.name, ends, self._configured_mhz(area), tuple(f.mhz for f in self.facilities
+                                                                             if f.controller != "center"))
+
+    def _configured_mhz(self, area: Area) -> float | None:
+        """``[atc] center_mhz`` for the centre ``center_name`` names, None for any other: every flight's first centre
+        was on Seattle's 125.1, and the frequency plan showed another."""
+        return self.cfg.center_mhz if area.name.startswith(self.cfg.center_name) else None
 
     def current_center(self) -> Facility:
         """The enroute centre working the flight now, or the one it will be handed to first."""
@@ -11035,7 +11068,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if (area := self.center_area(own)) is not None:
             nearby = [g.airport for g in self.tracker.context_builder.airports.values()
                       if g.distance_nm(own.lat, own.lon) < SECTOR_NEAREST_NM]
-            return area_center(area.name, nearby, None, taken)
+            return area_center(area.name, nearby, self._configured_mhz(area), taken)
         # Without airspace data: named after the biggest field in range, not the closest. Centres take
         # their name from the major airport of a region, and a small field next door shouldn't outrank
         # the international airport beside it.
@@ -11398,6 +11431,31 @@ def _said_again(elements, instruction_id: str) -> list[str]:
 
 SOUND_KEY = str.maketrans({**dict.fromkeys("AEIOUY", "*"), **dict.fromkeys("BPFV", "B"), "T": "D",
                             **dict.fromkeys("CKQG", "K"), "Z": "S", "N": "M"})
+
+
+def _part_spelled(text: str, known: set[str]) -> str | None:
+    """A fix spelled out after "direct" with its first letter misheard: "direct TOD India Kilo" for DIK ("Delta" came
+    out as "TOD", and the flight was cleared to GILIR, then TONDA). One word that isn't a letter, then two or more
+    that are: the only known fix of that many letters ending so, else None."""
+    words = [tok.text for tok in normalize(text)]
+    if "direct" not in words:
+        return None
+    rest = words[words.index("direct") + 1:]
+    if rest[:1] == ["to"]:
+        rest = rest[1:]
+    if not rest or len(rest[0]) < 2 or rest[0].upper() in known:
+        return None
+    letters = []
+    for word in rest[1:]:
+        if len(word) != 1 or not word.isalpha():
+            break
+        letters.append(word.upper())
+    if len(letters) < 2:
+        return None
+    fits = [f for f in known if len(f) == len(letters) + 1 and f.endswith("".join(letters))]
+    if len(fits) > 1:  # DIK and NIK: the one whose first letter is heard in the word ("toD")
+        fits = [f for f in fits if f[0] in rest[0].upper()]
+    return fits[0] if len(fits) == 1 else None
 
 
 def _known_fix(said: str, known: set[str], ahead: set[str] | frozenset[str] = frozenset()) -> str | None:

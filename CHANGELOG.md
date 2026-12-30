@@ -279,6 +279,18 @@ a new minor version adds features, a patch fixes them.
   were unreliable and could take LocalTC down. The EFB's Charts tab is ChartFox's again.
 
 ### Fixed
+
+- **Every flight's first centre was on 125.1** where the sim publishes no frequency for it, and the frequency plan
+  showed another. The centre now has the same one in both.
+- **VATSIM's sectors over the United States and Ireland weren't read** (their data is laid out in folders): the FIR
+  outlines were used there instead.
+- **With openAIP, a departure could stay on the sim's old frequency** where openAIP lists only the approach.
+- **"When ready descend" came long before the top of descent** on an arrival that bends round (Brussels from the
+  south-east, about 50 miles early): where the route is known, its miles now decide.
+- **The next centre turned "when ready descend" into "descend and maintain"** at the check-in.
+- **A centre that had already sent you on gave the descent** when you stayed on its frequency: it repeats the handoff.
+- **"Direct Delta India Kilo" heard as "TOD India Kilo"** cleared you to another fix.
+- **The copilot said "hold short" for a runway the taxi clearance had cleared you to cross.**
 - **The copilot reads the takeoff modes** as you set thrust in the Fenix ("Man flex, SRS, autothrust blue"),
   worked out from the thrust levers and the A/THR light.
 - **Approach offers you direct** to where the final is joined, when the rest of the arrival goes a long way round and

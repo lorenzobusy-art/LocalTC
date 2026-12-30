@@ -36,6 +36,7 @@ ACA = Callsign.named("ACA8272")
 
 def scenario(**meta) -> Scenario:
     cfg = with_recorded(load_config(), Recording(FLIGHT).header.config)
+    cfg.atc.center_name = "Vancouver"  # the recording's: that centre on 125.1
     return Scenario(scenario=ScenarioMeta(recording=str(FLIGHT), **meta), flight=cfg.flight, atc=cfg.atc)
 
 

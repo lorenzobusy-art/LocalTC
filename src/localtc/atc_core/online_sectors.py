@@ -128,12 +128,34 @@ def _degrees(text: str, width: int) -> float:
     return sign * (d + m / 60.0 + s / 3600.0)
 
 
+def _folders_merged(files: Mapping[str, Any]) -> dict[str, Any]:
+    """The project's folder form (the US's centres, Ireland: "zab/positions.json", "zab/airspace.json" by id without
+    owners, "zab/ownership/default.json" with them) put into the one-file form; the other files as they are."""
+    out = dict(files)
+    for name in [n for n in files if n.endswith("/airspace.json")]:
+        folder = name.rsplit("/", 1)[0]
+        spaces = files[name].get("airspace") if isinstance(files[name], dict) else None
+        positions = files.get(f"{folder}/positions.json")
+        ownership = files.get(f"{folder}/ownership/default.json")
+        if not isinstance(spaces, dict) or not isinstance(positions, dict) or not isinstance(ownership, dict):
+            continue
+        owners = ownership.get("airspace") or {}
+        for part in [n for n in out if n.startswith(f"{folder}/")]:
+            del out[part]
+        out[f"{folder}.json"] = {
+            "positions": positions.get("positions") or {},
+            "airspace": [{**space, "owner": owners.get(ident) or ()}
+                         for ident, space in spaces.items() if isinstance(space, dict)],
+        }
+    return out
+
+
 def parse(files: Mapping[str, Any]) -> SectorMap:
     """The data project's files (name -> parsed JSON) as one map. A file that doesn't fit the format is left out."""
     positions: dict[str, Position] = {}
     by_ident: dict[str, list[str]] = {}
     raw_spaces: list[tuple[str, dict]] = []
-    for name, data in sorted(files.items()):
+    for name, data in sorted(_folders_merged(files).items()):
         if not isinstance(data, dict):
             continue
         for ident, p in (data.get("positions") or {}).items():

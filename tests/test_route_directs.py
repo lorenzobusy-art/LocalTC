@@ -83,3 +83,13 @@ def test_on_the_way_to_the_routes_first_fix_the_flight_is_on_its_route():
                    on_ground=False, alt=15000.0)
     assert engine._off_route_nm(halfway) < 1.0
     assert values_equal("fix", "Descend", "DESIG") and not values_equal("fix", "Descend", "HUNQI")
+
+
+def test_a_fix_spelled_with_its_first_letter_misheard():
+    # "Delta India Kilo" heard as "TOD India Kilo": DIK, not the next fix along (GILIR, TONDA).
+    from localtc.atc_core.engine import _part_spelled
+
+    known = {"DIK", "NIK", "GILIR", "TONDA", "ELSIK"}
+    assert _part_spelled("Itarrow 1128 request direct TOD India Kilo.", known) == "DIK"
+    assert _part_spelled("request direct to DIK", known) is None  # (said as it is: the usual way)
+    assert _part_spelled("request direct Uniform India Kilo", known) is None  # neither one's first letter in it

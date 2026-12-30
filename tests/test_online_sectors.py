@@ -93,3 +93,16 @@ def test_the_data_is_downloaded_once_a_week_and_read_as_it_is(tmp_path, monkeypa
         assert len(calls) == 1
     finally:
         online_atc.set_sectors(None)
+
+
+def test_the_folder_form_the_uss_centres_and_irelands_is_read_too():
+    # "zab/": positions, airspaces by id without owners, the owners in ownership/default.json.
+    square = [["340000", "-1050000"], ["360000", "-1050000"], ["360000", "-1030000"], ["340000", "-1030000"]]
+    sectors = parse({
+        "zab/positions.json": {"positions": {"15": {"frequency": "127.850", "type": "CTR", "pre": ["ABQ"]}}},
+        "zab/airspace.json": {"airspace": {"15": {"id": "BORGER LO", "sectors": [{"min": 155, "max": 284, "points": square}]}}},
+        "zab/ownership/default.json": {"airspace": {"15": ["15"]}},
+    })
+    position = sectors.position_of("ABQ_CTR", 127.85)
+    assert position is not None
+    assert sectors.owner_at(35.0, -104.0, 20000.0, {position.key}) == (True, position.key)
