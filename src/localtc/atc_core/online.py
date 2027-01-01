@@ -187,6 +187,7 @@ def set_online(network: str, controllers: Iterable[OnlineController]) -> None:
 
 
 SECTOR_KINDS = ("APP", "DEP", "CTR", "FSS")
+SECTOR_MIN_FT = 2000.0  # the lowest level the sector data is asked at
 
 
 def sector_covers(c: OnlineController, own: OwnshipState) -> bool | None:
@@ -197,7 +198,11 @@ def sector_covers(c: OnlineController, own: OwnshipState) -> bool | None:
     position = _sectors.position_of(c.callsign, c.frequency_mhz)
     if position is None:
         return None
-    known, owner = _sectors.owner_at(own.lat, own.lon, own.alt_indicated_ft, _online_keys | {position.key})
+    # On the ground (or an altimeter reading below the sea) the question is who has the airspace just above: asked at
+    # the field's own level, no sector was there, the FIR's outline answered, and a centre that works nowhere near
+    # Kerkyra was "the VATSIM connection for this airspace".
+    level = max(own.alt_indicated_ft, SECTOR_MIN_FT)
+    known, owner = _sectors.owner_at(own.lat, own.lon, level, _online_keys | {position.key})
     if not known:
         return None
     return owner == position.key

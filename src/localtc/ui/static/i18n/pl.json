@@ -1860,5 +1860,10 @@
   "Profile name": "Nazwa profilu",
   "Save as profile": "Zapisz jako profil",
   "The links below kept under a name, such as your aircraft's: click a profile to put them back.": "Poniższe linki zapisane pod nazwą, np. twojego samolotu: kliknij profil, aby je przywrócić.",
-  "ATC talks to other traffic on VATSIM or IVAO: with a network chosen, LocalTC's ATC also gives instructions to the other flights and you hear them answer. Off, it speaks only to you, which is lighter on the PC. Applies at once": "ATC rozmawia z innym ruchem na VATSIM lub IVAO: przy wybranej sieci ATC LocalTC wydaje polecenia także innym lotom i słyszysz ich odpowiedzi. Wyłączone: mówi tylko do ciebie, co mniej obciąża komputer. Działa od razu"
+  "ATC talks to other traffic on VATSIM or IVAO: with a network chosen, LocalTC's ATC also gives instructions to the other flights and you hear them answer. Off, it speaks only to you, which is lighter on the PC. Applies at once": "ATC rozmawia z innym ruchem na VATSIM lub IVAO: przy wybranej sieci ATC LocalTC wydaje polecenia także innym lotom i słyszysz ich odpowiedzi. Wyłączone: mówi tylko do ciebie, co mniej obciąża komputer. Działa od razu",
+  "Do you fly with Notamo?": "Latasz z Notamo?",
+  "I fly with Notamo: ATC keeps off the taxiways, stands and runways the NOTAMs close, and the copilot briefs them. From the next flight": "Latam z Notamo: ATC omija drogi kołowania, stanowiska i pasy zamknięte w NOTAM-ach, a drugi pilot je streszcza. Od następnego lotu",
+  "No, I don't": "Nie",
+  "Notamo puts the airports' works into the scenery. With this on, ATC reads the closures in your SimBrief plan's NOTAMs, taxis you around them and gives no closed stand, and the copilot briefs them. You can change it in Settings.": "Notamo dodaje do scenerii prace na lotniskach. Dzięki temu ATC czyta zamknięcia z NOTAM-ów planu SimBrief, prowadzi cię obok nich i nie przydziela zamkniętych stanowisk, a drugi pilot je streszcza. Można to zmienić w Ustawieniach.",
+  "Yes, I use Notamo": "Tak, używam Notamo"
 }

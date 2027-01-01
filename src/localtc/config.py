@@ -233,6 +233,9 @@ class AtcConfig(_Section):
     # Notices on each airport's ATIS (a taxiway closed, an ILS out, bird activity ...), a few per session, and ATC
     # works to them: a closed runway isn't used, an ILS out isn't an approach.
     notams: bool = True
+    # Flying with Notamo (the works at the airports, in the scenery): the closures in the OFP's NOTAMs are ATC's too
+    # (no taxi through a closed taxiway, no closed runway or stand), and the copilot briefs them.
+    notamo: bool = False
     # The squawk: a different one each flight (the route and the time it's given go into it). Recordings made before
     # it had one from the callsign alone, and replay with that.
     squawk_per_flight: bool = True
@@ -634,6 +637,7 @@ class UiConfig(_Section):
     welcome_seen: bool = False  # the welcome notes were shown (once, on the first start: existing installs too)
     setup_done: bool = False  # the setup guide was shown (a new install's first start; Settings > Developer mode again)
     notes_seen: str = ""  # the version whose "what's new" was shown (once after each update)
+    notamo_asked: bool = False  # asked whether they fly with Notamo ([atc] notamo), once
     update_skipped: str = ""  # the new version the pilot said to skip: its popup isn't shown again
     # Keep the window above the others, the sim's included: "off", "flying" (while connected to the sim), "always".
     on_top: Literal["off", "flying", "always"] = "off"

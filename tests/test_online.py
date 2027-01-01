@@ -84,7 +84,8 @@ def test_the_pilot_is_told_and_localtc_is_quiet_on_their_frequency_then_back():
     # Still theirs (LocalTC quiet), and the pilot is told the right frequency.
     wrong = engine.handle(msgspec.structs.replace(own, t=20))
     assert engine.online_muted and alerts(wrong, "online_back") == []
-    assert alerts(wrong, "online_wrong")[0].detail == "{:.3f} isn't VATSIM's KPAE_DEL: set 128.000 on COM1 (122.8 to "                                                       "leave VATSIM)".format(own.com1_mhz)
+    assert alerts(wrong, "online_wrong")[0].detail == (
+        f"{own.com1_mhz:.3f} isn't VATSIM's KPAE_DEL (128.000): are you sure? Stay on it and LocalTC takes over")
     assert transmissions(say(engine, own, 21, "Paine Clearance, 172LT, IFR to Boeing Field, ready to copy")) == []
 
     unicom = msgspec.structs.replace(own, com1_mhz=122.8)  # unicom: the pilot leaves the network
@@ -706,3 +707,13 @@ def test_an_online_sector_spilling_over_a_fir_line_leaves_the_next_fir_localtcs(
     engine.handle(OnlineAtc(t=1, network="vatsim", controllers=(radar,)))
     rows = {r["space"]: r["who"] for r in engine.frequency_plan()}
     assert rows["Oakland Center (KZOA)"] == "LocalTC"
+
+
+def test_staying_on_localtcs_frequency_is_asked_once_and_accepted():
+    """On LocalTC's radar, told every 45 seconds it "isn't VATSIM's LIPP_CE1_CTR", seven times."""
+    engine, own = parked_engine(online_network="vatsim")
+    engine.handle(OnlineAtc(t=1, network="vatsim", controllers=(ctl("KPAE_DEL", 128.0),)))
+    engine.handle(msgspec.structs.replace(own, t=2, com1_mhz=128.0))
+    out = [o for t in range(3, 400, 5) for o in engine.handle(msgspec.structs.replace(own, t=t))]
+    assert len(alerts(out, "online_wrong")) == 1 and len(alerts(out, "online_back")) == 1
+    assert not engine.online_muted and alerts(out, "online") == []  # and not sent back to them

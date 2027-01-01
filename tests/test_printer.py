@@ -574,3 +574,20 @@ def test_with_notamo_the_routes_notams_are_printed_in_brief(monkeypatch):
     asyncio.run(page._print_descent_weather(wait_s=0))
     asyncio.run(page.api_print_ofp({}))
     assert printed.count("NOTAM") == 2
+
+
+def test_a_metar_is_printed_again_only_for_what_matters():
+    from localtc.printer.monitor import worth_printing
+
+    def metar(text):
+        return ("METAR", text)
+
+    seen = metar("METAR LIMJ 011920Z 21023KT 9999 FEW020 SCT030 14/08 Q1002")
+    assert not worth_printing(seen, metar("METAR LIMJ 011950Z 21025KT 9999 FEW020 BKN055 14/08 Q1001"))
+    assert worth_printing(seen, metar("METAR LIMJ 011950Z 21025G35KT 9999 FEW020 14/08 Q1002"))  # gusts
+    assert worth_printing(seen, metar("METAR LIMJ 011950Z 21023KT 4000 -RA BKN012 14/08 Q1002"))  # rain, ceiling
+    assert worth_printing(seen, metar("METAR LIMJ 011950Z 03022KT 9999 FEW020 14/08 Q1002"))  # the wind round
+    atis = ("ATIS VATSIM", "LIMJ ARR AND DEP ATIS A. 1950Z. QNH 1001")
+    assert not worth_printing(atis, ("ATIS VATSIM", "LIMJ ARR AND DEP ATIS A. 2020Z. QNH 1001"))
+    assert worth_printing(atis, ("ATIS VATSIM", "LIMJ ARR AND DEP ATIS B. 2020Z. QNH 1001"))
+    assert worth_printing(seen, atis) and not worth_printing(atis, seen)

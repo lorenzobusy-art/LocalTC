@@ -487,6 +487,7 @@ class AppController:
             # that has seen the welcome already.
             "setup": not self.cfg.ui.setup_done and not self.cfg.ui.welcome_seen,
             "whats_new": self._whats_new(),
+            "notamo_ask": not self.cfg.ui.notamo_asked,  # asked once: flying with Notamo ([atc] notamo)
             # VATSIM/IVAO beside LocalTC: on, the ATC tab has the choice (Only LocalTC unless changed); what's online.
             "online": {"integration": self.cfg.atc.online_integration, "network": self.cfg.atc.online_network or "local",
                        "own_radio": self.cfg.atc.own_radio, **self.online_view},

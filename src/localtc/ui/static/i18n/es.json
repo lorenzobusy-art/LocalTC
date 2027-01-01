@@ -1860,5 +1860,10 @@
   "Profile name": "Nombre del perfil",
   "Save as profile": "Guardar como perfil",
   "The links below kept under a name, such as your aircraft's: click a profile to put them back.": "Los enlaces de abajo guardados con un nombre, como el de tu avión: haz clic en un perfil para recuperarlos.",
-  "ATC talks to other traffic on VATSIM or IVAO: with a network chosen, LocalTC's ATC also gives instructions to the other flights and you hear them answer. Off, it speaks only to you, which is lighter on the PC. Applies at once": "El ATC habla con otro tráfico en VATSIM o IVAO: con una red elegida, el ATC de LocalTC también da instrucciones a los demás vuelos y los oyes responder. Desactivado, solo te habla a ti, y es más ligero para el PC. Se aplica al momento"
+  "ATC talks to other traffic on VATSIM or IVAO: with a network chosen, LocalTC's ATC also gives instructions to the other flights and you hear them answer. Off, it speaks only to you, which is lighter on the PC. Applies at once": "El ATC habla con otro tráfico en VATSIM o IVAO: con una red elegida, el ATC de LocalTC también da instrucciones a los demás vuelos y los oyes responder. Desactivado, solo te habla a ti, y es más ligero para el PC. Se aplica al momento",
+  "Do you fly with Notamo?": "¿Vuelas con Notamo?",
+  "I fly with Notamo: ATC keeps off the taxiways, stands and runways the NOTAMs close, and the copilot briefs them. From the next flight": "Vuelo con Notamo: el ATC evita las calles de rodaje, puestos y pistas cerrados por los NOTAM, y el copiloto los resume. Desde el próximo vuelo",
+  "No, I don't": "No, no lo uso",
+  "Notamo puts the airports' works into the scenery. With this on, ATC reads the closures in your SimBrief plan's NOTAMs, taxis you around them and gives no closed stand, and the copilot briefs them. You can change it in Settings.": "Notamo pone las obras de los aeropuertos en el escenario. Con esto, el ATC lee los cierres en los NOTAM de tu plan de SimBrief, te los hace rodear y no asigna puestos cerrados, y el copiloto los resume. Puedes cambiarlo en Ajustes.",
+  "Yes, I use Notamo": "Sí, uso Notamo"
 }

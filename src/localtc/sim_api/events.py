@@ -306,6 +306,8 @@ class NoticesReport(Event, tag="notices_report"):
     notices: tuple[NoticeItem, ...] = ()
     source: str = ""
     count: int = 0  # all the NOTAMs in force there (most are nothing ATC works to: a crane, a stand)
+    stands: tuple[str, ...] = ()  # closed stands, as the NOTAM names them ("401", "E1")
+    partial: tuple[str, ...] = ()  # taxiways closed only in part, where the ends aren't known: for the briefing
 
 
 class OpsSnapshot(Event, tag="ops_snapshot"):

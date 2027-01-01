@@ -177,6 +177,7 @@ from localtc.sim_api import (
 P = FlightPhase
 # "Cancel the emergency", "cancelling mayday", "no longer an emergency", "negative, cancel distress": over.
 # ("Cancel mayday" as speech-to-text writes it: "council mayday", "kanchal mayday", "mayday cancel".)
+PUSH_AS_PAN = re.compile(r"\bpan[ -]?pan\b(?=[\s,.-]*(?:push|tail))", re.I)
 CANCEL_EMERGENCY = re.compile(r"\b(?:cancel(?:l?ing|led)?|cancer|can ?sel|council|counsel|kanchal|disregard)\b[\w ,.]{0,15}?"
                               r"\bmay[ -]?day\b|\bmay[ -]?day\b[\w ,.]{0,15}?\bcancel"
                               r"|\b(?:cancel(?:l?ing|led)?|no longer|negative|(?:there is|there's) no|not an?)\b[\w ,.]{0,25}?"
@@ -216,7 +217,9 @@ ONLINE_QUIET = (AtcTransmission, RadioChatter, AtcThinking, ReadbackEvaluated)
 ONLINE_RELEASED_S = 1200.0  # an online airspace that let the flight go isn't proposed again for this long
 UNICOM_MHZ = 122.8  # the only way off an online network's controller who still has the flight: unicom
 ONLINE_COM2_S = 10.0  # transmitting on COM2 with COM1 still on the network's controller: off them only after this
-ONLINE_WRONG_AGAIN_S = 45.0  # on a wrong frequency with the network's controller still working the flight: said again
+# Off the network controller's frequency with them still working the flight: asked once. Still on one of LocalTC's
+# frequencies this long after, the pilot means it: LocalTC takes the flight over.
+ONLINE_WRONG_ACCEPT_S = 20.0
 ONLINE_GO_AROUND_S = 900.0  # gone around on the network's tower or approach: theirs to sequence again, this long at most
 # The calls to LocalTC's real flights (``traffic_call``), and the controller who makes each.
 TRAFFIC_CALLS = {"clearance": "clearance", "pushback": "ground", "taxi_out": "ground", "taxi_in": "ground", "cross": "ground",
@@ -863,6 +866,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         self._taxiways_named: set[str] = set()  # airports whose unnamed taxiways were named from the real ones
         self._taxi_in_route: tuple[str, ...] | None = None  # the route to the gate ground gave, said again if asked
         self._gates_taken: set[int] = set()  # gates the pilot said (or the traffic showed) are taken: not given again
+        self._notam: dict[str, NoticesReport] = {}  # each airport's closures by its real NOTAMs (``notamo``)
         self._atis_told: set[tuple[str | None, str]] = set()  # (airport, letter) ATC has told the pilot is current
         self._requested: set[str] = set()
         self._scheduled: list[_Scheduled] = []
@@ -1107,6 +1111,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         # Off the network's frequency (a mistuned COM1) with their controller still working the flight: still theirs,
         # LocalTC quiet, the pilot told the right frequency. Only unicom (122.8), or their leaving, ends it.
         self.online_wrong: OnlineController | None = None
+        self._online_wrong_on: tuple[float, float] | None = None  # (the frequency they went to, since when)
         self._online_com2_t: float | None = None  # transmitting on COM2 since then, COM1 still on theirs
         self._online_go_around_t: float | None = None  # gone around with the network's tower or approach on COM1
         self._online_told: dict[str, float] = {}  # a controller's frequency: when the pilot was told of it
@@ -1433,6 +1438,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             self._ops_changed = True
         elif isinstance(event, NoticesReport):
             # The airport's real NOTAMs: what the ATIS announces and ATC works to there, from the next ATIS on.
+            self._notam[event.icao] = event
             self.atis.real[event.icao] = tuple(Notice(n.kind, n.subject, real=n.id or "NOTAM", detail=n.detail)
                                                 for n in event.notices)
         elif isinstance(event, DeparturesData):
@@ -1829,9 +1835,46 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         info = self.current_atis(geo.airport.icao)
         closed = info.operations.closed_taxiways if info is not None and info.operations is not None else frozenset()
         pieces = self.closed_pieces(geo)
+        if (notam := self._notam.get(geo.airport.icao)) is not None:
+            # The NOTAMs' own closures, whether or not an ATIS has announced them yet.
+            closed |= {n.subject for n in notam.notices if n.kind == "taxiway_closed" and "/" not in n.detail}
+            pieces |= closures.closed_paths(geo, tuple((n.subject, *n.detail.split("/", 1)) for n in notam.notices
+                                                       if n.kind == "taxiway_closed" and "/" in n.detail))
         # The aircraft's size: taxiways too narrow for its wings are kept off its routes where there's another way.
         span = aircraft_size.wingspan_m(self.state.flight.aircraft_type or self._aircraft_title)
         return TaxiGraph(geo, closed=closed, wingspan_m=span, closed_paths=pieces)
+
+    def _closed_stands(self, geo: AirportGeometry) -> set[int]:
+        """The stands the NOTAMs close there, by their number or name ("401", "E1")."""
+        report = self._notam.get(geo.airport.icao)
+        if report is None or not report.stands:
+            return set()
+        shut = {s.upper().lstrip("0") for s in report.stands}
+        return {g.index for g in stands.gates(geo, self._real_gates(geo.icao))
+                if g.label.upper().replace(" ", "").lstrip("0") in shut}
+
+    def notam_brief(self, icao: str | None) -> str:
+        """What the NOTAMs close at ``icao``, for the copilot's briefing; "": nothing (or no NOTAMs)."""
+        report = self._notam.get((icao or "").upper())
+        if report is None:
+            return ""
+
+        def listed(one: str, names: list[str]) -> str:
+            names = sorted(set(names), key=lambda n: (n.rstrip("0123456789AB"), int("".join(filter(str.isdigit, n)) or 0), n))
+            shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+            return f"{one}{'s' if len(names) > 1 else ''} {shown}"
+
+        parts = []
+        if runways := [n.subject for n in report.notices if n.kind == "runway_closed"]:
+            parts.append(listed("runway", runways) + " closed")
+        whole = [n.subject for n in report.notices if n.kind == "taxiway_closed" and "/" not in n.detail]
+        if whole:
+            parts.append(listed("taxiway", whole) + " closed")
+        if part := [*(n.subject for n in report.notices if n.kind == "taxiway_closed" and "/" in n.detail), *report.partial]:
+            parts.append("part of " + listed("taxiway", part) + " closed")
+        if report.stands:
+            parts.append(listed("stand", list(report.stands)) + " closed")
+        return ", ".join(parts)
 
     def closed_taxiways(self, icao: str) -> tuple[frozenset[str], frozenset[int]]:
         """An airport's closed taxiways: (the ones closed along their length, the taxi paths closed between two
@@ -2567,13 +2610,16 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             self._online_com2_t = None
         if tuned is None and not self._localtc_frequency(own.tx_mhz):
             tuned = online_atc.far_centre(self.online, own, self._flight_path())
+        if tuned is not None and own.on_ground and tuned.kind in ("CTR", "FSS") \
+                and online_atc.sector_covers(tuned, own) is False:
+            tuned = None  # a centre whose sectors don't have this airport: LocalTC's, on whatever frequency
         self.online_tuned = tuned
         phase = self.state.phase or P.PARKED.value
         self.online_best = best = online_atc.best(self.online, own, phase)
         needed = online_atc.need(phase, own)
         wrong = self.online_wrong
         if tuned is not None:
-            self.online_wrong = None
+            self.online_wrong = self._online_wrong_on = None
         if was is None and tuned is not None and wrong is None:
             self._online_quiet()
             logging.getLogger(__name__).info("ATC: with %s %s, LocalTC quiet", net, tuned.callsign)
@@ -2584,12 +2630,16 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
                 if was is not None:
                     logging.getLogger(__name__).info("ATC: off %s %s on %.3f, still theirs", net, left.callsign,
                                                      own.tx_mhz)
-                if self._online_tell(f"wrong:{right.callsign}:{own.tx_mhz:.3f}", own.t, ONLINE_WRONG_AGAIN_S):
-                    out.append(self._alert(own.t, "online_wrong", f"{own.tx_mhz:.3f} isn't {net}'s {right.callsign}: "
-                                                                  f"set {online_atc.frequency_text(right.frequency_mhz)}"
-                                                                  f" on COM1 (122.8 to leave {net})"))
-                return out
-            self.online_wrong = None
+                on = self._online_wrong_on
+                if on is None or not online_atc.same_mhz(on[0], own.tx_mhz):
+                    self._online_wrong_on = (own.tx_mhz, own.t)
+                    out.append(self._alert(own.t, "online_wrong", f"{own.tx_mhz:.3f} isn't {net}'s {right.callsign} "
+                                                                  f"({online_atc.frequency_text(right.frequency_mhz)}):"
+                                                                  f" are you sure? Stay on it and LocalTC takes over"))
+                    return out
+                if own.t - on[1] < ONLINE_WRONG_ACCEPT_S or not self._localtc_frequency(own.tx_mhz):
+                    return out  # (a frequency that's nobody's: a mistuned radio, asked once and left)
+            self.online_wrong = self._online_wrong_on = None
             out += self._online_back(own, left, net)
         # Out of a releasing controller's airspace now: theirs to propose again if the flight comes back in.
         # A route along a border clips the airspace that let the flight go again a few minutes later (the tip of
@@ -2845,7 +2895,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         self.cfg.online_network = network if network in online_atc.NETWORKS else ""
         was = was or self.online_wrong
         self.online, self.online_best, self.online_tuned, self.online_gap = (), None, None, None
-        self.online_wrong, self._online_go_around_t = None, None
+        self.online_wrong, self._online_wrong_on, self._online_go_around_t = None, None, None
         self._online_told.clear()
         logging.getLogger(__name__).info("ATC: online network now %s", self.cfg.online_network or "none")
         own = self.state.aircraft
@@ -5843,12 +5893,22 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if pending is not None and "altitude" in pending.expected and ev.source != "copilot" \
                 and MISHEARD_MAINTAIN.match(ev.text) and not DISTRESS.search(ev.text):
             ev = msgspec.structs.replace(ev, text=MISHEARD_MAINTAIN.sub("Maintain", ev.text))
+        if (push := st.issued.get("ground.pushback")) is not None and t - push.t < 180 and PUSH_AS_PAN.search(ev.text):
+            # "Push back, tail right" heard as "Pan-pan, pushback, tail right": the readback, not a distress call.
+            ev = msgspec.structs.replace(ev, text=PUSH_AS_PAN.sub("", ev.text).strip(" ,.-"))
         if 0 < len(MAYDAY.findall(ev.text)) < MAYDAY_SAID and not CANCEL_EMERGENCY.search(ev.text):
             ev = msgspec.structs.replace(ev, text=MAYDAY.sub("", ev.text).strip())  # not a distress call: not heard as one
         if facility is None:
             st.exchanges.append(Exchange(t, "pilot", None, ev.text, None))
             where = f"{mhz:.3f}" if mhz is not None else "an unknown frequency"
             return [self._alert(t, "no_atc_on_frequency", f"no LocalTC controller on {where}; transmission not answered")]
+        if "emergency" in st.flags and CANCEL_EMERGENCY.search(ev.text):
+            # Before anything else takes it: with "say intentions" waiting, "negative, cancel emergency" was its
+            # readback ("roger"), and no climb was given for the rest of the flight.
+            st.exchanges.append(Exchange(t, "pilot", facility.controller, ev.text, None))
+            if pending is not None and "emergency" in pending.instruction_id:
+                st.pending = None
+            return self._cancel_emergency(ev.text, facility, t)
         just_left = self._last_handoff is not None and self._last_handoff[1] == facility \
             and own is not None and own.t - self._last_handoff[0] <= LEFT_BEHIND_S
         if facility not in self.facilities and facility.controller in ("center", "departure", "approach") \
@@ -10124,7 +10184,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if requested is not None or area is not None or taken_said:
             self._ramp_name = ""
         if to_ramp is not None and geo is not None:
-            gate = stands.on_ramp(geo, to_ramp, traffic=self._others(), real=self._real_gates(geo.icao), exclude=self._gates_taken,
+            gate = stands.on_ramp(geo, to_ramp, traffic=self._others(), real=self._real_gates(geo.icao), exclude=self._gates_taken | self._closed_stands(geo),
                                   span=aircraft_size.wingspan_m(self.state.flight.aircraft_type or self._aircraft_title) or 0.0)
             if gate is not None:
                 self._ramp_name = to_ramp.name
@@ -10133,13 +10193,16 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if requested is not None and geo is not None:
             gate = stands.named(geo, requested, self._real_gates(geo.icao))
             if gate is None and (near := stands.nearest_named(geo, requested, self._real_gates(geo.icao),
-                                                              self._gates_taken, self._others())) is not None:
+                                                              self._gates_taken | self._closed_stands(geo), self._others())) is not None:
                 # Not one the scenery has (Las Vegas has E8 and E10, no E9): the nearest of that letter, and said so,
                 # not D52 across the airport without a word.
                 if near.label.upper().replace(" ", "")[:-1] != requested:  # ("N60", and N60R is it)
                     busy_note = Phrase(f"{requested} isn't available", f"{speech.gate_spoken(requested)} isn't available") \
                         if hasattr(speech, "gate_spoken") else Phrase(f"{requested} isn't available", f"{requested} isn't available")
                 gate = near
+            elif gate is not None and gate.index in self._closed_stands(geo):
+                busy_note = Phrase(f"{gate.display} is closed", f"{gate.display} is closed")
+                gate, taxiways = None, None
             elif gate is not None and (gate.index in self._gates_taken or stands.occupied(gate, geo, self._others())):
                 busy_note = Phrase(f"{gate.display} is occupied", f"{gate.display} is occupied")
                 self._gates_taken.add(gate.index)
@@ -10156,6 +10219,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
             # one ATC picks.
             given = None
             if geo is not None and a.gate_index is not None and requested is None and a.gate_index not in self._gates_taken \
+                    and a.gate_index not in self._closed_stands(geo) \
                     and not (area is not None and self._gate_outside(geo, a.gate_index, area)):
                 given = next((g for g in stands.gates(geo, self._real_gates(geo.icao)) if g.index == a.gate_index), None)
                 if given is not None and stands.occupied(given, geo, self._others()):
@@ -10261,7 +10325,7 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         return stands.assign(geo, airline=callsign.is_airline, cargo=callsign.ident[:3] in airlines.CARGO,
                              aircraft_type=flight.aircraft_type or "",
                              traffic=self._traffic.values(), seed=f"{callsign.ident}{self.cfg.seed}",
-                             exclude=self._gates_taken | self.planned_stands(geo.icao),
+                             exclude=self._gates_taken | self._closed_stands(geo) | self.planned_stands(geo.icao),
                              near=(near.spot.lat, near.spot.lon) if near is not None else None,
                              real=self._real_gates(geo.icao), operator=callsign.ident[:3] if callsign.is_airline else "",
                              international=real_gates.is_international(flight.origin, flight.destination), area=area)
@@ -10918,8 +10982,8 @@ class AtcEngine(VfrMixin, DiversionMixin, ConditionsMixin, HoldsMixin, RoutingMi
         if tuned.station not in self._checked_in:
             return None  # not heard from yet: Miami Departure gave a climb the second the pilot tuned in, unannounced
         if tuned.controller == "departure":
-            if "descend" in st.flags or "emergency" in st.flags or own.vs_fpm < 300:
-                return None  # only a flight on its way up gets the next step
+            if "descend" in st.flags or "emergency" in st.flags or own.vs_fpm < -300:
+                return None  # a flight on its way up, or level at what was given, gets the next step
             if own.alt_agl_ft >= DEPARTURE_ENDS_FT - 3000:
                 return None  # nearly out of departure's airspace: the centre gives the next one
             if own.alt_indicated_ft < assigned - DEPARTURE_REACHING_FT or self.state.pending is not None:

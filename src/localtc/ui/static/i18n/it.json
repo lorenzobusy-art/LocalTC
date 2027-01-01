@@ -1860,5 +1860,10 @@
   "Profile name": "Nome del profilo",
   "Save as profile": "Salva come profilo",
   "The links below kept under a name, such as your aircraft's: click a profile to put them back.": "I link qui sotto salvati con un nome, per esempio il tuo aereo: clicca un profilo per richiamarli.",
-  "ATC talks to other traffic on VATSIM or IVAO: with a network chosen, LocalTC's ATC also gives instructions to the other flights and you hear them answer. Off, it speaks only to you, which is lighter on the PC. Applies at once": "L'ATC parla agli altri traffici su VATSIM o IVAO: con una rete scelta, l'ATC di LocalTC dà istruzioni anche agli altri voli e li senti rispondere. Se disattivato parla solo a te, ed è più leggero per il PC. Ha effetto subito"
+  "ATC talks to other traffic on VATSIM or IVAO: with a network chosen, LocalTC's ATC also gives instructions to the other flights and you hear them answer. Off, it speaks only to you, which is lighter on the PC. Applies at once": "L'ATC parla agli altri traffici su VATSIM o IVAO: con una rete scelta, l'ATC di LocalTC dà istruzioni anche agli altri voli e li senti rispondere. Se disattivato parla solo a te, ed è più leggero per il PC. Ha effetto subito",
+  "Do you fly with Notamo?": "Voli con Notamo?",
+  "I fly with Notamo: ATC keeps off the taxiways, stands and runways the NOTAMs close, and the copilot briefs them. From the next flight": "Volo con Notamo: l'ATC evita le taxiway, i parcheggi e le piste chiusi dai NOTAM, e il copilota li riassume. Dal prossimo volo",
+  "No, I don't": "No, non lo uso",
+  "Notamo puts the airports' works into the scenery. With this on, ATC reads the closures in your SimBrief plan's NOTAMs, taxis you around them and gives no closed stand, and the copilot briefs them. You can change it in Settings.": "Notamo mette nello scenario i cantieri degli aeroporti. Con questa funzione l'ATC legge le chiusure nei NOTAM del piano SimBrief, ti fa rullare evitandole e non ti assegna parcheggi chiusi, e il copilota le riassume. Puoi cambiarlo nelle Impostazioni.",
+  "Yes, I use Notamo": "Sì, uso Notamo"
 }

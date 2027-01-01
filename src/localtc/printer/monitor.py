@@ -14,6 +14,7 @@ Pure logic: ``check`` takes what was fetched and the time, and says what to prin
 it on its own schedule and prints.
 """
 
+import re
 from dataclasses import dataclass, field
 
 from localtc.printer.network import FIR_POSITIONS, callsign_firs, position, scope_map, scope_of
@@ -122,7 +123,7 @@ class Monitor:
         changes.added = {(n, c) for n, c in new - self.last if not self._gated(c, now)}
         changes.removed = {(n, c) for n, c in self.last - new if not self._gated(c, now)}
         for icao, entry in weather.items():
-            if _same_report(self.last_weather.get(icao), entry):
+            if not worth_printing(self.last_weather.get(icao), entry):
                 continue
             self.last_weather[icao] = entry
             changes.weather.append((icao, entry[0], entry[1]))
@@ -141,5 +142,57 @@ def _report_key(entry: tuple[str, str] | None) -> str:
     return words
 
 
-def _same_report(seen: tuple[str, str] | None, entry: tuple[str, str]) -> bool:
-    return seen is not None and _report_key(seen) == _report_key(entry)
+_LETTERS = "ALFA ALPHA BRAVO CHARLIE DELTA ECHO FOXTROT GOLF HOTEL INDIA JULIETT JULIET KILO LIMA MIKE NOVEMBER " \
+           "OSCAR PAPA QUEBEC ROMEO SIERRA TANGO UNIFORM VICTOR WHISKEY XRAY X-RAY YANKEE ZULU"
+_ATIS_LETTER = re.compile(rf"\b(?:ATIS|INFORMATION|INFO)\s+(?:INFORMATION\s+|INFO\s+)?([A-Z]|{'|'.join(_LETTERS.split())})\b")
+_WIND = re.compile(r"\b(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?(KT|MPS)\b")
+_PHENOMENA = re.compile(r"(?<!\S)(?:[-+]|VC)?(?:TS|SH|FZ|BL|DR|MI|BC|PR)?(?:DZ|RA|SN|SG|PL|GR|GS|FG|SQ|FC|SS|DS)+(?!\S)"
+                        r"|(?<!\S)(?:[-+]|VC)?TS(?!\S)")
+_CEILINGS_FT = (200, 500, 1000, 1500, 3000)
+_VISIBILITY_M = (800, 1500, 3000, 5000, 8000)
+WIND_KT, WIND_DEG, QNH_HPA = 10, 60, 3.0
+
+
+def _metar_facts(text: str) -> dict:
+    """What of a METAR matters to a crew: wind, visibility, weather, ceiling, storm clouds, QNH."""
+    words = " " + " ".join(text.split()).upper().split(" RMK ")[0].split(" TEMPO ")[0].split(" BECMG ")[0] + " "
+    wind = _WIND.search(words)
+    vis = re.search(r"\s(\d{4})(?:NDV)?\s", words[words.find("KT"):] if "KT" in words else words)
+    ceilings = [int(h) * 100 for h in re.findall(r"\b(?:BKN|OVC|VV)(\d{3})", words)]
+    qnh = re.search(r"\bQ(\d{4})\b", words)
+    inches = re.search(r"\bA(\d{4})\b", words)
+    ceiling = min(ceilings, default=99999)
+    metres = int(vis.group(1)) if vis else 9999
+    return {"from": None if wind is None or wind.group(1) == "VRB" else int(wind.group(1)),
+            "speed": int(wind.group(2)) if wind else 0, "gust": int(wind.group(3) or 0) if wind else 0,
+            "visibility": sum(metres >= v for v in _VISIBILITY_M), "ceiling": sum(ceiling >= c for c in _CEILINGS_FT),
+            "weather": set(_PHENOMENA.findall(words)), "storm": bool(re.search(r"\d{3}(?:CB|TCU)\b", words)),
+            "qnh": float(qnh.group(1)) if qnh else int(inches.group(1)) * 0.338639 if inches else None}
+
+
+def worth_printing(seen: tuple[str, str] | None, entry: tuple[str, str]) -> bool:
+    """A report another receipt is worth: a new ATIS letter, or weather that changed in what matters. A METAR every half
+    hour with the same weather, or the same one fetched again, is not ("two in a minute")."""
+    if seen is None:
+        return True
+    if _report_key(seen) == _report_key(entry):
+        return False
+    atis, was_atis = entry[0].startswith("ATIS"), seen[0].startswith("ATIS")
+    if atis != was_atis:
+        return atis  # a controller's ATIS now: theirs; gone again, its METAR says nothing new
+    if atis:
+        old, new = (_ATIS_LETTER.findall(e[1].upper()) for e in (seen, entry))
+        if old and new:
+            return old[-1][0] != new[-1][0]
+        return True
+    if entry[1].lstrip().upper().startswith("SPECI"):
+        return True
+    a, b = _metar_facts(seen[1]), _metar_facts(entry[1])
+    if any(a[k] != b[k] for k in ("visibility", "ceiling", "weather", "storm")):
+        return True
+    if abs(a["speed"] - b["speed"]) >= WIND_KT or abs(a["gust"] - b["gust"]) >= WIND_KT:
+        return True
+    if a["from"] is not None and b["from"] is not None and max(a["speed"], b["speed"]) >= WIND_KT \
+            and abs((a["from"] - b["from"] + 180) % 360 - 180) >= WIND_DEG:
+        return True
+    return a["qnh"] is not None and b["qnh"] is not None and abs(a["qnh"] - b["qnh"]) >= QNH_HPA

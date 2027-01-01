@@ -280,6 +280,20 @@ a new minor version adds features, a patch fixes them.
 
 ### Fixed
 
+- **With Notamo** (asked once, and in Settings): the runways, taxiways and stands your SimBrief plan's NOTAMs close
+  are closed to ATC too, taxis go round them and no closed stand is given, and the copilot briefs them at the start
+  and before the descent.
+- **No climb after a misheard "Pan-pan"**: "push back" heard as "Pan-pan" isn't an emergency, and "negative, cancel
+  emergency" cancels one whatever ATC was waiting for (it stayed on, and no climb was given for the whole flight).
+- **A departure level at the altitude given** gets the next climb without asking.
+- **A VATSIM centre that doesn't work your airport** is no longer proposed on the ground, and doesn't silence
+  LocalTC's tower there.
+- **On another frequency than the network controller's**, asked once whether you're sure; stay on one of LocalTC's
+  and it takes over (it was repeated every 45 seconds).
+- **The copilot on the radios** puts each new frequency in active, whatever the ATC tab's Active / Standby says.
+- **The same weather printed twice**: a receipt only for a new ATIS letter or weather that changed in what matters.
+- **The copilot stopped watching on the taxi** (an error at every position report, since the last build).
+- **The arrival briefing** says the minimums you gave, or that the one it says is the standard one.
 - **Centre frequencies were made up** where the sim has none: they now come from the radar sectors of the
   [VATGlasses data project](https://github.com/vatglasses-project/vatglasses-data) (CC BY-NC-SA 4.0), downloaded
   to your PC, with any network or none. Where it has no frequency (some US and Japanese centres), as before.

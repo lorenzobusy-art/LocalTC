@@ -153,6 +153,7 @@ function setState(st) {
     if (st.language_asked === false && !S.languageAsked) { S.languageAsked = true; Popups.want("language"); }
     if (st.welcome && !S.welcomed) { S.welcomed = true; Popups.want("welcome"); }
     if (st.whats_new && !S.whatsNew) { S.whatsNew = true; Popups.want("whatsnew"); }
+    if (st.notamo_ask && !S.notamoAsked) { S.notamoAsked = true; Popups.want("notamo"); }
     if (st.account_prompt && !S.accountAsked) { S.accountAsked = true; Popups.want("account"); }
     if (st.model_move && !S.modelAsked) { S.modelAsked = true; Popups.want("model"); }
     if (st.voice_update && !S.voicesAsked) { S.voicesAsked = true; Popups.want("voices"); }
@@ -1138,7 +1139,7 @@ const Popups = {
   // The order they come in when more than one is due: the setup (a new install), the language (once), the welcome
   // notes (once), what's new (after an update), the new language model (once), new voices (until they're in), the
   // account (after the third flight).
-  ORDER: ["setup", "language", "welcome", "whatsnew", "model", "voices", "update", "account"],
+  ORDER: ["setup", "language", "welcome", "whatsnew", "notamo", "model", "voices", "update", "account"],
   wanted: new Set(),
   want(id) {
     // A popped-out view or the sim's panel ("?view="): the main window asks them, once (a second copy of the welcome,
@@ -1164,6 +1165,7 @@ const Popups = {
         $("#wn-notes").innerHTML = notesHtml(S.state.whats_new.notes);
         $("#dlg-whatsnew").showModal();
       },
+      notamo: () => (S.state?.notamo_ask ? $("#dlg-notamo").showModal() : this.next()),
       update: () => (UpdatePopup.due() ? UpdatePopup.open() : this.next()),
       model: () => (S.state?.model_move ? ModelMove.open(S.state.model_move) : this.next()),
       voices: () => (S.state?.voice_update ? VoiceUpdate.open(S.state.voice_update) : this.next()),
@@ -1171,6 +1173,16 @@ const Popups = {
     })[id]();
   },
 };
+
+/* ---------- Notamo: asked once whether the pilot flies with it ([atc] notamo) ---------- */
+
+// Answered, never asked again; closed without an answer, asked again the next time LocalTC starts.
+$("#dlg-notamo")?.addEventListener("close", () => {
+  const choice = $("#dlg-notamo").returnValue;
+  if (!["yes", "no"].includes(choice)) return;
+  if (S.state) S.state.notamo_ask = false;
+  api("settings", { settings: { ui: { notamo_asked: true }, atc: { notamo: choice === "yes" } } }).catch(fail);
+});
 
 /* ---------- The new language model: Qwen3 1.7B for Llama 3.2 3B, asked once (controller.api_model_move) ---------- */
 
@@ -2707,6 +2719,7 @@ const Settings = {
         <label class="check-row"><input type="checkbox" id="s-strict" ${st.atc.strict_callsign ? "checked" : ""}> Readbacks must include the callsign</label>
         <label class="check-row"><input type="checkbox" id="s-fpln-rwy" ${st.atc.enforce_fpln_runways ? "checked" : ""}> Enforce FPLN runway assignments: ATC gives the flight plan's departure and arrival runways. Off: the runways in use, from the ATIS</label>
         <label class="check-row"><input type="checkbox" id="s-real-gates" ${st.atc.real_gates !== false ? "checked" : ""}> Real gate names: gates as the airport numbers them (E9, not the scenery's 88), and international flights to international gates. Downloaded from OpenStreetMap and kept; off: the scenery's names</label>
+        <label class="check-row"><input type="checkbox" id="s-notamo" ${st.atc.notamo ? "checked" : ""}> I fly with Notamo: ATC keeps off the taxiways, stands and runways the NOTAMs close, and the copilot briefs them. From the next flight</label>
         <div class="row"><label>ATIS source<select id="s-atis-source">${[
             ["hybrid", "Real world: the airport's real ATIS, else LocalTC's from its real METAR, the simulator's only where there's neither (recommended)"],
             ["sim", "Simulator only: LocalTC's ATIS from the sim's weather, nothing downloaded"],
@@ -2974,6 +2987,7 @@ const Settings = {
     on("#s-strict", "change", (e) => this.save("atc", "strict_callsign", e.target.checked));
     on("#s-fpln-rwy", "change", (e) => this.save("atc", "enforce_fpln_runways", e.target.checked));
     on("#s-real-gates", "change", (e) => this.save("atc", "real_gates", e.target.checked));
+    on("#s-notamo", "change", (e) => this.save("atc", "notamo", e.target.checked));
     on("#s-own-radio", "change", async (e) => {
       if (await this.save("atc", "own_radio", e.target.checked)) S.state.online = { ...(S.state.online || {}), own_radio: e.target.checked };
     });

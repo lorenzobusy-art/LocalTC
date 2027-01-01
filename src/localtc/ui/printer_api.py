@@ -20,7 +20,7 @@ from localtc.printer import network as net
 from localtc.printer import notams as notams_mod
 from localtc.printer import ofp as ofp_mod
 from localtc.printer.escpos import FEED_NORMAL, FEED_RECESSED, ReceiptBuilder
-from localtc.printer.monitor import MIN_INTERVAL_MIN, Monitor, Windows
+from localtc.printer.monitor import MIN_INTERVAL_MIN, Monitor, Windows, worth_printing
 from localtc.ui.server import HttpError
 
 log = logging.getLogger(__name__)
@@ -461,6 +461,10 @@ class PrinterRoutes:
         entry = weather.get(dest)
         if entry is None:
             self._note(f"arrival weather: nothing found for {dest}")
+            return
+        seen = self.monitor.last_weather.get(dest) if self.monitor is not None else None
+        if not worth_printing(seen, (entry["source"], entry["text"])):
+            self._note(f"descent: {dest} {entry['source']} unchanged since the last receipt, not printed again")
             return
         self._note(f"descent: {dest} {entry['source']}")
         if self.monitor is not None:

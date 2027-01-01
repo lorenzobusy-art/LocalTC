@@ -838,6 +838,11 @@ async def run_session(
                     atc_service.atis_source = network_atis.get
                     engine.real_weather_coming = True
                 atc_service.pirep_source = PirepStore().get  # the ride reports ATC gives (atc_core/rides.py)
+            if session.source_kind == "live" and cfg.atc.notamo:
+                from localtc.notamo import Notamo
+
+                # Flying with Notamo: the closures in the OFP's NOTAMs (SimBrief's, kept on disk) are ATC's too.
+                atc_service.notam_source = Notamo(data_dir() / "simbrief_ofp.json").get
             if session.source_kind == "live" and engine.cfg.online_network:
                 from localtc.online import OnlineStore
 

@@ -625,6 +625,18 @@
   </form>
 </dialog>
 
+<!-- Notamo: asked once whether the pilot flies with it (app.js) -->
+<dialog id="dlg-notamo" class="dialog" aria-labelledby="nt-title">
+  <form method="dialog" class="dlg">
+    <div class="dlghead"><h2 id="nt-title">Do you fly with Notamo?</h2><button class="iconbtn" value="later" formnovalidate title="Close">&#10005;</button></div>
+    <div class="help">
+      <p>Notamo puts the airports' works into the scenery. With this on, ATC reads the closures in your SimBrief plan's NOTAMs, taxis you around them and gives no closed stand, and the copilot briefs them. You can change it in Settings.</p>
+      <div class="row welcome-go"><button class="btn primary" value="yes">Yes, I use Notamo</button>
+        <button class="btn" value="no">No, I don't</button></div>
+    </div>
+  </form>
+</dialog>
+
 <!-- Live Flights: what sharing on the public map means, before anything is shared (app.js Settings.liveShare) -->
 <dialog id="dlg-live-share" class="dialog" aria-labelledby="ls-title">
   <form method="dialog" class="dlg">

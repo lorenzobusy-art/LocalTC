@@ -419,11 +419,11 @@ class Monitor(WatchMixin):
         elif isinstance(ev, AtcAlert) and ev.kind == "online_wrong" and self.engine is not None and (
                 (right := getattr(self.engine, "online_best", None) or getattr(self.engine, "online_wrong", None))
                 is not None):
-            # Off the network's frequency with their controller still working the flight (a mistuned COM1): still
-            # theirs, the right frequency. Only unicom leaves the network.
-            self._call(f"online_wrong:{right.callsign}", SAFETY, t, f"Wrong frequency, {right.callsign} is on "
-                                                                   f"{speech.frequency_display(right.frequency_mhz)}.",
-                       again_s=45.0)
+            # Off the network's frequency with their controller still working the flight: asked once. Staying there
+            # is the pilot's choice (LocalTC takes over).
+            self._call(f"online_wrong:{right.callsign}", SAFETY, t,
+                       f"{right.callsign} is on {speech.frequency_display(right.frequency_mhz)}. Sure about this "
+                       f"frequency?", again_s=45.0)
         elif isinstance(ev, AtcAlert) and ev.kind == "online_back":
             # Off the network's frequency (their "contact unicom" too): LocalTC's controller for where we are, once.
             network = getattr(self.engine.cfg, "online_network", "") if self.engine is not None else ""
@@ -922,6 +922,8 @@ class Monitor(WatchMixin):
                     lines.append("No SimBrief plan loaded, so I'm going by the sim.")
                 if not self.c.profile.hands and self.hands_setting:
                     lines.append("I can't reach this aircraft's switches from here, so they're yours; I'll call.")
+                if closed := self._notams(f.origin):
+                    lines.append(f"NOTAMs here: {closed}.")
                 self._call("greeting", ROUTINE, t, " ".join(lines))
             # (Not the altimeter to the ATIS by itself at the gate: the pilot's, until ATC gives one (``_on_atc``).)
             info = self._atis(f.origin)
@@ -1251,7 +1253,7 @@ class Monitor(WatchMixin):
             crossing = st.issued.get("ground.cross_runway")
             if crossing is not None and str(crossing.slots.get("runway", "")) in idents and t - crossing.t < 600:
                 ok = True
-            if idents & set(getattr(engine, "_crossed", ())):
+            if idents & set(getattr(self.engine, "_crossed", ())):
                 ok = True  # cleared across in the taxi clearance itself ("... cross runway 01")
             if not ok:
                 # By the end the flight is using: lining up for 23R was "hold short, runway 05L".
@@ -2147,6 +2149,8 @@ class Monitor(WatchMixin):
                     text += f" Flaps {perf.takeoff_flaps.replace('+F', ' plus F')}."
                 if info is not None:
                     text += f" Wind {speech.wind_display(info.weather.wind)}."
+                if closed := self._notams(f.origin):
+                    text += f" NOTAMs: {closed}."
                 text += (" Anything before V1, we stop. After V1 we continue, fly the departure, and talk about "
                          f"coming back to {f.origin}." if perf.v1 else
                          f" A problem on the roll, we stop; after rotation we fly the departure and come back to {f.origin}.")
@@ -2163,14 +2167,24 @@ class Monitor(WatchMixin):
                 approach = a.approach or (f"{info.approach} runway {info.runway}" if info is not None and info.approach else None)
                 if approach:
                     text += f" Expecting the {approach.replace('RWY', 'runway')}."
-                if (dh := _minimums(approach)):
-                    text += f" Minimums {dh} feet."
+                if (usual := _minimums(approach)):
+                    # The captain's ("minimums 280", off the chart) over the approach type's usual one, which is all
+                    # that's known without the chart, and said as that.
+                    text += f" Minimums {self.minimums_ft} feet." if self.minimums_ft is not None \
+                        else f" Minimums {usual} feet, the standard: give me the chart's if it differs."
                 if perf.vref:
                     text += f" Vref {perf.vref}" + (f", flaps {perf.landing_flaps}." if perf.landing_flaps else ".")
                 text += " Missed approach as published."
+                if closed := self._notams(f.destination):
+                    text += f" NOTAMs at {f.destination}: {closed}."
                 if a.gate:
                     text += f" Then {a.gate}."
         self._call(f"brief:{which}:{t:.0f}", ROUTINE, t, text)
+
+    def _notams(self, icao: str | None) -> str:
+        """What the NOTAMs close at ``icao`` (with Notamo), "": nothing to say."""
+        brief = getattr(self.engine, "notam_brief", None)
+        return brief(icao) if brief is not None else ""
 
     def status(self, t: float) -> None:
         own = self.c.own

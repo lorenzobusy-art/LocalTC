@@ -76,6 +76,7 @@ class AtcService:
         self._atis_from: dict[str, set[str]] = {}  # icao: where the ATIS last published for it was from
         self.atis_source: Callable[[str], list | None] | None = None  # the real ATIS (the app's ``AtisStore.get``)
         self.pirep_source: Callable[[str], Any] | None = None  # pilot reports around an airport (``PirepStore.get``)
+        self.notam_source: Callable[[str], Any] | None = None  # the OFP's NOTAMs' closures (``notamo.Notamo.get``)
         # The online network's controllers (``localtc.online.OnlineStore.get``: (list or None, error)), or None: no network.
         self.online_source: Callable[[], tuple] | None = None
         self.online_network = engine.cfg.online_network  # the network its lists are for (changed in flight: set_online)
@@ -163,8 +164,9 @@ class AtcService:
                     # The radio the pilot transmits on: switched to COM2, the copilot set COM1 (which nobody was
                     # listening to) and told the captain at every handoff that the frequency "didn't change".
                     # (Working the whole radio it has to be on the frequency to call on it.)
-                    standby = self.copilot.mode != "full" and self.tune_prefs()[1] == "standby"
-                    await self._set_frequency(action.hz, standby)
+                    # Active, whatever the ATC tab's Active / Standby says (that's its next-frequency button's): with
+                    # the radios handed over, a frequency left in standby is one nobody changed to.
+                    await self._set_frequency(action.hz, False)
             elif action.kind == "aside":
                 self.bus.publish(CrewSpeech(t=action.t, text=action.text, kind="callout"))
             elif action.kind == "note":
@@ -242,8 +244,28 @@ class AtcService:
         own, geo = self.engine.state.aircraft, self.engine.geometry(icao)
         return icao == self.engine.state.flight.destination and own is not None and not own.on_ground             and geo is not None and geo.distance_nm(own.lat, own.lon) <= ATIS_NEAR_NM
 
+    def _fetch_notams(self, t: float) -> None:
+        """The departure's and destination's closures by their NOTAMs: published when first known and when they
+        change (a new OFP)."""
+        if self.notam_source is None:
+            return
+        flight = self.engine.state.flight
+        for icao in dict.fromkeys(a for a in (flight.origin, flight.destination) if a):
+            try:
+                report = self.notam_source(icao)
+            except Exception:  # noqa: BLE001 - never stops ATC
+                log.exception("NOTAMs for %s failed", icao)
+                continue
+            if report is None:
+                continue
+            key = repr((report.notices, report.stands, report.partial))
+            if self._weather_sent.get(f"{icao}/notams") != key:
+                self._weather_sent[f"{icao}/notams"] = key
+                self.bus.publish(msgspec.structs.replace(report, t=t))
+
     def _fetch_weather(self, t: float) -> None:
         """A new METAR for the departure or the destination: published (recorded, and the engine takes it in)."""
+        self._fetch_notams(t)
         if self.weather_source is None and self.atis_source is None and self.pirep_source is None:
             return
         flight = self.engine.state.flight
